@@ -2,6 +2,8 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
+import { NewAssistantDialog } from "./components/AssistantCreate.tsx";
+import { ShareInboxDialog } from "./components/ShareInboxDialog.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DropFiles } from "./components/DropFiles.tsx";
 import { FilePreviewOverlay } from "./components/FilePreview.tsx";
@@ -21,7 +23,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -271,7 +273,11 @@ export function App() {
   ) : null;
 
   const pushPrompt = <PushPrompt />;
-  const commandPalette = <CommandPalette />;
+  const dialogs = <>
+    <CommandPalette />
+    {s.sharedInbox && <ShareInboxDialog />}
+    {s.assistantCreateOpen && <NewAssistantDialog onClose={() => setAssistantCreateOpen(false)} />}
+  </>;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
   const drop = <DropFiles />;
@@ -286,13 +292,13 @@ export function App() {
         {toast}
         {pushPrompt}
         {loginOverlay}
-        {commandPalette}
+        {dialogs}
       </>
     );
   }
 
-  if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
 
   if (knowledge.mounted) {
     return (
@@ -303,7 +309,7 @@ export function App() {
         {toast}
         {pushPrompt}
         {loginOverlay}
-        {commandPalette}
+        {dialogs}
       </>
     );
   }
@@ -351,7 +357,7 @@ export function App() {
         {toast}
         {pushPrompt}
         {loginOverlay}
-        {commandPalette}
+        {dialogs}
       </>
     );
   }
@@ -412,7 +418,7 @@ export function App() {
       {toast}
       {pushPrompt}
       {loginOverlay}
-      {commandPalette}
+      {dialogs}
     </div>
   );
 }

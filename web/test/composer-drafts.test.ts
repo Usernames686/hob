@@ -82,6 +82,26 @@ it("从首页给主助手发消息时，只发送首页文字并保留主助手�
   expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "未写完", quote, files: ["/hob/draft.txt"] });
 });
 
+it("首页挂载附件并发送时，发给主助手且不覆盖主助手原有的草稿和附件", async () => {
+  vi.spyOn(api, "upload").mockImplementation(async (file) => `/hob/${file.name}`);
+  store.applyEvent({
+    type: "assistant",
+    assistant: { id: "hob", name: "Hob", duty: "", sprite: "spark", primary: true, pinned: true, hidden: false, notify: true, createdAt: "2026-01-01T00:00:00Z", unread: 0, busy: false },
+  });
+  await store.select("hob");
+  store.setText("原草稿");
+  store.attach([new File(["a"], "old.txt")]);
+  store.goHome();
+
+  store.attachHome([new File(["b"], "home.png", { type: "image/png" })]);
+  expect(store.getState().homeAttachments).toHaveLength(1);
+  await store.sendFromHome("");
+  expect(store.getState().homeAttachments).toEqual([]);
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "", files: ["/hob/home.png"] });
+  expect(store.composerDraft(store.getState(), "hob").text).toBe("原草稿");
+  expect(store.composerDraft(store.getState(), "hob").attachments).toHaveLength(1);
+});
+
 it("切走后上传失败，回到原对话发送时用原文件重试", async () => {
   const upload = Promise.withResolvers<string>();
   vi.spyOn(api, "upload").mockReturnValueOnce(upload.promise).mockResolvedValueOnce("/hob/notes.txt");
@@ -110,4 +130,78 @@ it("归档会话移除它的草稿，退出登录清理其余草稿", async () =
   await store.logout();
   await store.select("hob");
   expect(store.composerDraft(store.getState()).text).toBe("");
+});
+
+it("系统分享始终发给主助手，即使等待时间线时切走；首页附件仍可发送", async () => {
+  store.applyEvent({ type: "assistant", assistant: {
+    id: "hob", name: "Hob", duty: "", sprite: "hob", primary: true, pinned: true, hidden: false,
+    notify: true, createdAt: "2026-01-01T00:00:00Z", unread: 0, busy: false,
+  } });
+  vi.spyOn(api, "upload").mockImplementation(async (file) => `/hob/${file.name}`);
+  const history = Promise.withResolvers<Awaited<ReturnType<typeof api.items>>>();
+  vi.mocked(api.items).mockReturnValueOnce(history.promise);
+  store.attachHome([new File(["home"], "home.txt")]);
+  const sending = store.sendFromHome("分享", [new File(["shared"], "share.txt")]);
+  await store.selectGroup("team");
+  history.resolve({ items: [], drafts: [], approvals: [], jobs: [], hasMore: false });
+  await sending;
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "分享", files: ["/hob/share.txt"] });
+  expect(store.getState().gsel).toBe("team");
+  expect(store.getState().homeAttachments).toMatchObject([{ path: "/hob/home.txt", status: "done" }]);
+});
+
+it("助手话题回退只刷新该话题一次，离开后还原的文字留在原话题", async () => {
+  const topic = { id: "tp-a", assistantId: "hob", name: "A", createdBy: "user", createdAt: "2026-01-01T00:00:00Z", unread: 0, busy: false };
+  store.applyEvent({ type: "assistant_topic", topic });
+  const timeline = vi.spyOn(api, "assistantTopicItems").mockResolvedValue({ items: [], drafts: [], approvals: [], jobs: [], hasMore: false });
+  await store.openAssistantTopic("hob", topic.id);
+  const response = Promise.withResolvers<Awaited<ReturnType<typeof api.rewindAssistantTopic>>>();
+  vi.spyOn(api, "rewindAssistantTopic").mockReturnValue(response.promise);
+  const request = store.rewindConversation({ kind: "topic", id: topic.id }, "m");
+  await store.select("hob");
+  store.setText("主对话草稿");
+  timeline.mockClear();
+  store.applyEvent({ type: "conversation-rewound", target: "assistant", id: "hob", topicId: topic.id });
+  response.resolve({ ok: true, removedCount: 1, restoredText: "恢复的消息" });
+  await request;
+  expect(api.rewindAssistantTopic).toHaveBeenCalledExactlyOnceWith("hob", topic.id, "m");
+  expect(timeline).toHaveBeenCalledExactlyOnceWith("hob", topic.id);
+  expect(store.composerDraft(store.getState()).text).toBe("主对话草稿");
+  expect(store.composerDraft(store.getState(), store.assistantSessionKey("hob", topic.id)).text).toBe("恢复的消息");
+});
+
+it("回退期间重新打开对话且只收到其他话题的推送，也能刷新旧时间线", async () => {
+  const empty = { items: [], approvals: [], jobs: [], drafts: [], hasMore: false };
+  const item = { kind: "user" as const, id: "cut", at: "2026-01-01T00:00:00Z", text: "原文" };
+  const timeline = vi.mocked(api.items).mockResolvedValue({ ...empty, items: [item] });
+  await store.select("hob");
+  const response = Promise.withResolvers<Awaited<ReturnType<typeof api.rewindAssistant>>>();
+  vi.spyOn(api, "rewindAssistant").mockReturnValue(response.promise);
+  const rewind = store.rewindConversation({ kind: "assistant", id: "hob" }, item.id);
+  store.goHome();
+  await store.openAssistantMain("hob");
+  store.applyEvent({ type: "conversation-rewound", target: "assistant", id: "hob", topicId: "other" });
+  expect(store.getState().items.hob).toEqual([item]);
+
+  timeline.mockResolvedValue(empty);
+  response.resolve({ ok: true, removedCount: 1, restoredText: item.text });
+  await rewind;
+  expect(store.getState().items.hob).toEqual([]);
+  expect(store.composerDraft(store.getState()).text).toBe(item.text);
+});
+
+it("主对话、群和群话题各自调用回退接口，并恢复到各自输入框", async () => {
+  const group = { id: "team", ownerId: "hob", name: "Team", purpose: "", members: ["hob"], busy: [], unread: 0, createdAt: "2026-01-01T00:00:00Z" };
+  store.applyEvent({ type: "group", group });
+  store.applyEvent({ type: "group", group: { ...group, id: "topic", parentId: "team" } });
+  for (const [kind, id, method, key] of [
+    ["assistant", "hob", "rewindAssistant", "hob"],
+    ["group", "team", "rewindGroup", "group:team"],
+    ["group", "topic", "rewindGroupTopic", "group:topic"],
+  ] as const) {
+    const spy = vi.spyOn(api, method).mockResolvedValue({ ok: true, removedCount: 2, restoredText: id });
+    await store.rewindConversation({ kind, id }, "m");
+    expect(spy).toHaveBeenCalledExactlyOnceWith(id, "m");
+    expect(store.composerDraft(store.getState(), key).text).toBe(id);
+  }
 });

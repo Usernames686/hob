@@ -3,20 +3,25 @@
 import { t } from "../../../shared/i18n.ts";
 import { useEffect, useRef, useState } from "react";
 import { droppedFiles, isFileDrag } from "../dropped-files.ts";
-import { attach, useApp } from "../store.ts";
+import { attach, attachHome, useApp } from "../store.ts";
 
 /** 这么久没有任何拖动事件就当已经拖出去了：拖到窗口外松手时有些浏览器只补 dragleave，不补 drop，计数会停在半路。 */
 const IDLE = 1500;
 
 export function DropFiles() {
   const s = useApp();
-  const a = s.assistants.find((x) => x.id === s.sel);
+  const onHome = !s.sel && !s.gsel;
+  const target = s.gsel ? s.groups.find((group) => group.id === s.gsel)
+    : onHome ? s.assistants.find((assistant) => assistant.primary) ?? s.assistants[0]
+    : s.assistants.find((assistant) => assistant.id === s.sel);
+  const active = s.page === "main" && target !== undefined;
   const [over, setOver] = useState(false);
   // dragenter / dragleave 在每个子元素上都会各来一次，计数归零才算真的离开窗口
   const depth = useRef(0);
   const idle = useRef(0);
 
   useEffect(() => {
+    if (!active) return;
     const wake = () => {
       setOver(true);
       clearTimeout(idle.current);
@@ -51,7 +56,7 @@ export function DropFiles() {
       clearTimeout(idle.current);
       setOver(false);
       const files = droppedFiles(event.dataTransfer);
-      if (files.length) attach(files);
+      if (files.length) (onHome ? attachHome : attach)(files);
     };
     // 捕获阶段：对话里谁先拦了拖动都不影响这里接住文件
     const opts = { capture: true } as const;
@@ -60,20 +65,22 @@ export function DropFiles() {
     window.addEventListener("dragover", onOver, opts);
     window.addEventListener("drop", onDrop, opts);
     return () => {
+      depth.current = 0;
       clearTimeout(idle.current);
+      setOver(false);
       window.removeEventListener("dragenter", onEnter, opts);
       window.removeEventListener("dragleave", onLeave, opts);
       window.removeEventListener("dragover", onOver, opts);
       window.removeEventListener("drop", onDrop, opts);
     };
-  }, []);
+  }, [active, onHome]);
 
-  if (!over) return null;
+  if (!over || !active) return null;
   return (
     <div className="dropmask" role="status">
       <div className="dropcard">
         <div className="t">{t("松开即可上传")}</div>
-        <div className="d">{a ? t("文件将加入与 {name} 的输入框，发送时一并发送", { name: a.name }) : t("文件将加入输入框，发送时一并发送")}</div>
+        <div className="d">{t("文件将加入与 {name} 的输入框，发送时一并发送", { name: target.name })}</div>
       </div>
     </div>
   );

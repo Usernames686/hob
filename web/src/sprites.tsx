@@ -41,9 +41,9 @@ const PEEK_GAP_MS = 4000;
 const PEEK_TURNS = 7;
 
 type AvatarMotion = "think" | "work" | "home" | "peek";
-type AvatarProps = Pick<ComponentProps<typeof LivePet>,
+type AvatarProps = Partial<Pick<ComponentProps<typeof LivePet>,
   "interactive" | "draggable" | "follow" | "followZone" | "defaultLook" | "focusLook" | "morphBounce" | "ambient" | "action" | "actionSeq"
-> & {
+>> & {
   sprite: SpriteId;
   prop?: CustomProp;
   size: number;

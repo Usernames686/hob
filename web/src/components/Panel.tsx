@@ -11,10 +11,12 @@ import { useMenu } from "./use-menu.ts";
 import { skillUsage } from "../skill-usage.ts";
 import { skillOriginText } from "../skill-origin.ts";
 import { commandSummary } from "../../../shared/command.ts";
-import type { PluginView, ActivityLine, Assistant, AssistantTopicSummary, CustomProp, EffectiveRule, GroupSummary, ModelInfo, ModelsView, Routine, Rule, ThinkingLevel } from "../../../shared/types.ts";
+import type { PluginView, ActivityLine, Assistant, AssistantTopicSummary, CustomProp, EffectiveRule, GroupReplyMode, GroupSummary, ModelInfo, ModelsView, Routine, Rule, ThinkingLevel } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { BrandIcon, brandForRef } from "../brand-icons.tsx";
 import { assistantStatus, followingModel, formatNext, nextRoutine, sidebarJobs } from "../sidebar-data.ts";
+import { ArtifactPage } from "./ArtifactPage.tsx";
+import { PetPicker } from "./PetPicker.tsx";
 import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
@@ -77,7 +79,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { desktopUserWhere, panelAssistant, panelDesk } from "../panel-stack.ts";
 import { DesktopWakeTracker } from "../desktop-wake.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon } from "./status-meta.tsx";
-import { GroupCluster, membersOf } from "./Groups.tsx";
+import { GroupCluster, groupReplyModes, membersOf, replyModeLabel } from "./Groups.tsx";
 import { PlaceJobs, TopicClose } from "./Topics.tsx";
 import { topicsOf } from "../topics.ts";
 
@@ -118,7 +120,7 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const desktop = useDesktopScreens();
   const focus = !mobile && kind === "now" && s.nowWide && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).running;
   useEffect(() => setRootScrolled(false), [s.sel, s.gsel, s.tsel]);
-  const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
+  const title = panel.kind === "artifact" ? (panel.name ?? t("新建文档")) : panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
     <aside className={`panel${focus ? " desktop-focus" : ""}`} onScroll={(event) => { if (kind === "now") { const card = event.currentTarget.querySelector(".sidebar-card"); const head = event.currentTarget.querySelector(".phead"); setRootScrolled(!!card && !!head && card.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom); } }}>
       {!focus ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar sprite={selectedAssistant.sprite} prop={selectedAssistant.prop} size={24} />{selectedAssistant.name}</span> : title}</span>}>
@@ -128,7 +130,9 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
         {panel.kind === "routine" ? <button className="hob-btn hob-btn-primary hob-btn-compact" onClick={() => void runRoutine(panel.id)}>{t("立即运行")}</button> : null}
       </PanelHead> : null}
       <div className={`pbody sidebar-page-${kind}`}>
-        {kind === "routine" ? (
+        {panel.kind === "artifact" ? (
+          <ArtifactPage key={JSON.stringify([panel.groupId, panel.name])} groupId={panel.groupId} name={panel.name} />
+        ) : kind === "routine" ? (
           <RoutineEditor key={panel.kind === "routine" ? panel.id : ""} id={panel.kind === "routine" ? panel.id : ""} />
         ) : kind === "newRoutine" ? (
           <NewRoutine groupId={groupScope} topicId={topicScope} />
@@ -193,8 +197,8 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
   const modelNameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
   const replyMode = target.replyMode ?? "owner";
   const replyIsTopic = Boolean(topic && (resolved?.value?.replyMode ? resolved.value.replyMode.source === "topic" : topic.overrides?.replyMode !== undefined));
-  const replyLabel = replyMode === "all" ? t("全员回应") : t("群主回应");
-  const groupReplyLabel = (g.replyMode ?? "owner") === "all" ? t("全员回应") : t("群主回应");
+  const replyLabel = replyModeLabel(replyMode);
+  const groupReplyLabel = replyModeLabel(g.replyMode);
 
   const change = async (patch: { ownerId?: string; members?: string[] }) => {
     const failure = await patchGroup(g.id, patch);
@@ -202,7 +206,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
     return !failure;
   };
 
-  const changeReplyMode = async (mode: "owner" | "all" | null) => {
+  const changeReplyMode = async (mode: GroupReplyMode | null) => {
     const failure = await patchGroup(target.id, { replyMode: mode });
     if (failure) setNotice(t("保存失败：{error}", { error: failure }));
   };
@@ -413,10 +417,8 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
               {!replyIsTopic ? <Icon name="check" size={15} /> : null}
             </button>
           ) : null}
-          {([
-            { mode: "owner" as const, label: t("群主回应") },
-            { mode: "all" as const, label: t("全员回应") },
-          ]).map(({ mode, label }) => {
+          {groupReplyModes.map((mode) => {
+            const label = replyModeLabel(mode);
             const checked = topic ? replyIsTopic && replyMode === mode : replyMode === mode;
             return (
               <button
@@ -1405,6 +1407,7 @@ function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: stri
   return (
     <>
       <PanelSaveStatus message={feedback.message} />
+      <PetPicker sprite={sprite} onChange={pick} />
       <div className="sprite-pick">
         {prop ? (
           <button

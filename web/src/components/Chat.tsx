@@ -2,10 +2,11 @@
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { AssistantSummary, AssistantTopicSummary, GroupItem, GroupSummary, Item, RouterActivity, TodoItem } from "../../../shared/types.ts";
+import type { AssistantSummary, AssistantTopicSummary, ConversationRef, GroupItem, GroupSummary, Item, RouterActivity, TodoItem } from "../../../shared/types.ts";
 import { isImagePath } from "../../../shared/media.ts";
-import { localPath } from "../outbox.ts";
+import { localPath, type Attachment } from "../outbox.ts";
 import { pastedFiles } from "../pasted-files.ts";
+import { deriveChatMood, typingLook, useJustFinished, useTypingPulse } from "../pet/pet-mood.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
@@ -20,12 +21,18 @@ import {
   groupById,
   groupChatItems,
   groupSpeaking,
+  groupQueueAction,
+  loadGroupProfile,
+  patchAssistant,
+  patchAssistantTopicConfig,
+  patchGroup,
   leaveChat,
   loadOlderGroupItems,
   openSettings,
   openSheet,
   removeAttachment,
   renameAssistantTopic,
+  rewindConversation,
   send,
   selectGroup,
   setNewTopicCwd,
@@ -49,12 +56,18 @@ import {
 import { flashItem, useLeave } from "../motion.ts";
 import { isStreamingTail } from "../merge.ts";
 import { afterScroll, centerScrollTop, expectAfterResize, STICK_GAP } from "../stick.ts";
-import { GroupItemList, ItemList } from "./Items.tsx";
+import { DialogShell } from "./DialogShell.tsx";
+import { SaveKnowledgeDialog, SaveMemoryDialog } from "./MessageSaveDialogs.tsx";
+import type { MessageDialogAction } from "../message-menu.ts";
+import { GroupItemList, ItemList, starConversation, type MessageTextItem } from "./Items.tsx";
 import { GroupCluster, membersOf } from "./Groups.tsx";
 import { ClosedTopic, TopicClose } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
 import { DelayedText } from "./Empty.tsx";
-import { ComposerPlus } from "./ComposerPlus.tsx";
+import { Select } from "./Select.tsx";
+import { BrandIcon, brandForRef } from "../brand-icons.tsx";
+import { rosterOptions } from "../model-list.ts";
+import { composerModelHelper, ComposerPlus } from "./ComposerPlus.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 
 export function conversationState(s: ReturnType<typeof useApp>) {
@@ -398,7 +411,20 @@ function ChatHead({
   const s = useApp();
   const size = mobile ? 56 : 48;
   const owner = g && parent ? s.assistants.find((x) => x.id === g.ownerId) : undefined;
-  const face = owner ? <Avatar sprite={owner.sprite} prop={owner.prop} size={size} /> : g ? <GroupCluster g={g} assistants={s.assistants} size={size} /> : a ? <Avatar sprite={a.sprite} prop={a.prop} size={size} /> : null;
+  const draftText = composerDraft(s).text;
+  const typing = useTypingPulse(draftText);
+  const busy = g ? g.busy.length > 0 : !isNewTopic && (topic ? topic.busy : Boolean(a?.busy));
+  const finished = useJustFinished(busy, g ? `group:${g.id}` : assistantSessionKey(a?.id ?? "", topic?.id));
+  const petState = deriveChatMood({
+    thinking: busy, busy, typing, justFinished: finished.justFinished, hasError: false,
+    hasPendingAsk: Object.values(s.approvals).some((approval) => approval.status === "pending" && (g
+      ? approval.groupId === g.id : !isNewTopic && !approval.groupId && approval.assistantId === a?.id && approval.topicId === topic?.id)),
+  });
+  const speaker = owner ?? a;
+  const face = speaker
+    ? <Avatar sprite={speaker.sprite} prop={speaker.prop} size={size} live follow petState={petState}
+        focusLook={typing ? typingLook(draftText) : undefined} action={finished.justFinished ? "bounce" : undefined} actionSeq={finished.seq} />
+    : g ? <GroupCluster g={g} assistants={s.assistants} size={size} /> : null;
   const sub = g && !parent
     ? <span className="ccap-sub">{t("综合 · {n} 位成员", { n: g.members.length })}</span>
     : isNewTopic
@@ -577,16 +603,60 @@ function chatKey(sel: string | null, gen: number | undefined): string {
   return `${sel ?? ""}|${gen ?? 0}`;
 }
 
+function RewindDialog({ conversation, item, removedCount, onClose }: { conversation: ConversationRef; item: MessageTextItem; removedCount: number; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const title = t("回退到这里之前");
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await rewindConversation(conversation, item.id);
+      onClose();
+    } catch (error) {
+      setError(t("回退失败：{error}", { error: error instanceof Error ? error.message : String(error) }));
+      setBusy(false);
+    }
+  };
+  return <DialogShell label={title} title={title} onClose={() => { if (!busy) onClose(); }} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={<>
+    <button type="button" className="hob-btn" disabled={busy} onClick={onClose} autoFocus>{t("取消")}</button>
+    <button type="submit" className="hob-btn hob-btn-danger" disabled={busy}>{t("确认回退")}</button>
+  </>}>
+    <div>{removedCount > 1 ? t("将移除这条及后续共 {n} 条消息，且无法撤销。", { n: removedCount }) : t("这条消息及其后续消息将从对话中移除，且无法撤销。")}</div>
+    {item.kind === "user" ? <div>{t("这条用户消息的文字会恢复到输入框。")}</div> : null}
+    {error ? <div className="gcreate-error" role="alert">{error}</div> : null}
+  </DialogShell>;
+}
+
+function ConversationTimeline({ conversation, items, group, name }: {
+  conversation: ConversationRef; items: Item[]; group?: GroupSummary; name?: string;
+}) {
+  const [dialog, setDialog] = useState<{ action: MessageDialogAction; item: MessageTextItem } | null>(null);
+  const onDialog = (action: MessageDialogAction, item: MessageTextItem) => setDialog({ action, item });
+  const closeDialog = () => setDialog(null);
+  return <>
+    {group ? <GroupItemList g={group} items={items as GroupItem[]} onDialog={onDialog} /> : <ItemList items={items} onDialog={onDialog} />}
+    {dialog?.action === "remember" && <SaveMemoryDialog initialText={dialog.item.text} onClose={closeDialog} />}
+    {dialog?.action === "saveKnowledge" && <SaveKnowledgeDialog initialText={dialog.item.text} fallbackName={name} onClose={closeDialog} />}
+    {dialog?.action === "rewind" && <RewindDialog conversation={conversation} item={dialog.item}
+      removedCount={items.length - items.findIndex((item) => item.id === dialog.item.id)} onClose={closeDialog} />}
+  </>;
+}
+
 function ConversationBody({ className, scrollRef, onScroll, state, scrollId, think, stick, mobile = false }: { className: string; scrollRef: React.RefObject<HTMLDivElement | null>; onScroll: React.UIEventHandler<HTMLDivElement>; state: ReturnType<typeof conversationState>; scrollId: string | null; think: ReturnType<typeof useLeave>; stick: { atBottom: boolean; toBottom: () => void }; mobile?: boolean }) {
   const { g, a, topic, isNewTopic, items, empty, busy } = state;
   const s = useApp();
   const assistants = s.assistants;
+  const conversation = starConversation(s);
   const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   return <>
     <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty ? " mid" : ""}`}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
       {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
-      {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
+      {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : (
+        <ConversationTimeline key={`${conversation.kind}:${conversation.id}`} conversation={conversation} items={items} group={g} name={g?.name ?? a?.name} />
+      )}
       {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = composerDraft(s).text.length > 0;
@@ -661,6 +731,78 @@ function FollowUpStrip({ items, group, prefix, onPick }: { items?: string[]; gro
 }
 
 /** 输入框上方的待办和附件都在这里排成一列。 */
+export function ComposerAttachments({ attachments, onRemove }: { attachments: Attachment[]; onRemove: (id: string) => void }) {
+  if (!attachments.length) return null;
+  return (
+    <div className="comp-files">
+      {attachments.map((att) => {
+        const path = att.path ?? localPath(att);
+        const state = att.status === "uploading" ? " uploading" : att.status === "failed" ? " failed" : "";
+        return isImagePath(att.name) ? (
+          <span className={`comp-thumb${state}`} key={att.id}>
+            <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} onClick={() => openFilePreview(path, att.name)} onKeyDown={(e) => { if (e.key === "Enter") openFilePreview(path, att.name); }} />
+            {att.status === "uploading" ? <span className="att-spin"><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
+            {att.status === "failed" ? <span className="att-bad">!</span> : null}
+            <button type="button" onClick={() => onRemove(att.id)} title={t("移除")} aria-label={t("移除")}>
+              <Icon name="close" size={11} w={2.2} />
+            </button>
+          </span>
+        ) : (
+          <span className={`filechip${state}`} key={att.id}>
+            <span className="fi">
+              {att.status === "uploading" ? <Icon name="spin" size={16} w={2.2} className="spin" /> : <Icon name={fileIcon(att.name)} size={16} />}
+            </span>
+            <span className="fn">{att.name}</span>
+            <button type="button" onClick={() => onRemove(att.id)} title={t("移除")} aria-label={t("移除")}>
+              <Icon name="close" size={12} />
+            </button>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function ComposerModelPill({ g, a, topic }: { g?: GroupSummary; a?: AssistantSummary; topic?: AssistantTopicSummary }) {
+  const s = useApp();
+  const models = s.availableModels;
+  const settings = s.settings.settings.models;
+  const roster = settings.roster.filter((entry) => models.some((model) => model.ref === entry.ref));
+  if (roster.length < 2 || (!g && !a)) return null;
+  const helper = composerModelHelper({
+    g, a, topic, models, settings,
+    parentGroup: g?.parentId ? groupById(s, g.parentId) : undefined,
+    topicConfig: a && topic ? s.assistantTopicConfigs[assistantSessionKey(a.id, topic.id)]?.value : undefined,
+  });
+  const own = helper.own("conversation")?.ref;
+  const brand = (ref: string, size: number) => <BrandIcon plain size={size} brand={brandForRef(ref, models, s.settings.settings.providers)} />;
+  const options = [{ value: "", label: helper.follow("conversation") }, ...rosterOptions(roster, own, helper.nameOf)];
+  return <Select className="comp-pill" aria-label={t("对话模型")} title={t("对话模型")}
+    value={own ?? ""} displayLabel={helper.current("conversation")} displayIcon={brand(helper.currentRef("conversation"), 14)}
+    options={options.map((option) => ({ ...option, icon: brand(option.value || helper.inheritedRef("conversation"), 20) }))}
+    onChange={(ref) => void helper.save("conversation", ref, { patchGroup, patchAssistantTopicConfig, patchAssistant, loadGroupProfile, setNotice })} />;
+}
+
+function PausedQueue({ group }: { group: GroupSummary }) {
+  const s = useApp();
+  const [busy, setBusy] = useState(false);
+  const change = async (action: "resume" | "discard") => {
+    setBusy(true);
+    try { await groupQueueAction(group.id, action); }
+    finally { setBusy(false); }
+  };
+  const pending = group.queue!.pending;
+  return <div className="comp-paused" role="status">
+    <span className="comp-paused-info"><Icon name="pause" size={15} /><strong>{t("已暂停")}</strong>
+      <span>{pending.length ? pending.map((id) => s.assistants.find((assistant) => assistant.id === id)?.name ?? id).join(" → ") : t("没有等待发言的成员")}</span>
+    </span>
+    <span className="comp-paused-acts">
+      {pending.length > 0 && <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void change("resume")}>{t("继续")}</button>}
+      <button type="button" className="hob-btn" disabled={busy} onClick={() => void change("discard")}>{t("放弃")}</button>
+    </span>
+  </div>;
+}
+
 export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desktop"; todos?: TodoItem[]; jobs?: RunningJob[] } | { variant: "mobile"; todos?: TodoItem[]; jobs?: RunningJob[] }) {
   const s = useApp();
   const draft = composerDraft(s);
@@ -749,35 +891,7 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
           </button>
         </div>
       ) : null}
-      {/* 附件：图片是带 × 的缩略图，其他文件是一张小卡（图标 + 名字），和 Telegram 一样 */}
-      {draft.attachments.length ? (
-        <div className="comp-files">
-          {draft.attachments.map((att) => {
-            const path = att.path ?? localPath(att);
-            const state = att.status === "uploading" ? " uploading" : att.status === "failed" ? " failed" : "";
-            return isImagePath(att.name) ? (
-              <span className={`comp-thumb${state}`} key={att.id}>
-                <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} onClick={() => openFilePreview(path, att.name)} onKeyDown={(e) => { if (e.key === "Enter") openFilePreview(path, att.name); }} />
-                {att.status === "uploading" ? <span className="att-spin"><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
-                {att.status === "failed" ? <span className="att-bad">!</span> : null}
-                <button onClick={() => removeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>
-                  <Icon name="close" size={11} w={2.2} />
-                </button>
-              </span>
-            ) : (
-              <span className={`filechip${state}`} key={att.id}>
-                <span className="fi">
-                  {att.status === "uploading" ? <Icon name="spin" size={16} w={2.2} className="spin" /> : <Icon name={fileIcon(att.name)} size={16} />}
-                </span>
-                <span className="fn">{att.name}</span>
-                <button onClick={() => removeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>
-                  <Icon name="close" size={12} />
-                </button>
-              </span>
-            );
-          })}
-        </div>
-      ) : null}
+      <ComposerAttachments attachments={draft.attachments} onRemove={removeAttachment} />
       {showing && anchor ? createPortal(
         <div className="mention-pop" style={{ left: anchor.left, bottom: anchor.bottom, width: anchor.width }} role="listbox" aria-label={t("成员")}>
           {options.map((m, i) => (
@@ -797,8 +911,10 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
         </div>,
         document.body,
       ) : null}
+      {g?.queue?.paused && <PausedQueue key={g.id} group={g} />}
       <div className="comp-main">
         <ComposerPlus g={g} a={a} topic={topic} onFiles={attach} />
+        {s.composerModelPicker && !s.newTopic && <ComposerModelPill g={g} a={a} topic={topic} />}
         <textarea
           ref={ta}
           className="ta"
@@ -807,6 +923,7 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
           placeholder={g ? (
             g.replyMode === "all"
               ? (g.parentId ? t("在此话题中发言，未点名时全员依次回应") : t("在综合中发言，未点名时全员依次回应"))
+              : g.replyMode === "auto" ? (g.parentId ? t("在此话题中发言，未点名时自动选人回应") : t("在综合中发言，未点名时自动选人回应"))
               : (g.parentId ? t("在此话题中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }) : t("在综合中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }))
           ) : t("给{assistant}发消息", { assistant: sendName(a?.name ?? "") })}
           onChange={(e) => {

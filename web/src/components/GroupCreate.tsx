@@ -3,11 +3,12 @@ import { Select } from "./Select.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import type { AssistantSummary, Group } from "../../../shared/types.ts";
+import type { AssistantSummary, Group, GroupReplyMode } from "../../../shared/types.ts";
 import { useMenu } from "./use-menu.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { createGroup, newAssistant, useApp } from "../store.ts";
+import { groupReplyModes, replyModeLabel } from "./Groups.tsx";
+import { createGroup, setAssistantCreateOpen, useApp } from "../store.ts";
 import { t } from "../../../shared/i18n.ts";
 
 /** 左上角的「+」：新建助手或建群。 */
@@ -27,7 +28,7 @@ export function PlusButton({ size = 18 }: { size?: number }) {
       </button>
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box} role="menu">
-          <button role="menuitem" onClick={() => { menu.close(); newAssistant(); }}>{t("新建助手")}</button>
+          <button role="menuitem" onClick={() => { menu.close(); setAssistantCreateOpen(true); }}>{t("新建助手")}</button>
           <button role="menuitem" onClick={() => { menu.close(); setCreating(true); }}>{t("建群")}</button>
         </div>,
         document.body,
@@ -55,13 +56,14 @@ export function draftError(name: string, members: string[]): string | null {
 }
 
 /** 建群时交给服务端的字段。 */
-export function createBody(name: string, purpose: string, members: string[], ownerId: string, cwd = "") {
+export function createBody(name: string, purpose: string, members: string[], ownerId: string, cwd = "", replyMode?: GroupReplyMode) {
   const trimmedCwd = cwd.trim();
   return {
     name: name.trim(),
     purpose: purpose.trim(),
     ownerId: ownerId || members[0]!,
     members,
+    ...(replyMode ? { replyMode } : {}),
     ...(trimmedCwd ? { cwd: trimmedCwd } : {}),
   };
 }
@@ -106,6 +108,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   const s = useApp();
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
+  const [replyMode, setReplyMode] = useState<GroupReplyMode>("owner");
   const [cwd, setCwd] = useState("");
   const [members, setMembers] = useState<string[]>([]);
   const [ownerId, setOwnerId] = useState("");
@@ -123,6 +126,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
     setFrom(gid);
     const group = s.groups.find((g) => g.id === gid);
     if (!group) return;
+    setReplyMode(group.replyMode ?? "owner");
     const picked = membersOfGroup(group);
     setMembers(picked.members);
     setOwnerId(picked.ownerId);
@@ -133,7 +137,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
     const problem = draftError(name, members);
     if (problem) return setError(problem);
     setBusy(true);
-    const failure = await createGroup(createBody(name, purpose, members, ownerId, cwd));
+    const failure = await createGroup(createBody(name, purpose, members, ownerId, cwd, replyMode));
     setBusy(false);
     if (failure) setError(t("建群失败：{error}", { error: failure }));
     else onClose();
@@ -160,6 +164,12 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         <label className="gcreate-field">
           <span>{t("工作目录（可选）")}</span>
           <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => setCwd(event.target.value)} />
+        </label>
+        <label className="gcreate-field">
+          <span>{t("回应方式")}</span>
+          <select value={replyMode} onChange={(event) => setReplyMode(event.target.value as GroupReplyMode)}>
+            {groupReplyModes.map((mode) => <option key={mode} value={mode}>{replyModeLabel(mode)}</option>)}
+          </select>
         </label>
         <div className="gcreate-label">{t("成员")}</div>
         <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={setOwnerId} />

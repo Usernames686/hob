@@ -6,6 +6,7 @@ import { Icon } from "../icons.tsx";
 import { openKnowledge, openPlugins, openSettings, openStars, shallow, useAppSelect, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
+import { AwayDigest } from "./AwayDigest.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { Panel } from "./Panel.tsx";
@@ -72,6 +73,7 @@ export const MobileList = memo(function MobileList() {
         ))}
       </div>
       <div className="mlist">
+        <AwayDigest compact />
         <HomeSections size={36} />
       </div>
     </>

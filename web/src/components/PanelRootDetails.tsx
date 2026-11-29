@@ -8,7 +8,7 @@ import { Icon } from "../icons.tsx";
 import { jobStatusIcon } from "./status-meta.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
-import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openPlugins, openSidebarPage, useApp } from "../store.ts";
+import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupArtifacts, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openArtifact, openFilePreview, openJob, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
@@ -29,7 +29,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const routines = s.routines.filter((item) => groupId ? (isTopic ? item.groupId === groupId : item.groupId === groupId || s.groups.some((g) => g.id === item.groupId && g.parentId === groupId)) : item.assistantId === aid && !item.groupId && (!topicId || item.topicId === topicId));
   const skills = s.assistantSkills[skillsId];
   // 页签的键不跟语言走，显示的标签渲染时再翻
-  const [tab, setTab] = useState<"jobs" | "files">("jobs");
+  const [tab, setTab] = useState<"jobs" | "artifacts" | "files">("jobs");
   const [exporting, setExporting] = useState(false);
   const [collectionsError, setCollectionsError] = useState("");
   const [collectionsLoading, setCollectionsLoading] = useState(!s.knowledge.collectionsLoaded);
@@ -53,7 +53,13 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   }, [aid, skillsId, groupId, topicId, part]);
   useEffect(() => { if (!groupId && !topicId && !s.knowledge.collectionsLoaded) { setCollectionsLoading(true); setCollectionsError(""); void loadSidebarCollections().catch((e: unknown) => setCollectionsError(e instanceof Error ? e.message : String(e))).finally(() => setCollectionsLoading(false)); } }, [groupId, topicId, s.knowledge.collectionsLoaded]);
   useEffect(() => { if (tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab]);
-  const page = tab === "jobs" ? jobsPage : filesPage;
+  useEffect(() => { if (tab === "artifacts" && groupId) void loadGroupArtifacts(groupId); }, [tab, groupId]);
+  const tabs = [
+    { key: "jobs", label: t("任务") },
+    ...(groupId ? [{ key: "artifacts" as const, label: t("白板") }] : []),
+    { key: "files", label: t("文件") },
+  ] as const;
+  const page = tab === "jobs" ? jobsPage : tab === "files" ? filesPage : undefined;
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = sentinel.current;
@@ -101,13 +107,29 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
       ) : null}
     </div> : null}
     {part !== "info" ? <>
-    <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": 2, "--seg-index": tab === "jobs" ? 0 : 1 } as React.CSSProperties}>{([{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }] as const).map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
-    <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list">
+    <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((entry) => entry.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
+    {tab === "artifacts" && groupId ? <ArtifactList groupId={groupId} /> : <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list">
       {tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openFilePreview(entry.path, entry.name)} />)}</div> : null)}
       {page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? <Empty>{tab === "jobs" ? t("分派的任务会显示在这里") : t("还没有产出文件")}</Empty> : null}
       {page?.error ? <div className="badline">{t("加载失败：{error}", { error: page.error })} <button onClick={() => void (tab === "jobs" ? loadSidebarJobs(aid, page.failedMore, topicId) : loadSidebarFiles(aid, page.failedMore, topicId))}>{t("重试")}</button></div> : null}
       {(!page?.loaded && !page?.error) || page?.loadingMore ? <LoadingRow /> : null}
       {page?.hasMore && !page.error ? <div ref={sentinel} /> : null}
-    </div></div></> : null}
+    </div></div>}</> : null}
   </>;
+}
+
+function ArtifactList({ groupId }: { groupId: string }) {
+  const s = useApp();
+  const page = s.groupArtifacts[groupId];
+  return <div className="sidebar-tab-content"><div className="group-card sidebar-list">
+    <DetailRow leading={<Icon name="plus" size={16} />} title={t("新建文档")} onClick={() => openArtifact(groupId)} />
+    {page?.items.map((entry) => {
+      const author = entry.updatedBy === "user" ? t("用户") : s.assistants.find((item) => item.id === entry.updatedBy)?.name ?? (entry.updatedBy || t("未知作者"));
+      return <DetailRow key={entry.name} leading={<Icon name="doc" size={18} />} title={entry.title === entry.name ? entry.name : `${entry.title} · ${entry.name}`}
+        detail={`${author} · v${entry.version} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openArtifact(groupId, entry.name)} />;
+    })}
+    {page?.error ? <div className="badline">{t("加载失败：{error}", { error: page.error })} <button onClick={() => void loadGroupArtifacts(groupId)}>{t("重试")}</button></div> : null}
+    {page && !page.loading && !page.items.length && !page.error ? <Empty>{t("还没有共享文档，成员或你可以随时新建")}</Empty> : null}
+    {(!page || (page.loading && !page.items.length)) ? <LoadingRow /> : null}
+  </div></div>;
 }

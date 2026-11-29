@@ -2,7 +2,7 @@
 // 群聊页在 Chat.tsx / Items.tsx，右栏群信息在 Panel.tsx，建群在 GroupCreate.tsx。
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
+import type { AssistantSummary, GroupReplyMode, GroupSummary } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
@@ -14,6 +14,16 @@ import { t } from "../../../shared/i18n.ts";
 
 const pickAssistants = (s: State) => ({ assistants: s.assistants });
 const pickGroupRow = (s: State) => ({ assistants: s.assistants, groupPrefs: s.groupPrefs });
+
+export function replyModeLabel(mode: GroupReplyMode = "owner") {
+  switch (mode) {
+    case "auto": return t("自动选人");
+    case "all": return t("全员回应");
+    case "owner": return t("群主回应");
+  }
+}
+
+export const groupReplyModes = ["owner", "all", "auto"] as const;
 
 /** 群的成员助手，群主排第一（叠放时在最上面）；归档了的助手不在里面。 */
 export function membersOf(g: GroupSummary, assistants: AssistantSummary[]): AssistantSummary[] {

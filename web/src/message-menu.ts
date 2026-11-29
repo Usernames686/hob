@@ -15,10 +15,15 @@ export function swipeReply(state: SwipeState): boolean {
   return state.direction === "horizontal" && state.distance > 48;
 }
 
-export type MessageAction = "reply" | "copy" | "select" | "star" | "job";
+export type MessageDialogAction = "remember" | "saveKnowledge" | "rewind";
+export type MessageAction = "reply" | "copy" | "select" | "star" | "job" | MessageDialogAction;
+
+export function isMessageDialogAction(action: MessageAction): action is MessageDialogAction {
+  return action === "remember" || action === "saveKnowledge" || action === "rewind";
+}
 
 export function actionsFor(kind: string): MessageAction[] {
-  if (kind === "user" || kind === "assistant") return ["reply", "copy", "star", "select"];
+  if (kind === "user" || kind === "assistant") return ["reply", "copy", "star", "remember", "saveKnowledge", "select", "rewind"];
   if (kind === "job") return ["reply", "job"];
   if (kind === "question" || kind === "image" || kind === "file") return ["reply"];
   return [];

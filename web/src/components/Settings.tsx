@@ -104,6 +104,7 @@ import {
   saveProvider,
   saveSettings,
   sendTestPush,
+  setComposerModelPicker,
   setLocale,
   setPalette,
   setSection,
@@ -118,6 +119,7 @@ import {
 } from "../store.ts";
 import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { UsageSection } from "./Usage.tsx";
+import { MemoryInspector } from "./MemoryInspector.tsx";
 
 /** 保存行的提示：成功和失败跟按钮同一行，各页一个样子。 */
 /** 保存行。lead 放在最左边（测试连接这类），和保存按钮同一行。 */
@@ -645,6 +647,18 @@ function GeneralSection() {
       </Group>
 
       <Group>
+        <div className="lbl">{t("对话框显示模型选择")}</div>
+        <button
+          type="button"
+          className={`tog${s.composerModelPicker ? "" : " off"}`}
+          aria-label={t("对话框显示模型选择")}
+          aria-pressed={s.composerModelPicker}
+          onClick={() => setComposerModelPicker(!s.composerModelPicker)}
+        />
+        <div className="note">{t("开启后在聊天输入框中直接显示对话模型切换按钮；关闭时仍可在「+」菜单中切换。")}</div>
+      </Group>
+
+      <Group>
         <div className="lbl">{t("个人信息")}</div>
         <div className="lbl sub">{t("称呼")}</div>
         <AutoField placeholder={t("如「王先生」")} value={about.name} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
@@ -888,6 +902,36 @@ function importKeyLabel(key: ProviderImportItem["key"]): string {
   return t("无 Key");
 }
 
+type ProviderConn = {
+  status: "connected" | "failed" | "testing";
+  ms?: number;
+  fingerprint: string;
+};
+
+const PROVIDER_CHECK_CONCURRENCY = 3;
+let cachedProviderConns: Record<string, ProviderConn> = {};
+
+function providerFingerprint(provider: ProviderView): string {
+  if (provider.kind === "builtin") return `builtin:${provider.id}:${provider.keyConfigured ? "1" : "0"}`;
+  return `custom:${provider.id}:${provider.api}:${provider.baseUrl}:${provider.keyConfigured ? "1" : "0"}`;
+}
+
+function reconcileProviderConns(
+  current: Record<string, ProviderConn>,
+  providers: readonly ProviderView[],
+  invalidatedIds: readonly string[] = [],
+): Record<string, ProviderConn> {
+  const byId = new Map(providers.map((provider) => [provider.id, provider]));
+  const invalidated = new Set(invalidatedIds);
+  const next: Record<string, ProviderConn> = {};
+  for (const [id, entry] of Object.entries(current)) {
+    const provider = byId.get(id);
+    if (invalidated.has(id) || !provider || entry.fingerprint !== providerFingerprint(provider)) continue;
+    next[id] = entry;
+  }
+  return next;
+}
+
 /** 设置 → 服务商：三层。服务商列表 → 服务商详情 / 添加服务商 / 从本机导入。 */
 function ProvidersSection() {
   const s = useApp();
@@ -895,8 +939,25 @@ function ProvidersSection() {
   const [view, setView] = useState<ProvidersView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
-  const connectionSaved = (id: string, status: "connected" | "failed") => setConnectionStatus((current) => ({ ...current, [id]: status }));
+  const [connectionStatus, setConnectionStatus] = useState<Record<string, ProviderConn>>(() => cachedProviderConns);
+  const [testingAll, setTestingAll] = useState(false);
+  const latestProvidersRef = useRef<ProviderView[]>([]);
+
+  const setConn = (updater: (current: Record<string, ProviderConn>) => Record<string, ProviderConn>) => {
+    setConnectionStatus((current) => {
+      const next = updater(current);
+      cachedProviderConns = next;
+      return next;
+    });
+  };
+  const connectionSaved = (id: string, status: "connected" | "failed", ms?: number, providerOverride?: ProviderView) => {
+    const target = providerOverride ?? latestProvidersRef.current.find((provider) => provider.id === id);
+    if (!target) return;
+    setConn((current) => ({
+      ...current,
+      [id]: { status, ...(ms !== undefined ? { ms } : {}), fingerprint: providerFingerprint(target) },
+    }));
+  };
 
   useEffect(() => {
     void loadProviders().then((result) => (result.ok ? setView(result.view) : setLoadError(result.error)));
@@ -907,18 +968,60 @@ function ProvidersSection() {
   }, [sub]);
   useEffect(() => {
     if (!view) return;
-    setConnectionStatus((current) => Object.fromEntries(Object.entries(current).filter(([id]) => view.providers.some((provider) => provider.id === id))));
+    latestProvidersRef.current = view.providers;
+    setConn((current) => reconcileProviderConns(current, view.providers));
   }, [view]);
 
   if (loadError) return <div className="note">{loadError}</div>;
   if (!view) return <Empty>{t("正在读取服务商…")}</Empty>;
 
-  /** 改完回到列表，并给一行提示。 */
-  const done = (next: ProvidersView, message: string) => {
-    if (message.startsWith(t("已导入"))) setConnectionStatus({});
+  /** 改完回到列表，并给一行提示；凭据或配置变动时清除旧连接状态。 */
+  const done = (next: ProvidersView, message: string, verifiedId?: string) => {
+    latestProvidersRef.current = next.providers;
+    if (message.startsWith(t("已导入"))) {
+      setConn(() => ({}));
+    } else {
+      const savedProvider = verifiedId ? next.providers.find((provider) => provider.id === verifiedId) : undefined;
+      setConn((current) => {
+        const reconciled = reconcileProviderConns(current, next.providers, verifiedId ? [verifiedId] : []);
+        if (savedProvider) reconciled[savedProvider.id] = { status: "connected", fingerprint: providerFingerprint(savedProvider) };
+        return reconciled;
+      });
+    }
     setView(next);
     setNotice(message);
     closeSub();
+  };
+
+  const testAll = async () => {
+    const targets = view.providers.filter((provider) => provider.keyConfigured);
+    if (testingAll || !targets.length) return;
+    setTestingAll(true);
+    setConn((current) => ({
+      ...current,
+      ...Object.fromEntries(targets.map((provider) => [provider.id, { status: "testing", fingerprint: providerFingerprint(provider) }])),
+    }));
+    let cursor = 0;
+    try {
+      await Promise.all(Array.from({ length: Math.min(PROVIDER_CHECK_CONCURRENCY, targets.length) }, async () => {
+        while (cursor < targets.length) {
+          const provider = targets[cursor++]!;
+          const fingerprint = providerFingerprint(provider);
+          const started = performance.now();
+          const body = provider.kind === "builtin"
+            ? { kind: "builtin" as const, id: provider.id }
+            : { kind: "custom" as const, id: provider.id, api: provider.api, baseUrl: provider.baseUrl };
+          const error = await testProviderConnection(body);
+          const ms = Math.max(1, Math.round(performance.now() - started));
+          const latest = latestProvidersRef.current.find((item) => item.id === provider.id);
+          if (latest && providerFingerprint(latest) === fingerprint) {
+            connectionSaved(provider.id, error ? "failed" : "connected", error ? undefined : ms, latest);
+          }
+        }
+      }));
+    } finally {
+      setTestingAll(false);
+    }
   };
 
   /** 改了一个模型的思考档：整份设置换新的（新 revision），这个模型的思考档就地更新。 */
@@ -939,13 +1042,14 @@ function ProvidersSection() {
     );
   };
 
+  const detailStatus = sub?.kind === "provider" ? connectionStatus[sub.id]?.status : undefined;
   if (sub?.kind === "provider")
     return (
-      <ProviderDetail id={sub.id} view={view} onView={setView} onSaved={done} onThinking={thinkingSaved} onConnection={connectionSaved} connectionStatus={connectionStatus[sub.id]} />
+      <ProviderDetail id={sub.id} view={view} onView={setView} onSaved={done} onThinking={thinkingSaved} onConnection={connectionSaved} connectionStatus={detailStatus === "connected" || detailStatus === "failed" ? detailStatus : undefined} />
     );
   if (sub?.kind === "addProvider") return <AddProvider view={view} onSaved={done} onConnection={connectionSaved} />;
   if (sub?.kind === "importProviders") return <ImportProviders onSaved={done} />;
-  return <ProvidersHome view={view} notice={notice} connectionStatus={connectionStatus} />;
+  return <ProvidersHome view={view} notice={notice} connectionStatus={connectionStatus} testingAll={testingAll} onTestAll={() => void testAll()} />;
 }
 
 function PluginProviderIcon({ provider, models, size = 32 }: { provider: PluginProviderSummary; models?: readonly { id: string; name?: string }[]; size?: number }) {
@@ -965,24 +1069,38 @@ function PluginProviderIcon({ provider, models, size = 32 }: { provider: PluginP
 }
 
 function pluginProviderStatus(provider: PluginProviderSummary): { cls: string; text: string } {
-  if (!provider.enabled) return { cls: "note", text: t("已停用") };
+  if (!provider.enabled) return { cls: "status-pill provider-status-muted", text: t("已停用") };
   if (provider.error && !provider.loggedIn) {
     return /过期|重新登录|失效|expired|relogin/i.test(provider.error)
-      ? { cls: "provider-status-warn", text: t("需要重新登录") }
-      : { cls: "badline", text: t("出错") };
+      ? { cls: "status-pill provider-status-warn", text: t("需要重新登录") }
+      : { cls: "status-pill provider-status-bad", text: t("出错") };
   }
   if (provider.loggedIn) {
     const isKeyless = provider.pluginId === "zen-free" || provider.activeAccount?.toLowerCase() === "public";
-    return { cls: "provider-status-ok", text: isKeyless ? t("已启用") : t("已登录") };
+    return { cls: "status-pill provider-status-ok", text: isKeyless ? t("已启用") : t("已登录") };
   }
-  return { cls: "provider-status-warn", text: t("需要登录") };
+  return { cls: "status-pill provider-status-warn", text: t("需要登录") };
 }
 
 /** 服务商页：已配置的服务商（整行点进详情）、来自插件的服务商（点进插件页）、添加服务商、从本机导入。 */
-function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView; notice: string | null; connectionStatus: Record<string, "connected" | "failed"> }) {
+function ProvidersHome({
+  view,
+  notice,
+  connectionStatus,
+  testingAll,
+  onTestAll,
+}: {
+  view: ProvidersView;
+  notice: string | null;
+  connectionStatus: Record<string, ProviderConn>;
+  testingAll: boolean;
+  onTestAll: () => void;
+}) {
   const builtinName = (id: string) => view.builtin.find((item) => item.id === id)?.name ?? id;
   const label = (provider: ProviderView) => (provider.kind === "builtin" ? builtinName(provider.id) : provider.name);
   const pluginProviders = view.pluginProviders ?? [];
+  const testableProviders = view.providers.filter((provider) => provider.keyConfigured);
+  const hasBuiltinTestable = testableProviders.some((provider) => provider.kind === "builtin");
 
   return (
     <>
@@ -993,25 +1111,39 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
 
       <ClaudeProviderCard />
       <Group>
-        <div className="lbl">{t("已配置的服务商")}</div>
+        <div className="lbl-row">
+          <div className="lbl">{t("已配置的服务商")}</div>
+          {testableProviders.length ? <button type="button" className="more" disabled={testingAll} title={t("逐个检测已配置 Key 的服务商连通性（内置服务商将发送一次轻量测试请求，可能产生少量费用）")} onClick={onTestAll}>{testingAll ? t("检测中…") : t("全部检测")}</button> : null}
+        </div>
         <div className="group-card settings-card providers-list">
-          {view.providers.map((provider) => (
-            <button
-              className="list-row setting-row"
-              key={provider.id}
-              onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
-            >
-              <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
-              <div className="rmain">
-                <div className="rname">{label(provider)}</div>
-                <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
-              </div>
-              <span className={provider.keyConfigured && connectionStatus[provider.id] !== "failed" ? (connectionStatus[provider.id] === "connected" ? "provider-status-ok" : "note") : "badline"}>
-                {provider.keyConfigured ? (connectionStatus[provider.id] === "connected" ? t("已连接") : connectionStatus[provider.id] === "failed" ? t("连接失败") : t("未验证")) : t("未填 Key")}
-              </span>
-              <Icon name="chev" size={15} className="rgo" />
-            </button>
-          ))}
+          {view.providers.map((provider) => {
+            const conn = connectionStatus[provider.id];
+            const statusClass = !provider.keyConfigured || conn?.status === "failed"
+              ? "status-pill provider-status-bad"
+              : conn?.status === "connected"
+                ? "status-pill provider-status-ok"
+                : "status-pill provider-status-muted";
+            const statusText = !provider.keyConfigured
+              ? t("未填 Key")
+              : conn?.status === "testing"
+                ? t("检测中…")
+                : conn?.status === "connected"
+                  ? conn.ms !== undefined ? `${t("已连接")} · ${conn.ms}ms` : t("已连接")
+                  : conn?.status === "failed"
+                    ? t("连接失败")
+                    : t("未验证");
+            return (
+              <button className="list-row setting-row" key={provider.id} onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}>
+                <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
+                <div className="rmain">
+                  <div className="rname">{label(provider)}</div>
+                  <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
+                </div>
+                <span className={statusClass}>{statusText}</span>
+                <Icon name="chev" size={15} className="rgo" />
+              </button>
+            );
+          })}
           {pluginProviders.map((provider) => {
             const st = pluginProviderStatus(provider);
             return (
@@ -1049,6 +1181,7 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
             ? t("来自插件的服务商点击后前往对应插件页管理账号与模型；从本机导入会只读本机配置并一次性复制到 Hob。")
             : t("从本机导入会只读本机配置并一次性复制到 Hob，不会修改来源。")}
         </div>
+        {hasBuiltinTestable ? <div className="note">{t("点击「全部检测」会向已配置 Key 的内置服务商发送一次轻量测试请求，可能产生少量费用。")}</div> : null}
         {notice ? <div className="okline">{notice}</div> : null}
       </Group>
     </>
@@ -1130,7 +1263,7 @@ function ProviderDetail({
   id: string;
   view: ProvidersView;
   onView: (view: ProvidersView) => void;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
   onThinking: (providerId: string, thinking: ModelThinkingView, settings: SettingsFile) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
   connectionStatus?: "connected" | "failed";
@@ -1185,7 +1318,7 @@ function AddProvider({
   onConnection,
 }: {
   view: ProvidersView;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
 }) {
   const [kind, setKind] = useState<"builtin" | "custom" | null>(null);
@@ -1401,7 +1534,7 @@ function ProviderForm({
 }: {
   view: ProvidersView;
   initial: ProviderDraft;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
   onView?: (view: ProvidersView) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
   onThinking: (thinking: ModelThinkingView, settings: SettingsFile) => void;
@@ -1606,8 +1739,7 @@ function ProviderForm({
       setError(result.error);
       return;
     }
-    onConnection(id, "connected");
-    onSaved(result.view, t("已保存"));
+    onSaved(result.view, t("已保存"), id);
   };
 
   const title =
@@ -2684,6 +2816,8 @@ function MemorySection() {
           </Group>
         </>
       ) : null}
+
+      <MemoryInspector provider={shown} loreUrl={config.lore.baseUrl} />
 
     </>
   );

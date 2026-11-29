@@ -11,6 +11,10 @@ export function assistantNameError(name: unknown): string | null {
   return null;
 }
 
+export function assistantSlugBase(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 export function assistantNameTaken(assistants: Pick<Assistant, "id" | "name">[], name: string, id: string): boolean {
   return assistants.some(a => a.id === id || a.name.trim().toLowerCase() === name.toLowerCase());
 }

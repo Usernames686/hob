@@ -22,6 +22,7 @@ import type {
   ExportedMarkdown,
   FileMeta,
   Group,
+  GroupArtifactMeta,
   GroupItem,
   GroupItemsPage,
   GroupProfile,
@@ -36,7 +37,9 @@ import type {
   JobsPage,
   JobStatus,
   JobStep,
+  LocalMemoryView,
   LoreImportView,
+  ModelInfo,
   ModelsView,
   MemoryConfig,
   MemoryProvider,
@@ -50,6 +53,7 @@ import type {
   ProviderImportView,
   ProvidersView,
   PushView,
+  RewindResult,
   Routine,
   RouterActivity,
   Rule,
@@ -73,6 +77,9 @@ import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
+import { normalizeArtifactName } from "../../shared/group-artifact.ts";
+import { loadAwayDismissedAt, saveAwayDismissedAt } from "./away-digest.ts";
+import { consumeIncomingShare, type SharedInboxPayload } from "./share-target.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
@@ -189,6 +196,7 @@ export interface State {
   items: Record<string, Item[]>;
   itemGen: Record<string, number>; // 每次重新拉这段对话 +1，聊天区据此判断“整批换了”而不是“新到一条”
   itemPages: Record<string, { hasMore: boolean; loading: boolean; error: string | null }>;
+  groupArtifacts: Record<string, { items: GroupArtifactMeta[]; loading: boolean; error: string | null; rev: number }>;
   groupProfiles: Record<string, { value?: GroupProfile; error?: string }>;
   assistantTopicConfigs: Record<string, { value?: TopicConfigView; error?: string }>;
   profiles: Record<string, Profile>;
@@ -216,6 +224,12 @@ export interface State {
   query: string;
   homeFilter: "all" | "assistants" | "jobs" | "routines";
   homeOrder: "recent" | "custom";
+  homeAttachments: Attachment[];
+  awayDismissedAt: string;
+  sharedInbox: SharedInboxPayload | null;
+  assistantCreateOpen: boolean;
+  composerModelPicker: boolean;
+  availableModels: ModelInfo[];
   composerDrafts: Map<string, ComposerDraft>; // 和发件箱共用会话键，只在当前页面保留
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
   nonce: number; // 让输入框重新聚焦／重新量高度
@@ -238,6 +252,7 @@ const THEME_KEY = "hob.theme";
 const LOCALE_KEY = "hob.locale";
 const HOME_FILTER_KEY = "hob.home.filter";
 const HOME_ORDER_KEY = "hob.home.order";
+const COMPOSER_MODEL_KEY = "hob.composer.model";
 const UI_KEY = "hob.ui";
 
 function loadUi(): Record<string, unknown> {
@@ -379,6 +394,7 @@ function initial(): State {
     itemGen: {},
     itemPages: {},
     profiles: {},
+    groupArtifacts: {},
     groupProfiles: {},
     assistantTopicConfigs: {},
     assistantSkills: {},
@@ -404,6 +420,12 @@ function initial(): State {
     query: "",
     homeFilter: storedHomeFilter(),
     homeOrder: storedHomeOrder(),
+    homeAttachments: [],
+    awayDismissedAt: loadAwayDismissedAt(),
+    sharedInbox: null,
+    assistantCreateOpen: false,
+    availableModels: [],
+    composerModelPicker: localStorage.getItem(COMPOSER_MODEL_KEY) !== "0",
     composerDrafts: new Map(),
     pending: {},
     nonce: 0,
@@ -675,7 +697,9 @@ export async function saveUsagePrice(model: string, price: TokenPrice | null): P
 /** 设置 → 模型：可用模型名单（打开页面时拉一次）。 */
 export async function loadModels(): Promise<ModelsView | null> {
   try {
-    return await api.models();
+    const view = await api.models();
+    set({ availableModels: view.models });
+    return view;
   } catch (e) {
     set({ notice: t("无法读取模型列表：{error}", { error: errText(e) }) });
     return null;
@@ -1021,6 +1045,22 @@ export async function importLore(): Promise<MemoryResult> {
   }
 }
 
+type LocalMemoryResult = { ok: true; view: LocalMemoryView } | { ok: false; error: string };
+
+async function localMemoryResult(request: Promise<LocalMemoryView>): Promise<LocalMemoryResult> {
+  try {
+    return { ok: true, view: await request };
+  } catch (error) {
+    return { ok: false, error: errText(error) };
+  }
+}
+
+export const loadLocalMemory = (date?: string) => localMemoryResult(api.memoryEntries(date));
+export const addLocalMemory = (body: Parameters<HobApi["addMemoryEntry"]>[0]) => localMemoryResult(api.addMemoryEntry(body));
+export const updateLocalMemory = (...args: Parameters<HobApi["updateMemoryEntry"]>) => localMemoryResult(api.updateMemoryEntry(...args));
+export const deleteLocalMemory = (...args: Parameters<HobApi["deleteMemoryEntry"]>) => localMemoryResult(api.deleteMemoryEntry(...args));
+export const clearDoneLocalScratchpad = () => localMemoryResult(api.clearDoneScratchpad());
+
 /* ---------------- 推送（设置 → 通知） ---------------- */
 
 export type PushResult = { ok: true; view: PushView } | { ok: false; error: string };
@@ -1236,7 +1276,7 @@ export async function logout() {
   } catch {
     /* 后端没有退出接口时也要能把界面退回登录页 */
   }
-  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), scrollTarget: null });
+  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), homeAttachments: [], sharedInbox: null, assistantCreateOpen: false, groupArtifacts: {}, availableModels: [], scrollTarget: null });
 }
 
 let groupRetry: ReturnType<typeof setTimeout> | undefined;
@@ -1256,10 +1296,12 @@ async function loadGroups() {
 async function loadBootstrap(reconnect = false) {
   try {
     const boot = await api.bootstrap();
+    const incoming = reconnect ? null : await consumeIncomingShare();
     set({
       phase: "ready",
       error: null,
       offline: null,
+      ...(incoming ? { sharedInbox: incoming } : {}),
       assistants: mergeAssistantSummaries(boot.assistants),
       assistantTopics: mergeAssistantTopicSummaries(boot.assistantTopics ?? []),
       jobs: index(boot.jobs),
@@ -1313,7 +1355,10 @@ async function loadBootstrap(reconnect = false) {
     await loadGroups();
     // 实时连接断了又连上：只补拉正看着的对话，不换页、不收右栏，正在打字的输入框和引用都留着
     if (reconnect) {
-      if (state.gsel) await loadGroupItems(state.gsel);
+      if (state.gsel) {
+        refreshGroupArtifacts(state.gsel);
+        await loadGroupItems(state.gsel);
+      }
       else if (state.sel && state.tsel) await Promise.all([loadItems(state.sel, state.tsel), loadProfile(state.sel)]);
       else if (state.sel && !state.newTopic) await Promise.all([loadItems(state.sel), loadProfile(state.sel)]);
     }
@@ -1350,6 +1395,12 @@ function applyEventState(ev: HobEvent) {
   if (ev.type === "item" || ev.type === "delta") itemEvents.get(assistantSessionKey(ev.assistantId, ev.topicId))?.push(ev);
   if (ev.type === "group-item" || ev.type === "group-delta") groupEvents.get(ev.groupId)?.push(ev);
   switch (ev.type) {
+    case "group-artifacts":
+      refreshGroupArtifacts(ev.groupId);
+      break;
+    case "conversation-rewound":
+      refreshRewoundConversation(ev);
+      break;
     case "stars":
       void loadStars();
       break;
@@ -1531,9 +1582,10 @@ function applyEventState(ev: HobEvent) {
       set((s) => {
         const groups = s.groups.filter((g) => g.id !== ev.id);
         const composerDrafts = updatedDrafts(s, EMPTY_COMPOSER, `group:${ev.id}`);
-        if (s.gsel !== ev.id) return { groups, composerDrafts };
+        const { [ev.id]: _removed, ...groupArtifacts } = s.groupArtifacts;
+        if (s.gsel !== ev.id) return { groups, composerDrafts, groupArtifacts, panelStack: s.panelStack.filter((p) => p.kind !== "artifact" || p.groupId !== ev.id) };
         const primary = s.assistants.find((a) => a.primary)?.id ?? s.assistants[0]?.id ?? null;
-        return { groups, composerDrafts, gsel: null, sel: primary ?? s.sel, mobile: "list" as const, panelStack: [] };
+        return { groups, composerDrafts, groupArtifacts, gsel: null, sel: primary ?? s.sel, mobile: "list" as const, panelStack: [] };
       });
       break;
     case "group-item": {
@@ -1572,9 +1624,7 @@ function applyEventState(ev: HobEvent) {
       });
       break;
     case "knowledge":
-      collectionsVersion++;
-      set((s) => ({ knowledge: { ...s.knowledge, collectionsLoaded: false } }));
-      if (state.page === "knowledge") void loadKnowledge(false, true);
+      void invalidateKnowledge();
       break;
     case "profile":
       void loadProfile(ev.assistantId);
@@ -1791,7 +1841,7 @@ function dropGroupPrefs(id: string) {
 }
 
 /** 建群：建好直接进这个群。 */
-export async function createGroup(body: { name: string; purpose: string; ownerId: string; members: string[]; cwd?: string }): Promise<string | null> {
+export async function createGroup(body: Parameters<HobApi["createGroup"]>[0]): Promise<string | null> {
   try {
     const cwd = body.cwd?.trim();
     const group = await api.createGroup({
@@ -1799,6 +1849,7 @@ export async function createGroup(body: { name: string; purpose: string; ownerId
       purpose: body.purpose,
       ownerId: body.ownerId,
       members: body.members,
+      ...(body.replyMode ? { replyMode: body.replyMode } : {}),
       ...(cwd ? { cwd } : {}),
     });
     set((s) => ({ groups: upsert(s.groups, { ...group, unread: 0, busy: [] }) }));
@@ -1927,6 +1978,18 @@ export async function stopGroup(id: string) {
     await api.stopGroup(id);
   } catch (e) {
     set({ notice: t("停止失败：{error}", { error: errText(e) }) });
+  }
+}
+
+export async function groupQueueAction(groupId: string, action: "resume" | "discard") {
+  try {
+    await api.groupQueueAction(groupId, action);
+  } catch (error) {
+    set({
+      notice: action === "resume"
+        ? t("继续接力失败：{error}", { error: errText(error) })
+        : t("放弃排队失败：{error}", { error: errText(error) }),
+    });
   }
 }
 
@@ -2389,6 +2452,59 @@ export function setQuote(quote: ComposerDraft["quote"]) {
   set((s) => ({ composerDrafts: updatedDrafts(s, { quote }), nonce: s.nonce + 1 }));
 }
 
+type RewindEvent = Extract<HobEvent, { type: "conversation-rewound" }>;
+
+function refreshRewoundConversation({ target, id, topicId }: RewindEvent) {
+  if (target === "group") {
+    set((s) => ({
+      groups: s.groups.map((group) => group.id === id ? { ...group, busy: [], queue: undefined, activity: {} } : group),
+      groupActivity: { ...s.groupActivity, [id]: {} },
+    }));
+    if (state.gsel === id || state.groupItems[id] || groupEvents.has(id)) void loadGroupItems(id);
+    return;
+  }
+
+  const key = assistantSessionKey(id, topicId);
+  if (topicId) {
+    set((s) => ({ assistantTopics: s.assistantTopics.map((topic) => topic.id === topicId ? { ...topic, busy: false, activity: null } : topic) }));
+  } else {
+    set((s) => ({ assistants: s.assistants.map((assistant) => assistant.id === id ? { ...assistant, busy: false, activity: null } : assistant) }));
+  }
+  if (pendingKeyOf(state) === key || state.items[key] || itemEvents.has(key)) void loadItems(id, topicId);
+}
+
+export async function rewindConversation(conversation: ConversationRef, beforeItemId: string) {
+  const { kind, id } = conversation;
+  const group = kind === "group";
+  const topic = kind === "topic" ? state.assistantTopics.find((entry) => entry.id === id) : undefined;
+  if (kind === "topic" && !topic) throw new Error(t("原消息已不在"));
+  const event: RewindEvent = {
+    type: "conversation-rewound", target: group ? "group" : "assistant", id: topic?.assistantId ?? id, topicId: topic?.id,
+  };
+  // 只有同一会话的回退推送可以代替接口返回后的刷新。切回聊天也会触发普通历史加载。
+  let received = false;
+  const unsubscribe = subscribeEvents((ev) => {
+    if (ev.type === event.type && ev.target === event.target && ev.id === event.id && ev.topicId === event.topicId) received = true;
+  });
+  let result: RewindResult;
+  try {
+    if (group) {
+      result = groupById(state, id)?.parentId ? await api.rewindGroupTopic(id, beforeItemId) : await api.rewindGroup(id, beforeItemId);
+    } else {
+      result = topic ? await api.rewindAssistantTopic(topic.assistantId, topic.id, beforeItemId) : await api.rewindAssistant(id, beforeItemId);
+    }
+  } finally {
+    unsubscribe();
+  }
+  if (!received) refreshRewoundConversation(event);
+  const text = result.restoredText;
+  if (text !== undefined) {
+    const key = group ? `group:${id}` : assistantSessionKey(event.id, event.topicId);
+    set((s) => ({ composerDrafts: updatedDrafts(s, { text, quote: null }, key) }));
+    if (pendingKeyOf(state) === key && state.page === "main" && (!isNarrow() || state.mobile === "chat")) focusComposer();
+  }
+}
+
 /* ---------------- 附件和发件箱 ---------------- */
 
 const uploadFiles = new Map<string, File>(); // 附件 id → 选中的文件（失败了重传用）
@@ -2412,6 +2528,7 @@ function patchAttachment(key: string, id: string, patch: Partial<Attachment>) {
     const attachments = fix(draft.attachments);
     const queued = s.pending[key];
     return {
+      homeAttachments: fix(s.homeAttachments),
       composerDrafts: attachments === draft.attachments ? s.composerDrafts : updatedDrafts(s, { attachments }, key),
       pending: queued?.length ? {
         ...s.pending,
@@ -2421,8 +2538,9 @@ function patchAttachment(key: string, id: string, patch: Partial<Attachment>) {
   });
 }
 
-function startUpload(att: Attachment, target: { assistantId: string } | { groupId: string }, draftKey?: string): Promise<string> {
-  const key = draftKey ?? ("groupId" in target ? `group:${target.groupId}` : target.assistantId);
+type UploadTarget = { assistantId: string } | { groupId: string };
+
+function startUpload(att: Attachment, target: UploadTarget, key: string): Promise<string> {
   const file = uploadFiles.get(att.id)!;
   const job = api.upload(file, target).then(
     (path) => {
@@ -2442,23 +2560,63 @@ function startUpload(att: Attachment, target: { assistantId: string } | { groupI
   return job;
 }
 
-/** 选了文件：立刻出现在输入框里（图片用本地缩略图），后台开始传。传进当前会话的目录（助手或群）。 */
+function createAttachments(files: FileList | File[], target: UploadTarget, key: string): Attachment[] {
+  return Array.from(files, (file) => {
+    const att: Attachment = { id: `att-${Math.random().toString(36).slice(2, 10)}`, name: file.name, status: "uploading" };
+    uploadFiles.set(att.id, file);
+    if (isImagePath(file.name)) previews.set(localPath(att), URL.createObjectURL(file));
+    void startUpload(att, target, key);
+    return att;
+  });
+}
+
+/** 选中文件后立即上传，进度始终跟着选择时的会话。 */
 export function attach(files: FileList | File[]) {
   const target = state.gsel ? { groupId: state.gsel } : state.sel ? { assistantId: state.sel } : null;
   const key = pendingKeyOf(state);
   if (!target || !key) return;
-  const added: Attachment[] = Array.from(files).map((file) => {
-    const att: Attachment = { id: `att-${Math.random().toString(36).slice(2, 10)}`, name: file.name, status: "uploading" };
-    uploadFiles.set(att.id, file);
-    if (isImagePath(file.name)) previews.set(localPath(att), URL.createObjectURL(file));
-    return att;
-  });
-  set((s) => ({ composerDrafts: updatedDrafts(s, { attachments: [...composerDraft(s).attachments, ...added] }) }));
-  added.forEach((att) => void startUpload(att, target, key));
+  const added = createAttachments(files, target, key);
+  set((s) => ({ composerDrafts: updatedDrafts(s, { attachments: [...composerDraft(s, key).attachments, ...added] }, key) }));
 }
 
 export function removeAttachment(id: string) {
   set((s) => ({ composerDrafts: updatedDrafts(s, { attachments: composerDraft(s).attachments.filter((a) => a.id !== id) }) }));
+}
+
+function primaryAssistant() {
+  return state.assistants.find((assistant) => assistant.primary) ?? state.assistants[0];
+}
+
+export function attachHome(files: FileList | File[]) {
+  const primary = primaryAssistant();
+  if (!primary) return;
+  const added = createAttachments(files, { assistantId: primary.id }, primary.id);
+  set((s) => ({ homeAttachments: [...s.homeAttachments, ...added] }));
+}
+
+export function removeHomeAttachment(id: string) {
+  set((s) => ({ homeAttachments: s.homeAttachments.filter((attachment) => attachment.id !== id) }));
+}
+
+export async function sendFromHome(text: string, files?: File[]) {
+  const primary = primaryAssistant();
+  if (!primary) return;
+  const attachments = files ? createAttachments(files, { assistantId: primary.id }, primary.id) : state.homeAttachments;
+  const body = text.trim();
+  if (!body && !attachments.length) return;
+  if (!files) set({ homeAttachments: [] });
+  if (state.page !== "main") goHome();
+  await openAssistantMain(primary.id);
+  await enqueueMessage(primary.id, null, null, body, { ...EMPTY_COMPOSER, attachments }, false);
+}
+
+export function dismissAwayDigest(at = new Date().toISOString()) {
+  saveAwayDismissedAt(at);
+  set({ awayDismissedAt: at });
+}
+
+export function clearSharedInbox() {
+  set({ sharedInbox: null });
 }
 
 /** 等这条消息的附件都传好（失败过的重传），拿到服务器路径。 */
@@ -2564,10 +2722,14 @@ export async function send(standaloneText?: string) {
     await sendNewAssistantTopic(id, state.newTopic, text, draft);
     return;
   }
-  const key = groupId ? `group:${groupId}` : assistantSessionKey(id!, topicId);
+  await enqueueMessage((groupId ?? id)!, groupId, topicId, text, draft, standaloneText === undefined);
+}
+
+async function enqueueMessage(to: string, groupId: string | null, topicId: string | null, text: string, draft: ComposerDraft, clearDraft: boolean) {
+  const key = groupId ? `group:${groupId}` : assistantSessionKey(to, topicId);
   const p: PendingMessage = {
     localId: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    to: (groupId ?? id)!,
+    to,
     ...(topicId ? { topicId } : {}),
     ...(groupId ? { group: true as const } : {}),
     at: new Date().toISOString(),
@@ -2578,10 +2740,10 @@ export async function send(standaloneText?: string) {
   };
   markFresh([p.localId]);
   set((s) => ({
-    ...(standaloneText === undefined ? { composerDrafts: updatedDrafts(s, EMPTY_COMPOSER, key) } : {}),
+    ...(clearDraft ? { composerDrafts: updatedDrafts(s, EMPTY_COMPOSER, key) } : {}),
     nonce: s.nonce + 1,
     pending: { ...s.pending, [key]: [...(s.pending[key] ?? []), p] },
-    assistants: !groupId && !topicId ? s.assistants.map((assistant) => assistant.id === id ? { ...assistant, suggestions: undefined } : assistant) : s.assistants,
+    assistants: !groupId && !topicId ? s.assistants.map((assistant) => assistant.id === to ? { ...assistant, suggestions: undefined } : assistant) : s.assistants,
     assistantTopics: !groupId && topicId ? s.assistantTopics.map((topic) => topic.id === topicId ? { ...topic, suggestions: undefined } : topic) : s.assistantTopics,
     groups: groupId ? s.groups.map((group) => group.id === groupId ? { ...group, suggestions: undefined } : group) : s.groups,
   }));
@@ -2943,6 +3105,60 @@ export async function patchAssistantTopicConfig(
   } catch (e) {
     return errText(e);
   }
+}
+
+function refreshGroupArtifacts(groupId: string) {
+  if (state.groupArtifacts[groupId] || state.panelStack.some((page) => page.kind === "artifact" && page.groupId === groupId)) {
+    void loadGroupArtifacts(groupId, true);
+  }
+}
+
+export async function loadGroupArtifacts(groupId: string, changed = false) {
+  const before = state.groupArtifacts[groupId];
+  if (before?.loading && !changed) return;
+  const pending = { items: before?.items ?? [], loading: true, error: null, rev: (before?.rev ?? 0) + (changed ? 1 : 0) };
+  set((s) => ({ groupArtifacts: { ...s.groupArtifacts, [groupId]: pending } }));
+  try {
+    const { artifacts } = await api.groupArtifacts(groupId);
+    if (state.groupArtifacts[groupId] === pending) {
+      set((s) => ({ groupArtifacts: { ...s.groupArtifacts, [groupId]: { ...pending, items: artifacts, loading: false } } }));
+    }
+  } catch (error) {
+    if (state.groupArtifacts[groupId] === pending) {
+      set((s) => ({ groupArtifacts: { ...s.groupArtifacts, [groupId]: { ...pending, loading: false, error: errText(error) } } }));
+    }
+  }
+}
+
+export function openArtifact(groupId: string, name?: string) {
+  set((s) => ({
+    collapsed: false,
+    ...(isNarrow() ? { sheet: true } : {}),
+    panelStack: pushPage(s.panelStack, { kind: "artifact", groupId, ...(name ? { name } : {}) }),
+  }));
+}
+
+export async function getGroupArtifact(groupId: string, name: string) {
+  return (await api.groupArtifact(groupId, name)).artifact;
+}
+
+export async function saveGroupArtifact(groupId: string, name: string, body: Parameters<HobApi["saveGroupArtifact"]>[2]) {
+  const page = state.panelStack.at(-1);
+  const rev = state.groupArtifacts[groupId]?.rev ?? 0;
+  const { artifact } = await api.saveGroupArtifact(groupId, normalizeArtifactName(name), body);
+  if ((state.groupArtifacts[groupId]?.rev ?? 0) === rev) refreshGroupArtifacts(groupId);
+  if (page?.kind === "artifact" && page.groupId === groupId && !page.name && state.panelStack.at(-1) === page) {
+    set((s) => ({ panelStack: replacePage(s.panelStack, { kind: "artifact", groupId, name: artifact.name }) }));
+  }
+  return artifact;
+}
+
+export async function deleteGroupArtifact(groupId: string, name: string): Promise<void> {
+  const page = state.panelStack.at(-1);
+  const rev = state.groupArtifacts[groupId]?.rev ?? 0;
+  await api.deleteGroupArtifact(groupId, name);
+  if ((state.groupArtifacts[groupId]?.rev ?? 0) === rev) refreshGroupArtifacts(groupId);
+  if (page?.kind === "artifact" && page.groupId === groupId && page.name === name && state.panelStack.at(-1) === page) backPanel();
 }
 
 const skillLoads: Record<string, number> = {};
@@ -3372,6 +3588,22 @@ export function focusComposer() {
   set({ nonce: state.nonce + 1, mobile: "chat", sheet: false });
 }
 
+/** 手动创建后立即打开新助手。实时事件与接口响应共用同一条助手记录。 */
+export async function createAssistant(body: Parameters<HobApi["createAssistant"]>[0]): Promise<string | null> {
+  try {
+    const { assistant } = await api.createAssistant(body);
+    set(s => ({ assistants: upsert(s.assistants, assistant) }));
+    await select(assistant.id);
+    return null;
+  } catch (error) {
+    return errText(error);
+  }
+}
+
+export function setAssistantCreateOpen(assistantCreateOpen: boolean) {
+  set({ assistantCreateOpen });
+}
+
 /** 新建助手：进主助手的对话，输入框写好开头（助手由主助手按对话创建）。 */
 export function newAssistant() {
   const primary = state.assistants.find((a) => a.primary);
@@ -3454,6 +3686,12 @@ async function loadSidebarPage(kind: "sidebarJobs" | "sidebarFiles", assistantId
 export function loadSidebarJobs(assistantId: string, more = false, topicId?: string) { return loadSidebarPage("sidebarJobs", assistantId, more, topicId); }
 export function loadSidebarFiles(assistantId: string, more = false, topicId?: string) { return loadSidebarPage("sidebarFiles", assistantId, more, topicId); }
 
+function invalidateKnowledge() {
+  collectionsVersion++;
+  set((s) => ({ knowledge: { ...s.knowledge, collectionsLoaded: false } }));
+  if (state.page === "knowledge") return loadKnowledge(false, true);
+}
+
 let collectionsVersion = 0;
 let collectionsRequest: Promise<void> | undefined;
 export async function loadSidebarCollections(): Promise<void> {
@@ -3529,8 +3767,18 @@ export async function deleteKnowledgeEntry(id: string) {
   catch (e) { set({ notice: t("删除失败：{error}", { error: errText(e) }) }); }
 }
 export async function uploadKnowledge(collection: string, files: File[]) {
-  try { await api.uploadKnowledge(collection, files); await loadKnowledge(false, true); }
-  catch (e) { set({ notice: t("上传失败：{error}", { error: errText(e) }) }); }
+  const result = await saveToKnowledge(collection, files);
+  if (!result.ok) set({ notice: t("上传失败：{error}", { error: result.error }) });
+}
+
+export async function saveToKnowledge(collection: string, files: File[]): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await api.uploadKnowledge(collection, files);
+    await invalidateKnowledge();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: errText(error) };
+  }
 }
 export async function loadStars() {
   try { const { stars } = await api.stars(); set({ stars, starsError: null }); }
@@ -3673,6 +3921,11 @@ export function setHomeFilter(homeFilter: State["homeFilter"]) {
 export function setHomeOrder(homeOrder: State["homeOrder"]) {
   localStorage.setItem(HOME_ORDER_KEY, homeOrder);
   set({ homeOrder });
+}
+
+export function setComposerModelPicker(composerModelPicker: boolean) {
+  localStorage.setItem(COMPOSER_MODEL_KEY, composerModelPicker ? "1" : "0");
+  set({ composerModelPicker });
 }
 
 export function setMobile(page: MobilePage) {

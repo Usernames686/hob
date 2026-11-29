@@ -33,6 +33,7 @@ import {
   jumpToCurrentItem,
   jumpToDelegation,
   jumpToHandback,
+  openArtifact,
   openAssistantTopic,
   openFilePreview,
   openLoginDesktop,
@@ -54,9 +55,10 @@ import {
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
 import { jobReason, jobRoundView } from "../steps.ts";
-import { actionsFor, menuPosition, moveSwipe, swipeReply, type SwipeState } from "../message-menu.ts";
+import { actionsFor, isMessageDialogAction, menuPosition, moveSwipe, swipeReply, type MessageAction, type MessageDialogAction, type SwipeState } from "../message-menu.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 import { membersOf } from "./Groups.tsx";
+import { useMenu } from "./use-menu.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
@@ -117,21 +119,36 @@ export function starConversation(s: { gsel: string | null; sel: string | null; t
   return { kind: "assistant", id: s.sel ?? "" };
 }
 
+export type MessageTextItem = Extract<Item, { kind: "assistant" | "user" }>;
+export type OpenMessageDialog = (action: MessageDialogAction, item: MessageTextItem) => void;
+type ItemDialog = (action: MessageDialogAction) => void;
+
+function dialogActionInfo(action: MessageDialogAction): [string, IconName] {
+  switch (action) {
+    case "remember": return [t("记进长期记忆"), "mem"];
+    case "saveKnowledge": return [t("存进知识库"), "archive"];
+    case "rewind": return [t("回退到这里之前"), "dbl"];
+  }
+}
+
+function availableActions(kind: Item["kind"], text: string, openDialog?: ItemDialog) {
+  return actionsFor(kind).filter((action) => !isMessageDialogAction(action) || (openDialog && (action === "rewind" || text.trim())));
+}
+
 /** 气泡下方的一行工具：回复（引用摘要）/ 复制（原文）。 */
 function Tools({
   text,
   itemId,
-  menu = false,
-  close,
+  openDialog,
 }: {
   text: string;
   itemId: string;
-  menu?: boolean;
-  close?: () => void;
+  openDialog?: ItemDialog;
 }) {
   const s = useApp();
   const conversation = starConversation(s);
   const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId);
+  const more = useMenu();
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -141,7 +158,6 @@ function Tools({
       setNotice(t("复制失败：浏览器不允许写入剪贴板"));
       return;
     }
-    if (menu) { close?.(); return; }
     setCopied(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 1500);
@@ -150,17 +166,16 @@ function Tools({
   return (
     <>
     {starred ? <span className="message-star"><Icon name="starFilled" size={12} /></span> : null}
-    <div className={`tools${menu ? " menu" : ""}`}>
+    <div className={`tools${more.menu ? " open" : ""}`}>
       <button
         title={t("回复")}
         aria-label={t("回复")}
         onClick={() => {
           setQuote({ itemId, text: plain(text).slice(0, 60) });
           focusComposer();
-          close?.();
         }}
       >
-        <Icon name="reply" size={16} />{menu ? t("回复") : null}
+        <Icon name="reply" size={16} />
       </button>
       <button title={starred ? t("取消收藏") : t("收藏")} aria-label={starred ? t("取消收藏") : t("收藏")} onClick={() => void toggleStar(conversation, itemId)}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
       <button
@@ -169,20 +184,44 @@ function Tools({
         aria-label={copied ? t("已复制") : t("复制")}
         onClick={() => void copy()}
       >
-        <Icon name={copied ? "check" : "copy"} size={16} />{menu ? t("复制") : null}
+        <Icon name={copied ? "check" : "copy"} size={16} />
       </button>
+      {openDialog && <button type="button" title={t("更多")} aria-label={t("更多")} aria-haspopup="menu"
+        aria-expanded={Boolean(more.menu)} onClick={(event) => more.toggle(itemId, event.currentTarget)}>
+        <Icon name="more" size={16} />
+      </button>}
     </div>
+    {more.menu && openDialog && createPortal(
+      <div className="amenu" ref={more.box} role="menu">
+        {availableActions("user", text, openDialog).filter(isMessageDialogAction).map((action) => {
+          const [label, icon] = dialogActionInfo(action);
+          return <button key={action} type="button" role="menuitem" onClick={() => { more.close(); openDialog(action); }}>
+            <Icon name={icon} size={16} /><span>{label}</span>
+          </button>;
+        })}
+      </div>, document.body)}
     </>
   );
 }
 
-type Popup = { anchor: HTMLElement; item: Item; text: string; right: boolean };
+type Popup = { anchor: HTMLElement; item: Item; text: string; right: boolean; openDialog?: ItemDialog };
+
+function popupActionInfo(action: Exclude<MessageAction, MessageDialogAction>, starred: boolean): [string, IconName] {
+  switch (action) {
+    case "reply": return [t("回复"), "reply"];
+    case "copy": return [t("复制"), "copy"];
+    case "select": return [t("选择文字"), "textSelect"];
+    case "star": return starred ? [t("取消收藏"), "starFilled"] : [t("收藏"), "star"];
+    case "job": return [t("查看任务详情"), "chev"];
+  }
+}
 
 function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
   const s = useApp();
   const conversation = starConversation(s);
   const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === popup.item.id);
   const menu = useRef<HTMLDivElement>(null);
+  const actions = availableActions(popup.item.kind, popup.text, popup.openDialog);
   const [position, setPosition] = useState<{ top: number; left: number; above: boolean } | null>(null);
   useLayoutEffect(() => {
     const el = popup.anchor;
@@ -191,7 +230,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.style.transition = "none";
     el.style.transform = "none";
     const box = el.getBoundingClientRect();
-    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actionsFor(popup.item.kind).length);
+    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actions.length);
     const placeholder = document.createElement("div");
     const computed = getComputedStyle(el);
     const { padding, backgroundColor, border } = computed;
@@ -219,11 +258,15 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
       if (oldStyle === null) el.removeAttribute("style"); else el.setAttribute("style", oldStyle);
       placeholder.remove();
     };
-  }, [popup, close]);
+  }, [popup, close, actions.length]);
   useLayoutEffect(() => { popup.anchor.classList.toggle("message-closing", closing); }, [popup, closing]);
   useLayoutEffect(() => { if (position) menu.current?.showPopover(); }, [position]);
   if (!position) return null;
-  const run = (action: string) => {
+  const run = (action: MessageAction) => {
+    if (isMessageDialogAction(action)) {
+      popup.openDialog?.(action);
+      return;
+    }
     if (action === "reply") { setQuote({ itemId: popup.item.id, text: plain(popup.text).slice(0, 60) }); focusComposer(); close(); }
     if (action === "copy") void copyText(popup.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); close(); });
     if (action === "star") { void toggleStar(conversation, popup.item.id); close(); }
@@ -235,10 +278,10 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     const r = event.currentTarget.getBoundingClientRect();
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
   }}>
-    {actionsFor(popup.item.kind).map((action) => <button key={action} onClick={() => run(action)}>
-      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : t("收藏")) : t("查看任务详情")}</span>
-      <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : "chev"} size={17} />
-    </button>)}
+    {actions.map((action) => {
+      const [label, icon] = isMessageDialogAction(action) ? dialogActionInfo(action) : popupActionInfo(action, starred);
+      return <button key={action} onClick={() => run(action)}><span>{label}</span><Icon name={icon} size={17} /></button>;
+    })}
   </div>, document.body);
 }
 
@@ -253,7 +296,7 @@ function jumpToQuote(event: React.MouseEvent<HTMLElement>, itemId: string) {
 }
 
 /** 每条消息工具行的状态。 */
-type ToolsState = { start?: (event: React.PointerEvent) => void; touch: boolean; distance: number; ready: boolean };
+type ToolsState = { openDialog?: ItemDialog; start?: (event: React.PointerEvent) => void; touch: boolean; distance: number; ready: boolean };
 
 /** 结束了的任务用了多久；没开始跑就结束的（排队时被停）不显示。 */
 function took(job: Job): string | undefined {
@@ -902,7 +945,7 @@ function ItemView({
           </div>
         ) : null}
         {pend ? null : <Reactions itemId={item.id} reactions={item.reactions ?? []} group={Boolean(mentions)} />}
-        {pend ? null : <Tools text={item.text} itemId={item.id} />}
+        {pend ? null : <Tools text={item.text} itemId={item.id} openDialog={tools.openDialog} />}
         </div>
       </div>
     );
@@ -935,7 +978,7 @@ function ItemView({
               </div>
             ),
           )}
-          <Tools text={item.text} itemId={item.id} />
+          <Tools text={item.text} itemId={item.id} openDialog={tools.openDialog} />
           </div>
         </div>
       </>
@@ -946,6 +989,12 @@ function ItemView({
     // 定时任务到执行时间：只写一行。老记录里带着检查到的原始内容，那是给群主的材料，不显示
     if (item.icon === "routine" && isRoutineDueNote(item.text, item.routineId)) {
       return <div className={`sys routine-note${fresh ? " enter-fade" : ""}`} data-item-id={item.id}><Icon name="clock" size={14} /><span>{item.text.replace(/，检查到：[\s\S]*$/u, "")}</span></div>;
+    }
+    if (item.artifact) {
+      const { groupId, name } = item.artifact;
+      return <div className={`sys${fresh ? " enter-fade" : ""}`} data-item-id={item.id}>
+        <button className="sys-group" onClick={() => openArtifact(groupId, name)}><Icon name="doc" size={14} />{item.text}</button>
+      </div>;
     }
     const openTarget = !item.handbackId && !(item.icon === "skill" && item.path)
       ? item.targetGroupId
@@ -1042,7 +1091,7 @@ function opensGroup(prev: Item | undefined, cur: Item): boolean {
  * 消息上的指针手势：触屏长按出菜单、左滑回复（桌面上没有这两样，悬停就有工具行）。
  * 单聊的列表和群里的时间线共用这一份。
  */
-function useItemGestures() {
+function useItemGestures(onDialog?: OpenMessageDialog) {
   const touch = useNoHover();
   const s = useApp();
   const [popup, setPopup] = useState<Popup | null>(null);
@@ -1117,8 +1166,17 @@ function useItemGestures() {
   }, [close, selected]);
   const toolsFor = (item: Item | GroupItem): ToolsState => {
     const text = item.kind === "job" ? s.jobs[item.jobId]?.title ?? "" : item.kind === "question" ? s.approvals[item.approvalId]?.title ?? "" : item.kind === "image" ? t("图片") : item.kind === "file" ? item.name : "text" in item ? item.text : "";
+    const canOpen = onDialog && (item.kind === "user" || item.kind === "assistant") &&
+      !(item.kind === "assistant" && item.streaming) && !pendingOf(s, pendingKeyOf(s), item.id);
+    const openDialog = canOpen ? (action: MessageDialogAction) => {
+      window.clearTimeout(closeTimer.current);
+      suppressClick.current = false;
+      setClosing(false);
+      setPopup(null);
+      onDialog(action, item);
+    } : undefined;
     return {
-      touch,
+      touch, openDialog,
       distance: swipe?.id === item.id ? swipe.distance : 0,
       ready: swipe?.id === item.id && swipe.ready,
       start: touch ? (event) => {
@@ -1141,7 +1199,7 @@ function useItemGestures() {
           navigator.vibrate?.(10);
           window.clearTimeout(closeTimer.current);
           setClosing(false);
-          setPopup({ anchor, item, text, right: item.kind === "user" });
+          setPopup({ anchor, item, text, right: item.kind === "user", openDialog });
         }, 400);
         press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
       } : undefined,
@@ -1200,10 +1258,10 @@ function Reactions({ itemId, reactions, group }: { itemId: string; reactions: { 
   })}</div>;
 }
 
-export function ItemList({ items: all }: { items: Item[] }) {
+export function ItemList({ items: all, onDialog }: { items: Item[]; onDialog?: OpenMessageDialog }) {
   const s = useApp();
   const items = visibleItems(all);
-  const { toolsFor, popup } = useItemGestures();
+  const { toolsFor, popup } = useItemGestures(onDialog);
   const rows: ReactNode[] = [];
   if (items.length && !isToday(items[0].at) && items[0].kind !== "note") {
     rows.push(
@@ -1243,10 +1301,10 @@ export function ItemList({ items: all }: { items: Item[] }) {
  * 群里的时间线：同一个成员连着说的合成一段（左边头像，上面一行名字、群主标签和时间，内容缩进）。
  * 你的消息照旧在右边，系统条目居中。
  */
-export function GroupItemList({ g, items: all }: { g: GroupSummary; items: GroupItem[] }) {
+export function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; items: GroupItem[]; onDialog?: OpenMessageDialog }) {
   const s = useApp();
   const items = visibleItems(all);
-  const { toolsFor, popup } = useItemGestures();
+  const { toolsFor, popup } = useItemGestures(onDialog);
   const members = membersOf(g, s.assistants);
   const names = members.map((m) => m.name);
   const nameOf = (speaker: string | "user") =>

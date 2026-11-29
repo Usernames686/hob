@@ -5,11 +5,13 @@ import { distinctPetSprite } from "../../../shared/pet.ts";
 import { Avatar } from "../sprites.tsx";
 import { createAssistant, newAssistant, useApp } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { PetPicker } from "./PetPicker.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 
 export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
   const { assistants } = useApp();
   const [sprite, setSprite] = useState(() => distinctPetSprite(undefined, assistants.map((assistant) => assistant.sprite)));
+  const [picking, setPicking] = useState(false);
   const [more, setMore] = useState(false);
   const [abilities, setAbilities] = useState(() => assistantAbilities(undefined));
   const [topics, setTopics] = useState(false);
@@ -49,11 +51,6 @@ export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
-  function changeSprite() {
-    const usedSprites = assistants.map((assistant) => assistant.sprite);
-    setSprite(distinctPetSprite(undefined, [...usedSprites, sprite]));
-  }
-
   const switches = [
     ["exec", t("执行命令")],
     ["write", t("修改文件")],
@@ -66,8 +63,7 @@ export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
       title={t("新建助手")}
       className="assistant-create"
       onSubmit={submit}
-      onClose={onClose}
-      dismissible={!busy}
+      onClose={() => { if (!busy) onClose(); }}
       actions={
         <>
           <button
@@ -93,9 +89,11 @@ export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
       <div className="assistant-create-body">
         <div className="assistant-create-pet">
           <Avatar sprite={sprite} size={76} free live interactive follow morphBounce />
-          <button type="button" className="hob-btn" onClick={changeSprite}>
-            {t("换造型")}
-          </button>
+          <PetPicker sprite={sprite} onChange={setSprite} expanded={picking} toggle={
+            <button type="button" className="hob-btn" aria-expanded={picking} onClick={() => setPicking(!picking)}>
+              {picking ? t("收起") : t("换造型")}
+            </button>
+          } />
         </div>
 
         <label className="gcreate-field">

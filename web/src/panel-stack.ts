@@ -14,6 +14,7 @@ export type PanelPage =
   | { kind: "routine"; id: string }
   | { kind: "newRoutine"; groupId?: string; topicId?: string }
   | { kind: "assistant" }
+  | { kind: "artifact"; groupId: string; name?: string }
   | { kind: "groupSettings"; id: string }
   /** 群信息里点了某个成员：右栏换成这个助手的信息页，群聊留在中间 */
   | { kind: "member"; id: string }
@@ -24,6 +25,7 @@ export type PanelPage =
 
 function samePage(a: PanelPage, b: PanelPage): boolean {
   if (a.kind !== b.kind) return false;
+  if (a.kind === "artifact" && b.kind === "artifact") return a.groupId === b.groupId && a.name === b.name;
   if (a.kind === "routine" && b.kind === "routine") return a.id === b.id;
   if (a.kind === "job" && b.kind === "job") return a.id === b.id;
   if (a.kind === "member" && b.kind === "member") return a.id === b.id;
@@ -178,6 +180,7 @@ export function replacePage(stack: PanelPage[], page: PanelPage): PanelPage[] {
 }
 
 export function pageKey(page: PanelPage): string {
+  if (page.kind === "artifact") return JSON.stringify([page.kind, page.groupId, page.name]);
   return `${page.kind}:${"id" in page ? page.id : "path" in page ? page.liveId ?? page.path : ""}`;
 }
 
