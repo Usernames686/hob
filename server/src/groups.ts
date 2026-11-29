@@ -1066,32 +1066,33 @@ export class GroupManager {
   private advanceWave(gid: string, wave: Wave): void {
     if (wave.pending > 0) return;
     if (!this.activeWaves.get(gid)?.has(wave)) return;
-    if (wave.stopped || wave.epoch !== (this.epochs.get(gid) ?? 0)) {
+    if (wave.epoch !== (this.epochs.get(gid) ?? 0)) {
       this.forgetWave(gid, wave);
       return;
     }
     const group = this.store.group(gid);
-    const next = wave.routeQueue.shift();
-    if (group && next) {
-      wave.pending = 1;
-      void this.callTurn(gid, group, next, wave, true);
-      this.publish(gid);
-      return;
-    }
-    if (wave.allReply && wave.allReply.epoch === (this.epochs.get(gid) ?? 0) && group && (group.replyMode === "all" || group.replyMode === "auto")) {
-      const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
-      if (nextMember) {
-        wave.routeQueue.push({ assistantId: nextMember, triggerId: wave.allReply.triggerId, allReplyTurn: true });
-        this.advanceWave(gid, wave);
+    if (!wave.stopped) {
+      const next = wave.routeQueue.shift();
+      if (group && next) {
+        wave.pending = 1;
+        void this.callTurn(gid, group, next, wave, true);
+        this.publish(gid);
         return;
       }
-    }
-    if (!wave.stopped && wave.handoverReviewEpoch === (this.epochs.get(gid) ?? 0)) {
-      delete wave.handoverReviewEpoch;
-      const group = this.store.group(gid);
-      if (group) {
-        void this.schedule(gid, group.ownerId, wave, "", reviewHandover);
-        return;
+      if (wave.allReply && wave.allReply.epoch === (this.epochs.get(gid) ?? 0) && group && (group.replyMode === "all" || group.replyMode === "auto")) {
+        const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
+        if (nextMember) {
+          wave.routeQueue.push({ assistantId: nextMember, triggerId: wave.allReply.triggerId, allReplyTurn: true });
+          this.advanceWave(gid, wave);
+          return;
+        }
+      }
+      if (wave.handoverReviewEpoch === (this.epochs.get(gid) ?? 0)) {
+        delete wave.handoverReviewEpoch;
+        if (group) {
+          void this.schedule(gid, group.ownerId, wave, "", reviewHandover);
+          return;
+        }
       }
     }
     if (!wave.handedToWrapUp && (this.epochs.get(gid) ?? 0) === wave.epoch) {
@@ -1209,6 +1210,7 @@ export class GroupManager {
           routeQueue: [],
           started: new Set<string>(),
         };
+        this.trackWave(gid, wrapWave);
         void this.schedule(gid, group.ownerId, wrapWave, "", `${RELAY_NOTE}：一条消息引出的助手回复已经超过 ${MAX_WAVE_TURNS} 轮，后面的 @ 不再转给下一个成员。需要的话，把结论整理一下再发一条。`)
           .catch(() => undefined);
       }

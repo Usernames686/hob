@@ -4,7 +4,12 @@ import type { PluginUpdate, UpdateCheck } from "../../../shared/types.ts";
 
 const state = vi.hoisted(() => ({
   assistants: [],
+  assistantTopics: [],
   groups: [],
+  jobs: {},
+  delegations: {},
+  awayDismissedAt: "",
+  tick: 0,
   groupPrefs: {},
   query: "",
   search: false,

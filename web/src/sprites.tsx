@@ -107,6 +107,7 @@ export function Avatar({
       motion === "think" ? "thinking" : motion === "work" ? "listening" : mark ? MARK_STATE[mark] : "idle"
     );
     classes += " av-pet";
+    if (motion) classes += ` av-${motion}`;
     if (useLive) classes += " av-live";
     if (!free && (mark === "busy" || motion === "think" || motion === "work" || motion === "peek")) classes += " av-alive";
     style["--av-bg"] = "transparent";
