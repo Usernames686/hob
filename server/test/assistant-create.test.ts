@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseSprite } from "../../shared/sprites.ts";
+import { parsePetDirect } from "../../shared/pet.ts";
 import type { AssistantSummary } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { seedModels } from "../src/settings.ts";
@@ -22,13 +22,13 @@ describe("POST /api/assistants", () => {
       runtime.bus.subscribe(event => { if (event.type === "assistant") updates.push(event.assistant); });
       const response = await create({
         name: "  Weekly Editor  ", duty: "  写代码查 Bug，再写周报 ", dutyLong: " 整理每周开发进展 ",
-        instructions: " 用列表，保留引用。 ", cwd: process.cwd(), sprite: "wifi:green", abilities: { exec: false, write: false, image: false },
+        instructions: " 用列表，保留引用。 ", cwd: process.cwd(), sprite: "cat:#36c4a2", abilities: { exec: false, write: false, image: false },
       });
       expect(response.status).toBe(201);
       const { assistant } = await response.json();
       expect(assistant).toMatchObject({
         id: "weekly-editor", name: "Weekly Editor", duty: "写代码查 Bug", dutyLong: "整理每周开发进展", instructions: "用列表，保留引用。",
-        cwd: process.cwd(), sprite: "wifi:green", primary: false, abilities: { exec: false, write: false, image: false },
+        cwd: process.cwd(), sprite: "cat:#36c4a2", primary: false, abilities: { exec: false, write: false, image: false },
       });
       expect(assistant.splitFrom).toBeUndefined();
       expect(updates).toContainEqual(assistant);
@@ -82,10 +82,18 @@ describe("POST /api/assistants", () => {
       expect(await results.find(r => r.status === 409)!.json()).toEqual({ error: "已存在名称为「周报助手」的助手" });
       const { assistant } = await results.find(r => r.status === 201)!.json();
       expect(assistant).toMatchObject({ duty: "专属助手", abilities: { exec: true, write: true, image: true } });
-      expect(parseSprite(assistant.sprite)).toBeDefined();
+      const firstPet = parsePetDirect(assistant.sprite);
+      expect(firstPet).toBeDefined();
+      expect(firstPet!.color).not.toBe("black");
       const second = await create({ name: "Another Editor" });
+      expect(second.status).toBe(201);
       const other = (await second.json()).assistant;
-      expect(other.sprite).not.toBe(assistant.sprite);
+      const secondPet = parsePetDirect(other.sprite);
+      expect(secondPet).toBeDefined();
+      expect(secondPet).not.toEqual(firstPet);
+      const chosen = await create({ name: "Same Pet", sprite: assistant.sprite });
+      expect(chosen.status).toBe(201);
+      expect((await chosen.json()).assistant.sprite).toBe(assistant.sprite);
       expect((await create({ name: "another-editor" })).status).toBe(409);
       expect((await create({ name: "Hob" })).status).toBe(409);
       expect(runtime.router.items(assistant.id).items.at(-1)).toMatchObject({ text: "我是周报助手，有什么想让我帮忙的？" });
@@ -97,7 +105,7 @@ describe("POST /api/assistants", () => {
     try {
       const before = runtime.store.assistants();
       for (const body of [null, {}, { name: "  " }, { name: "字".repeat(41) }, ...[
-        { sprite: "not-a-sprite" }, { sprite: "hob:blue" }, { sprite: "wifi:#abc" }, { sprite: "custom" }, { sprite: 12 },
+        { sprite: "not-a-sprite" }, { sprite: "hob" }, { sprite: "cat:#abc" }, { sprite: "custom" }, { sprite: 12 },
         { cwd: "relative" }, { cwd: runtime.home }, { dutyLong: false }, { abilities: { exec: "false" } }, { abilities: null },
       ].map(fields => ({ name: "Editor", ...fields }))]) {
         expect((await create(body)).status).toBe(400);

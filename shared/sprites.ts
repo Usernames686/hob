@@ -3,6 +3,7 @@
 // 库里没有合适的道具时，AI 可以自己画一件：sprite 记成 "custom" 或 "custom:颜色"，画法存在 Assistant.prop，格式和 PROPS 里的一项相同。
 // 旧数据里的 page、server、bird 这些 id 就是道具 id，不用迁移。
 
+import { distinctPetSprite, parsePetDirect } from "./pet.ts";
 import type { CustomProp } from "./types.ts";
 
 /** 12×12 的火苗（主助手 Hob 就是它，应用图标也是）。k 描边，o 外焰，y 内焰，e 眼睛。 */
@@ -622,8 +623,9 @@ export function spriteEyes(art: { rows: string[] }): { body: string[]; eyes: [nu
   return { body, eyes };
 }
 
-/** 新建助手时：已有助手用着同一个头像就换成这件道具还没人用的颜色（橙色留给 Hob）；自画的图案各不相同，不算撞。 */
+/** 新建助手时给重复的造型换色，自画的道具各不相同。 */
 export function distinctSprite(sprite: string, taken: string[]): string {
+  if (parsePetDirect(sprite)) return distinctPetSprite(sprite, taken);
   const want = parseSprite(sprite);
   if (!want || want.prop === "custom") return sprite;
   const key = (s: string) => {

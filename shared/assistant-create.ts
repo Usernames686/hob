@@ -1,5 +1,5 @@
 import { t } from "./i18n.ts";
-import { distinctSprite, parseSprite } from "./sprites.ts";
+import { distinctPetSprite, parsePetDirect } from "./pet.ts";
 import type { Assistant, CreateAssistantBody } from "./types.ts";
 
 export const ASSISTANT_NAME_LIMIT = 40;
@@ -32,11 +32,10 @@ export function assistantDetails(body: CreateAssistantBody) {
   };
 }
 
-export function manualAssistantSprite(sprite: string | undefined, taken: string[]): string {
-  if (sprite === undefined) return distinctSprite("page", taken);
-  const parsed = typeof sprite === "string" ? parseSprite(sprite) : undefined;
-  if (!parsed || parsed.prop === "custom" || parsed.prop === "hob") throw new Error(t("头像无效。"));
-  return distinctSprite(sprite, taken);
+export function manualAssistantSprite(sprite: unknown, taken: string[]): string {
+  if (sprite === undefined) return distinctPetSprite(undefined, taken);
+  if (typeof sprite === "string" && parsePetDirect(sprite)) return sprite;
+  throw new Error(t("头像无效。"));
 }
 
 export function assistantAbilities(raw: unknown): NonNullable<Assistant["abilities"]> {

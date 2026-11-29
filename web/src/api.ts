@@ -9,6 +9,7 @@ import type {
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
+  CreateAssistantBody,
   Bootstrap,
   ClaudeCodeSettings,
   ClaudeCodeView,
@@ -25,6 +26,8 @@ import type {
   EmbeddingTestResult,
   ExportedMarkdown,
   Group,
+  GroupArtifact,
+  GroupArtifactMeta,
   GroupItemsPage,
   GroupProfile,
   GroupItem,
@@ -43,6 +46,7 @@ import type {
   ModelsView,
   LoreImportView,
   LoreTestResult,
+  LocalMemoryView,
   MemoryConfig,
   MemoryProvider,
   ModelPick,
@@ -56,6 +60,7 @@ import type {
   PluginProviderView,
   PluginSignInSessionView,
   Profile,
+  RewindResult,
   ProviderHostStatusView,
   ProviderImportView,
   ProvidersView,
@@ -238,12 +243,19 @@ export interface HobApi {
   loreTest(body: { baseUrl?: string; token?: string }): Promise<LoreTestResult>;
   loreImport(): Promise<LoreImportView>;
   importLore(): Promise<MemoryConfig>;
+  memoryEntries(date?: string): Promise<LocalMemoryView>;
+  addMemoryEntry(body: { target: "long_term" | "scratchpad"; text: string }): Promise<LocalMemoryView>;
+  updateMemoryEntry(id: string, body: { target: "long_term" | "scratchpad"; text?: string; done?: boolean }): Promise<LocalMemoryView>;
+  deleteMemoryEntry(id: string, target: "long_term" | "scratchpad" | "daily", date?: string): Promise<LocalMemoryView>;
+  clearDoneScratchpad(): Promise<LocalMemoryView>;
   items(assistantId: string, before?: string): Promise<ItemsPage>;
   exportAssistant(assistantId: string, topicId?: string): Promise<ExportedMarkdown>;
   profile(assistantId: string): Promise<Profile>;
   sendMessage(assistantId: string, body: SendMessageBody): Promise<{ item: Item }>;
   stopAssistant(assistantId: string): Promise<void>;
+  rewindAssistant(assistantId: string, beforeItemId: string): Promise<RewindResult>;
   markRead(assistantId: string): Promise<void>;
+  createAssistant(body: CreateAssistantBody): Promise<{ assistant: AssistantSummary }>;
   assistantTopics(assistantId: string): Promise<AssistantTopicSummary[]>;
   createAssistantTopic(
     assistantId: string,
@@ -256,6 +268,7 @@ export interface HobApi {
   sendAssistantTopicMessage(assistantId: string, topicId: string, body: SendMessageBody): Promise<{ item: Item }>;
   readAssistantTopic(assistantId: string, topicId: string): Promise<void>;
   stopAssistantTopic(assistantId: string, topicId: string): Promise<void>;
+  rewindAssistantTopic(assistantId: string, topicId: string, beforeItemId: string): Promise<RewindResult>;
   enableAssistantTopics(assistantId: string): Promise<AssistantSummary>;
   assistantTopicConfig(assistantId: string, topicId: string): Promise<TopicConfigView>;
   patchAssistantTopicConfig(
@@ -294,6 +307,10 @@ export interface HobApi {
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
+  groupArtifacts(groupId: string): Promise<{ artifacts: GroupArtifactMeta[] }>;
+  groupArtifact(groupId: string, name: string): Promise<{ artifact: GroupArtifact }>;
+  saveGroupArtifact(groupId: string, name: string, body: { title?: string; content: string; expectedVersion?: number }): Promise<{ artifact: GroupArtifact }>;
+  deleteGroupArtifact(groupId: string, name: string): Promise<void>;
   groupSkills(groupId: string): Promise<AssistantSkill[]>;
   patchGroupSkill(groupId: string, name: string, enabled: boolean): Promise<AssistantSkill>;
   rollbackGroupSkill(groupId: string, name: string): Promise<AssistantSkill>;
@@ -315,6 +332,9 @@ export interface HobApi {
   sendGroupMessage(groupId: string, body: SendMessageBody): Promise<{ item: GroupItem }>;
   markGroupRead(groupId: string): Promise<void>;
   stopGroup(groupId: string): Promise<void>;
+  groupQueueAction(groupId: string, action: "resume" | "discard"): Promise<{ ok: true; applied: boolean }>;
+  rewindGroup(groupId: string, beforeItemId: string): Promise<RewindResult>;
+  rewindGroupTopic(topicId: string, beforeItemId: string): Promise<RewindResult>;
   /** thumb：对话里显示的缩略图（长边 720），点开预览才拉原图 */
   fileUrl(path: string, opts?: { inline?: boolean; truncate?: boolean; thumb?: boolean }): string;
   fileMeta(path: string): Promise<FileMeta>;
@@ -454,6 +474,17 @@ export const realApi: HobApi = {
   loreTest: (body) => req<LoreTestResult>("/api/memory/lore-test", json(body)),
   loreImport: () => req<LoreImportView>("/api/memory/lore/import"),
   importLore: () => req<MemoryConfig>("/api/memory/lore/import", { method: "POST" }),
+  memoryEntries: (date) =>
+    req<LocalMemoryView>(`/api/memory/entries${date ? `?date=${encodeURIComponent(date)}` : ""}`),
+  addMemoryEntry: (body) => req<LocalMemoryView>("/api/memory/entries", json(body)),
+  updateMemoryEntry: (id, body) =>
+    req<LocalMemoryView>(`/api/memory/entries/${encodeURIComponent(id)}`, json(body, "PUT")),
+  deleteMemoryEntry: (id, target, date) =>
+    req<LocalMemoryView>(
+      `/api/memory/entries/${encodeURIComponent(id)}?target=${encodeURIComponent(target)}${date ? `&date=${encodeURIComponent(date)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  clearDoneScratchpad: () => req<LocalMemoryView>("/api/memory/scratchpad/clear-done", { method: "POST" }),
   items: (assistantId, before) =>
     req<ItemsPage>(
       `/api/assistants/${encodeURIComponent(assistantId)}/items?limit=60${
@@ -471,8 +502,11 @@ export const realApi: HobApi = {
     req<{ item: Item }>(`/api/assistants/${encodeURIComponent(assistantId)}/messages`, json(body)),
   stopAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/stop`, { method: "POST" }),
+  rewindAssistant: (assistantId, beforeItemId) =>
+    req<RewindResult>(`/api/assistants/${encodeURIComponent(assistantId)}/rewind`, json({ beforeItemId })),
   markRead: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/read`, { method: "POST" }),
+  createAssistant: (body) => req<{ assistant: AssistantSummary }>("/api/assistants", json(body)),
   assistantTopics: (assistantId) =>
     req<AssistantTopicSummary[]>(`/api/assistants/${encodeURIComponent(assistantId)}/topics`),
   createAssistantTopic: (assistantId, body) =>
@@ -515,6 +549,11 @@ export const realApi: HobApi = {
     req<void>(
       `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/stop`,
       { method: "POST" },
+    ),
+  rewindAssistantTopic: (assistantId, topicId, beforeItemId) =>
+    req<RewindResult>(
+      `/api/assistants/${encodeURIComponent(assistantId)}/rewind`,
+      json({ beforeItemId, place: { topicId } }),
     ),
   enableAssistantTopics: (assistantId) =>
     req<AssistantSummary>(`/api/assistants/${encodeURIComponent(assistantId)}/topic-mode`, { method: "POST" }),
@@ -603,6 +642,14 @@ export const realApi: HobApi = {
     return out.file.path;
   },
   groupProfile: (id) => req<GroupProfile>(`/api/groups/${encodeURIComponent(id)}/profile`),
+  groupArtifacts: (id) => req<{ artifacts: GroupArtifactMeta[] }>(`/api/groups/${encodeURIComponent(id)}/artifacts`),
+  groupArtifact: (id, name) =>
+    req<{ artifact: GroupArtifact }>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`),
+  saveGroupArtifact: (id, name, body) =>
+    req<{ artifact: GroupArtifact }>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`, json(body, "PUT")),
+  deleteGroupArtifact: async (id, name) => {
+    await req<void>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`, { method: "DELETE" });
+  },
   groupSkills: (id) => req<AssistantSkill[]>(`/api/groups/${encodeURIComponent(id)}/skills`),
   patchGroupSkill: (id, name, enabled) => req<AssistantSkill>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, json({ enabled }, "PATCH")),
   rollbackGroupSkill: (id, name) => req<AssistantSkill>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
@@ -626,6 +673,12 @@ export const realApi: HobApi = {
     req<{ item: GroupItem }>(`/api/groups/${encodeURIComponent(groupId)}/messages`, json(body)),
   markGroupRead: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/read`, { method: "POST" }),
   stopGroup: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/stop`, { method: "POST" }),
+  groupQueueAction: (groupId, action) =>
+    req<{ ok: true; applied: boolean }>(`/api/groups/${encodeURIComponent(groupId)}/queue`, json({ action })),
+  rewindGroup: (groupId, beforeItemId) =>
+    req<RewindResult>(`/api/groups/${encodeURIComponent(groupId)}/rewind`, json({ beforeItemId })),
+  rewindGroupTopic: (topicId, beforeItemId) =>
+    req<RewindResult>(`/api/groups/${encodeURIComponent(topicId)}/rewind`, json({ beforeItemId })),
   fileUrl: (path, opts) =>
     `/api/files?path=${encodeURIComponent(path)}${opts?.inline ? "&inline=1" : ""}${opts?.truncate ? "&truncate=1" : ""}${opts?.thumb ? "&thumb=1" : ""}`,
   fileMeta: (path) => req<FileMeta>(`/api/files/meta?path=${encodeURIComponent(path)}`),

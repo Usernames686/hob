@@ -1,6 +1,8 @@
-// Hob 的 service worker（手写，无依赖）：只缓存界面壳和带哈希的静态文件，/api 一律走网络。
+// Hob 的 service worker（手写，无依赖）：GET 缓存界面壳和静态文件，/api 一律走网络。
 // 升级不打断用户：新版本装好后等页面提示「有新版本 · 刷新」，点了才 skipWaiting。
-const CACHE = "hob-shell-v5"; // 图标或壳变了就加一，旧缓存在 activate 时删掉
+const CACHE = "hob-shell-v7"; // 图标或壳变了就加一，旧缓存在 activate 时删掉
+const SHARE_CACHE = "hob-share-v1";
+const SHARE_META_URL = "/__hob_share__/meta";
 // 图标和 manifest 不进缓存：系统添加到主屏幕时要拿到的是服务器上最新的那一份
 
 self.addEventListener("install", (event) => {
@@ -17,7 +19,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("hob-shell-") && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -79,11 +81,24 @@ async function networkFirst(request) {
   }
 }
 
+// 每次分享保存一份完整表单，跳转的窗口只会取到自己那一份。
+async function handleShareTarget(request) {
+  const form = await request.formData();
+  const id = crypto.randomUUID();
+  const cache = await caches.open(`${SHARE_CACHE}-${id}`);
+  await cache.put(SHARE_META_URL, new Response(form));
+  return Response.redirect(new URL(`/?share=${id}`, request.url), 303);
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
-  if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (request.method === "POST" && url.pathname === "/share-target") {
+    event.respondWith(handleShareTarget(request));
+    return;
+  }
+  if (request.method !== "GET") return;
   // 一律不拦：接口要实时的，缓存了就是给用户看假数据
   if (url.pathname.startsWith("/api/")) return;
   if (request.mode === "navigate") {

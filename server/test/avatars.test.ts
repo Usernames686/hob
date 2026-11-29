@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PET_COLOR_IDS, PET_SHAPE_IDS, PET_SHAPES, parsePetDirect, petSpriteId, resolvePet } from "../../shared/pet.ts";
 import {
   COLOR_IDS,
   customSprite,
@@ -20,6 +21,28 @@ import { propArtSchema } from "../src/prop-art-schema.ts";
 import { call, makeHob, text } from "./helpers.ts";
 
 describe("头像数据", () => {
+  it("宠物造型各有 48 个轮廓点，支持色板、别名、HEX 和已有像素道具", () => {
+    expect(PET_SHAPE_IDS).toHaveLength(20);
+    expect(PET_COLOR_IDS).toHaveLength(11);
+    for (const shape of PET_SHAPE_IDS) {
+      expect(PET_SHAPES[shape].ring).toHaveLength(48);
+      expect(PET_SHAPES[shape].pathD).not.toMatch(/NaN|Infinity/);
+    }
+    expect(resolvePet("hob")).toMatchObject({ shape: "sphere", color: "black", body: "#09090b", isDarkBody: true });
+    expect(resolvePet("wifi:green")).toMatchObject({ shape: "sparkle", color: "green" });
+    expect(resolvePet("rocket")).toMatchObject({ shape: "teardrop", color: "purple" });
+    expect(resolvePet("cat:#ffffff").eye).toBe("#141418");
+    expect(parsePetDirect("heart:#FF2D8B")).toEqual({ shape: "heart", color: "#ff2d8b" });
+    expect(parsePetDirect("drop")).toEqual({ shape: "teardrop", color: "teal" });
+    expect(petSpriteId("cat", "purple")).toBe("cat");
+    expect(petSpriteId("cat", "pink")).toBe("cat:pink");
+    for (const invalid of ["cat:#abc", "cat:pink:blue", "constructor", "cat:__proto__"]) {
+      expect(parsePetDirect(invalid)).toBeUndefined();
+    }
+    expect(distinctSprite("cat", ["paw"])).toBe("cat:cocoa");
+    expect(distinctSprite("leaf", ["leaf"])).toBe("leaf:cocoa");
+  });
+
   it("两个头像工具共用完整的自画道具参数定义", () => {
     const hob = makeHob();
     try {
@@ -175,19 +198,21 @@ describe("换头像", () => {
     return { hob, app, cookie, patch, sprite: () => hob.runtime.store.assistant("hob")!.sprite };
   }
 
-  it("PATCH 只收道具表里的头像；旧数据里认不出的值原样带回来不报错", async () => {
+  it("PATCH 接受宠物和像素道具头像，旧数据原样带回仍能更新资料", async () => {
     const t = await setup();
     try {
       expect((await t.patch({ sprite: "wifi:green" })).status).toBe(200);
       expect(t.sprite()).toBe("wifi:green");
       expect((await t.patch({ sprite: "bird" })).status).toBe(200);
       expect(t.sprite()).toBe("bird");
-      for (const bad of ["img:img-abc123.png", "nope", "bird:nocolor"]) {
+      expect((await t.patch({ sprite: "ghost:#112233" })).status).toBe(200);
+      expect(t.sprite()).toBe("ghost:#112233");
+      for (const bad of ["img:img-abc123.png", "nope", "bird:nocolor", "ghost:nocolor"]) {
         const res = await t.patch({ sprite: bad });
         expect(res.status).toBe(400);
         expect(((await res.json()) as { error: string }).error).toBe("头像无效。");
       }
-      expect(t.sprite()).toBe("bird");
+      expect(t.sprite()).toBe("ghost:#112233");
       // 旧版生成的头像：改别的字段时前端把原值带回来
       t.hob.runtime.store.saveAssistant({ ...t.hob.runtime.store.assistant("hob")!, sprite: "img:img-old.png" });
       expect((await t.patch({ sprite: "img:img-old.png", name: "小火" })).status).toBe(200);
@@ -251,17 +276,20 @@ describe("换头像", () => {
     }
   });
 
-  it("新建助手和已有助手撞了头像，自动换个颜色", async () => {
+  it.each([
+    ["server", "server", "server:red"],
+    ["cat", "paw", "cat:cocoa"],
+  ])("草稿头像 %s 与已有头像 %s 撞色时，自动换色", async (sprite, existingSprite, expectedSprite) => {
     const hob = makeHob();
     try {
       const store = hob.runtime.store;
-      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "ops", name: "运维", primary: false, sprite: "server" });
+      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "ops", name: "运维", primary: false, sprite: existingSprite });
       const draft: Draft = {
         id: "d-1",
         assistantId: "hob",
         status: "pending",
         name: "机房",
-        sprite: "server",
+        sprite,
         duty: "机房的事",
         dutyLong: "负责机房的事。",
         routines: [],
@@ -273,7 +301,7 @@ describe("换头像", () => {
       store.saveDraft(draft);
       const result = await createFromDraft(hob.runtime, draft.id);
       expect(result.status).toBe(200);
-      expect((result.body as { assistant: Assistant }).assistant.sprite).toBe("server:red");
+      expect((result.body as { assistant: Assistant }).assistant.sprite).toBe(expectedSprite);
     } finally {
       hob.close();
     }
@@ -324,7 +352,7 @@ describe("set_avatar 工具", () => {
       expect(sprites).toContain("wifi:green");
       const bad = await run(hob, "hob", "set_avatar", { sprite: "nope" });
       expect(bad.isError).toBe(true);
-      expect(bad.text).toContain("sprite 要是内置道具 id");
+      expect(bad.text).toContain("sprite 要是");
     } finally {
       hob.close();
     }
