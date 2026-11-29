@@ -27,6 +27,7 @@ import type {
   PageLive,
   Place,
   Profile,
+  RewindResult,
   SendMessageBody,
   RouterActivity,
 } from "../../shared/types.ts";
@@ -56,6 +57,8 @@ import { openHandedOverTopics, reactionsList, type AssistantState } from "./stor
 import { TOPIC_CLOSED } from "./groups.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
+import { keepSessionEntries, readSessionFile, writeRewindFiles } from "./rewind.ts";
+import { artifactsBlockText } from "./group-artifacts.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
@@ -85,6 +88,7 @@ const TERMINATING_TOOLS = new Set([
   "send_card",
   "message_assistant",
   "message_group",
+  "call_members",
   "hand_back",
   "open_topic",
   "close_topic",
@@ -179,8 +183,8 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  */
 const GROUP_TOOL_NAMES = new Set([
   "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_card", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "delete_skill", "update_todos",
-  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
-  "open_topic", "close_topic", "report_back",
+  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "write_artifact", "read_artifact",
+  "open_topic", "close_topic", "report_back", "call_members",
 ]);
 
 /**
@@ -586,20 +590,21 @@ function silentEventTexts(entries: SessionEntry[]): Set<number> {
  * 事件之后的第一条标 lead（新一轮回复，前端拉开间距）；事件带 cont 表示任务的图片已经先开了这一组，回复接着图片走。
  * 返回值里的 lead 是“下一条该不该标”，实时推送的条目用它，和刷新后推导的一致。
  */
-function walk(entries: SessionEntry[]): { items: Item[]; lead: boolean } {
+function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: Item[]; lead: boolean } {
   const items: Item[] = [];
   const silent = silentEventTexts(entries);
   let assistantIndex = 0;
   let routine: EventDetails["routine"];
   let lead = false;
-  const push = (item: Item) => {
+  const push = (item: Item, source: number) => {
     items.push(lead ? { ...item, lead: true } : item);
+    sources?.set(item.id, source);
     lead = false;
   };
-  for (const entry of entries) {
+  for (const [source, entry] of entries.entries()) {
     if (entry.type === "custom" && entry.customType === USER_TYPE) {
       const data = (entry.data ?? {}) as { text?: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { assistantId: string; itemId?: string } };
-      items.push({
+      const item: Item = {
         kind: "user",
         id: entry.id,
         at: entry.timestamp,
@@ -608,14 +613,16 @@ function walk(entries: SessionEntry[]): { items: Item[]; lead: boolean } {
         ...(data.files?.length ? { files: data.files } : {}),
         ...(data.from ? { from: data.from } : {}),
         ...(data.forwardedFrom ? { forwardedFrom: data.forwardedFrom } : {}),
-      });
+      };
+      items.push(item);
+      sources?.set(item.id, source);
       lead = false;
       continue;
     }
     if (entry.type === "custom" && entry.customType === ITEM_TYPE) {
       // 旧版本把别的助手的审批转述进主助手的对话（relay）；现在审批只在提问的助手那里，历史里的转述卡不再显示
       if ((entry.data as { kind?: string; relay?: boolean } | undefined)?.relay) continue;
-      push({ ...(entry.data as object), id: entry.id, at: entry.timestamp } as Item);
+      push({ ...(entry.data as object), id: entry.id, at: entry.timestamp } as Item, source);
       continue;
     }
     if (entry.type === "custom" && entry.customType === ITEM_UPDATE_TYPE) {
@@ -647,7 +654,7 @@ function walk(entries: SessionEntry[]): { items: Item[]; lead: boolean } {
         at: entry.timestamp,
         text,
         ...(routine ? { routine } : {}),
-      });
+      }, source);
       routine = undefined;
     }
   }
@@ -661,6 +668,7 @@ export function deriveItems(entries: SessionEntry[]): Item[] {
 export class RouterManager {
   private routers = new Map<string, RouterState>();
   private itemCache = new Map<string, { manager?: SessionManager; version: string; result: ReturnType<typeof walk>; positions: Map<string, number>; assistantTimes: string[]; last?: { text: string; at: Iso } }>();
+  private rewinding = new Map<string, Promise<RewindResult | undefined>>();
   private livePages = new Map<string, Map<string, { page: PageLive; timer?: NodeJS.Timeout; last: number }>>();
   private liveJson = new Map<string, string>();
   private idleCompactionTimer?: NodeJS.Timeout;
@@ -969,6 +977,7 @@ export class RouterManager {
           abilities,
           knowledgeNames: state.knowledgeNames,
           ...(group ? { group } : {}),
+          ...(group ? { groupArtifacts: artifactsBlockText(this.runtime.home, group.id, (id) => this.store.assistant(id)?.name ?? id, timezone) } : {}),
           ...(!group && place.topicId ? { topicId: place.topicId } : {}),
           ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
           ...(workspaceWarning ? { workspaceWarning } : {}),
@@ -2175,6 +2184,8 @@ export class RouterManager {
 
   async send(assistantId: string, body: SendMessageBody, place?: Place): Promise<Item> {
     const target = placeOf(place);
+    const key = sessionKey(assistantId, target);
+    while (this.rewinding.has(key)) await this.rewinding.get(key);
     this.cancelPendingResume(assistantId, target);
     if (target.topicId) {
       this.assistant(assistantId);
@@ -2191,8 +2202,13 @@ export class RouterManager {
       this.bus.emit({ type: "approval", approval: expired });
     }
     const gap = await this.modelGap(assistantId, target);
+    while (this.rewinding.has(key)) await this.rewinding.get(key);
     if (gap) return this.sendWithoutModel(assistantId, body, gap, target);
-    const state = await this.ensure(assistantId, target);
+    let state = await this.ensure(assistantId, target);
+    while (this.rewinding.has(key) || this.routers.get(key) !== state) {
+      await this.rewinding.get(key);
+      state = await this.ensure(assistantId, target);
+    }
     const data = {
       text: body.text,
       ...(body.quote ? { quote: body.quote } : {}),
@@ -2381,6 +2397,59 @@ export class RouterManager {
       this.setActivity(state, null);
     }
     if (state) await this.abortOrForget(state);
+  }
+
+  async rewind(assistantId: string, beforeItemId: string, place?: Place): Promise<RewindResult | undefined> {
+    const target = placeOf(place);
+    if (target.groupId) return undefined;
+    const key = sessionKey(assistantId, target);
+    while (this.rewinding.has(key)) await this.rewinding.get(key);
+    if (!this.store.assistant(assistantId) || target.topicId && !this.store.assistantTopic(assistantId, target.topicId)) return undefined;
+    const derived = this.derived(assistantId, target);
+    const itemIndex = derived.positions.get(beforeItemId);
+    if (itemIndex === undefined) return undefined;
+    const cutItem = derived.result.items[itemIndex]!;
+    const work = Promise.resolve().then(async () => {
+      const stateBeforeStop = this.routers.get(key);
+      if (stateBeforeStop?.pendingEvents?.length) {
+        const pending = stateBeforeStop.pendingEvents.splice(0);
+        stateBeforeStop.running -= pending.length;
+        for (const event of pending) for (const settle of event.waiters) settle(false);
+      }
+      await this.stop(assistantId, target);
+      this.clearSuggestions(assistantId, target);
+      const file = this.sessionFile(assistantId, target);
+      const manager = this.routers.get(key)?.manager;
+      const session = manager ? { header: manager.getHeader(), entries: manager.getEntries() } : readSessionFile(file);
+      const sources = new Map<string, number>();
+      const { items } = walk(session.entries, sources);
+      const cut = sources.get(beforeItemId);
+      const currentItemIndex = items.findIndex((item) => item.id === beforeItemId);
+      if (cut === undefined || currentItemIndex < 0 || !session.header) return undefined;
+      const kept = keepSessionEntries(session.entries.slice(0, cut), () => true);
+      const keptItems = walk(kept).items;
+      const keptIds = new Set(keptItems.map(({ id }) => id));
+      const saved = this.stateOf(assistantId, target);
+      const last = keptItems.at(-1);
+      const reactions = Object.fromEntries(Object.entries(saved.reactions ?? {}).filter(([id]) => keptIds.has(id)));
+      this.forgetSession(assistantId, target);
+      writeRewindFiles([{ file, lines: [session.header, ...kept] }], () => this.saveStateOf(assistantId, {
+        reactions,
+        ...(saved.readAt && (!last || saved.readAt > last.at) ? { readAt: last?.at } : {}),
+      }, target));
+      const questions = new Set(items.slice(currentItemIndex).flatMap((item) => item.kind === "question" ? [item.approvalId] : []));
+      for (const approval of this.store.approvals()) {
+        if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending" || !questions.has(approval.id) || !samePlace(placeOf(approval), target)) continue;
+        const expired = { ...approval, status: "expired" as const };
+        this.store.saveApproval(expired);
+        this.bus.emit({ type: "approval", approval: expired });
+      }
+      this.bus.emit({ type: "conversation-rewound", target: "assistant", id: assistantId, ...(target.topicId ? { topicId: target.topicId } : {}) });
+      this.publishPlaceSummary(assistantId, target);
+      return { ok: true as const, removedCount: items.length - currentItemIndex, ...(cutItem.kind === "user" ? { restoredText: cutItem.text } : {}) };
+    }).finally(() => this.rewinding.delete(key));
+    this.rewinding.set(key, work);
+    return work;
   }
 
   /**

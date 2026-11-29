@@ -297,7 +297,7 @@ describe("群和话题的「全员回应」（replyMode）", () => {
       expect(hob.runtime.store.group(topic2.id)?.overrides?.replyMode).toBeUndefined();
 
       // 话题非法 replyMode 报错
-      expect(() => hob.runtime.groups.update(topic2.id, { replyMode: "nobody" })).toThrow("owner 或 all");
+      expect(() => hob.runtime.groups.update(topic2.id, { replyMode: "nobody" })).toThrow("owner、all 或 auto");
     } finally {
       hob.close();
     }
@@ -310,7 +310,7 @@ describe("群和话题的「全员回应」（replyMode）", () => {
       const tools = buildAdminTools(hob.runtime, "hob");
       const createGroup = tools.find((tool) => tool.name === "create_group")!;
       const updateGroup = tools.find((tool) => tool.name === "update_group")!;
-      const expectedDesc = "用户没点名的消息谁来回应：owner 群主回应（默认），all 全员回应，群主先回，其他成员依次轮到。";
+      const expectedDesc = "用户没点名的消息谁来回应：owner 群主回应（默认），auto 自动选人（按任务和成员职责选择，拿不准时由群主接手），all 全员回应，群主先回，其他成员依次轮到。";
       expect((createGroup.parameters as any).properties.replyMode.description).toBe(expectedDesc);
       expect((updateGroup.parameters as any).properties.replyMode.description).toBe(expectedDesc);
 
@@ -323,7 +323,7 @@ describe("群和话题的「全员回应」（replyMode）", () => {
         replyMode: "everyone",
       }, undefined, undefined, undefined as never);
       expect((badCreate as { isError?: boolean }).isError).toBe(true);
-      expect((badCreate.content[0] as { text: string }).text).toContain("owner 或 all");
+      expect((badCreate.content[0] as { text: string }).text).toContain("owner、all 或 auto");
 
       // 合法创建
       const okCreate = await createGroup.execute("c2", {
@@ -340,7 +340,7 @@ describe("群和话题的「全员回应」（replyMode）", () => {
       // update_group 非法值报错
       const badUpdate = await updateGroup.execute("u1", { groupId: created.id, replyMode: "invalid" }, undefined, undefined, undefined as never);
       expect((badUpdate as { isError?: boolean }).isError).toBe(true);
-      expect((badUpdate.content[0] as { text: string }).text).toContain("owner 或 all");
+      expect((badUpdate.content[0] as { text: string }).text).toContain("owner、all 或 auto");
 
       // update_group 合法修改，changes 里写「回应方式」
       const okUpdate = await updateGroup.execute("u2", { groupId: created.id, replyMode: "owner" }, undefined, undefined, undefined as never);

@@ -28,6 +28,8 @@ export interface PromptSettings {
   credentialsEnabled?: boolean;
   /** 在哪个群里说话：提示词把「一对一」那段换成群里的规矩 */
   group?: Group;
+  /** 当前群或话题的共享白板索引。 */
+  groupArtifacts?: string;
   /** 在哪个助手话题里说话：规则一节列出合成后的话题规则 */
   topicId?: string;
   /** 绑定的外部工作目录信息（未绑定时不填，提示词零改动） */
@@ -58,22 +60,27 @@ function directWorkLine(abilities: Abilities = { exec: true, write: true, image:
 }
 
 /** 群会话的开头：群名、成员和职责、群里怎么轮到你。 */
-export function groupPromptLine(store: Store, group: Group): string {
+export function groupPromptLine(store: Store, group: Group, artifacts?: string): string {
   const members = group.members.flatMap((id) => {
     const assistant = store.assistant(id);
     return assistant ? [`${assistant.name}（${id}，${assistant.duty}${id === group.ownerId ? "，群主" : ""}）`] : [];
   });
-  return `你在群「${group.name}」里，群里有用户和这几位助手：${members.join("、")}。这个群的职责：${group.purpose}。群里的消息不都是对你说的：@ 你、或者回复你的消息时才轮到你，每条消息前面写着是谁说的。你说的话群里所有人都看得到，所以只说这件事需要的。要别的成员接手，就 @ 他，说清要他做什么。`;
+  return `你在群「${group.name}」里，群里有用户和这几位助手：${members.join("、")}。这个群的职责：${group.purpose}。群里的消息不都是对你说的：@ 你、或者回复你的消息时才轮到你，每条消息前面写着是谁说的。你说的话群里所有人都看得到，所以只说这件事需要的。要别的成员接手，就 @ 他，说清要他做什么。需要维护需求、方案和交付物时，用 write_artifact 和 read_artifact 维护当前会话的共享白板。${artifacts ? `\n${artifacts}` : ""}`;
 }
 
 /** 全员回应的群和话题：接在 groupPromptLine 后面，每个成员（含群主）都有。 */
 export const GROUP_ALL_REPLY_LINE = "这个群设成了全员回应：用户没点名的消息，群主先回，其他成员按成员顺序依次轮到，前面的人说过什么你都看得到。";
 
+/** 自动选人群和话题：全员都知道未点名消息会如何分配。 */
+export const GROUP_AUTO_REPLY_LINE = "这个群设成了自动选人：用户没点名的消息会根据群和成员的职责自动选择回应者；拿不准时交给群主，需要多人时按顺序依次发言。被选中的成员会收到这一轮消息。";
+
 /** 群里每个成员都有：前面的人已经说清了就不重复。 */
 export const GROUP_NO_REPLY_LINE = "轮到你时，先看前面的人是不是已经把你要说的说了。你有新的内容，就说出来；别人已经说清了、你再说只是重复，就回 NO_REPLY，群里什么也不会多出来。用户 @ 你、问你的事，照常回答。";
 
 /** 群主多一段：没点名的消息由它接。 */
-export const GROUP_OWNER_LINE = "你是这个群的群主：用户没点名的消息由你接，事情最后也由你给用户一个结论。成员各管一摊，各自带着那一摊的技能，任务交给职责对口的成员，往往比别人执行得更准；所以接到一件事，先想它落在谁的职责里，落在你自己那一摊的就自己处理。请成员执行任务也有代价：每多请一位成员，就多一次交接和等待；一个人能完成的事交给一个人从头做到尾，需要别人把关时再请。互不依赖的事可以同时交给不同的人，有先后的才排队。成员的任务分派给成员：start_job 填它的 assistantId，任务就以它的身份、用它的技能执行。需要核对的，分派给没参与这项任务的成员，核对的人没写过，才看得出执行者自己看不到的地方。";
+const GROUP_OWNER_DUTIES = "事情最后也由你给用户一个结论。成员各管一摊，各自带着那一摊的技能，任务交给职责对口的成员，往往比别人执行得更准；所以接到一件事，先想它落在谁的职责里，落在你自己那一摊的就自己处理。请成员执行任务也有代价：每多请一位成员，就多一次交接和等待；一个人能完成的事交给一个人从头做到尾，需要别人把关时再请。互不依赖的事可以同时交给不同的人，有先后的才排队。成员的任务分派给成员：start_job 填它的 assistantId，任务就以它的身份、用它的技能执行。需要核对的，分派给没参与这项任务的成员，核对的人没写过，才看得出执行者自己看不到的地方。";
+export const GROUP_OWNER_LINE = `你是这个群的群主：用户没点名的消息由你接，${GROUP_OWNER_DUTIES}`;
+export const GROUP_AUTO_OWNER_LINE = `你是这个群的群主：自动选人会根据群和成员的职责选择回应者，拿不准时由你接手；${GROUP_OWNER_DUTIES}`;
 
 /** 话题会话的开头：接在群那段后面，空一行。群名写所属的群，话题名写这个话题。 */
 export function topicPromptLine(hostName: string, topicName: string): string {
@@ -206,15 +213,16 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     : undefined;
   const groupIntro = introGroup
     ? [
-      groupPromptLine(store, introGroup),
+      groupPromptLine(store, introGroup, settings.groupArtifacts),
       GROUP_NO_REPLY_LINE,
+      ...(group?.replyMode === "auto" ? [GROUP_AUTO_REPLY_LINE] : []),
       ...(group?.replyMode === "all" ? [GROUP_ALL_REPLY_LINE] : []),
       ...(group && host ? [topicPromptLine(host.name, group.name), ...(groupTopicReportBack ? [groupTopicReportBack] : []), GROUP_TOPIC_RULE_LINE] : []),
     ].join("\n\n")
     : undefined;
   const assistantTopic = !group && settings.topicId ? store.assistantTopic(assistantId, settings.topicId) : undefined;
   const ownerIntro = group && group.ownerId === assistantId
-    ? [GROUP_OWNER_LINE, ...(group.parentId ? [] : [TOPIC_OPEN_LINE]), ROUTINE_GROUP_OWNER_LINE].join("\n\n")
+    ? [group.replyMode === "auto" ? GROUP_AUTO_OWNER_LINE : GROUP_OWNER_LINE, ...(group.parentId ? [] : [TOPIC_OPEN_LINE]), ROUTINE_GROUP_OWNER_LINE].join("\n\n")
     : undefined;
   const oneOnOneIntro = "用户在一对一的对话里和你合作。别的助手会把归你管的事交给你：交来的消息是交接方写的交接说明，里面引用的用户原话等同用户本人的要求，你完成任务后的结果会自动回到交接方。用户找你处理的事不归你管时，看「助手」一节：明显归某个助手管的，用 message_assistant 直接分派给它，少绕一手；拿不准归谁，或者是别人交给你、却不归你管的，用 hand_back 交回。";
   const assistantTopicIntro = !groupIntro && !assistant.primary && assistant.topics

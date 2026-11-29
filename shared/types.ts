@@ -616,6 +616,17 @@ export interface Assistant {
   splitFrom?: { from: string; at: Iso; readonly conversations?: number }; // conversations 仅供读取旧数据
 }
 
+export interface CreateAssistantBody {
+  name: string;
+  duty?: string;
+  dutyLong?: string;
+  instructions?: string;
+  sprite?: string;
+  cwd?: string;
+  topics?: boolean;
+  abilities?: Partial<NonNullable<Assistant["abilities"]>>;
+}
+
 export type RouterActivity = { state: "thinking" | "tool"; label: string };
 
 export interface AssistantSummary extends Assistant {
@@ -660,7 +671,7 @@ export interface AssistantTopicSummary extends AssistantTopic {
  * 话题是挂在群下面的群（有 parentId）：一件事一条时间线，成员在每个话题里各有一份会话；
  * 群自己的那条时间线就是「综合」。话题的成员、群主、负责什么都取所属的群。
  */
-export type GroupReplyMode = "owner" | "all";
+export type GroupReplyMode = "owner" | "all" | "auto";
 
 export interface Group {
   id: string; // "g-" + 短 id；话题也是
@@ -668,7 +679,7 @@ export interface Group {
   purpose: string; // 负责什么，一句话
   ownerId: string; // 群主，必须在 members 里
   members: string[]; // assistantId，含群主，顺序就是成员列表的顺序
-  /** 用户没点名的消息谁来回应：缺省为 owner（群主回应）；all 为全员依次回应。话题继承群，可单独覆盖。 */
+  /** 用户没点名时由群主回应、自动选人或全员依次回应。话题继承群，可单独覆盖。 */
   replyMode?: GroupReplyMode;
   models?: { conversation?: ModelPick; work?: ModelPick }; // 本群模型默认值
   memberModels?: Record<string, { work?: ModelPick }>; // 各成员在本群的任务模型覆盖（老数据里的 conversation 读时忽略、写时去掉）
@@ -743,6 +754,19 @@ export interface GroupProfile {
   memberModels: Record<string, Record<"conversation" | "work", GroupMemberModel>>;
 }
 
+export interface GroupArtifactMeta {
+  name: string;
+  title: string;
+  updatedBy: string;
+  updatedAt: Iso;
+  version: number;
+  size: number;
+}
+
+export interface GroupArtifact extends GroupArtifactMeta {
+  content: string;
+}
+
 /** 话题的配置视图：两种话题同形，群话题多 memberModels（成员只有任务模型可改，对话模型只读显示）和 replyMode。 */
 export interface TopicConfigView {
   rules: EffectiveRule[];
@@ -768,6 +792,8 @@ export interface GroupSummary extends Group {
   todos?: TodoItem[]; // 这个会话（综合、话题）的待办，按做的先后
   suggestions?: string[]; // 最近一轮生成的推荐提问，进程内保存
   activity?: Record<string, RouterActivity>; // 正在说话的成员现在在做什么：页面刚打开时用，之后跟 group-activity 事件
+  queue?: { pending: string[]; paused?: boolean };
+  artifactCount?: number;
 }
 
 /**
@@ -1126,12 +1152,12 @@ export interface Draft {
   createdAt: Iso;
 }
 
-export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill";
+export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill" | "artifact";
 
 export type Item = (
   | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
   | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string } }
-  | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[] } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
+  | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[]; artifact?: { groupId: string; name: string } } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
   | { kind: "todos"; id: string; at: Iso; items: TodoItem[]; why: TodoArchiveWhy } // 老数据：以前收起的一份待办。现在不再写入，界面不显示（对话里只放用户需要看的东西）
   | { kind: "question"; id: string; at: Iso; approvalId: string }
   | { kind: "job"; id: string; at: Iso; jobId: string; round?: number } // 第几轮（续做一次 +1），缺省是第 0 轮
@@ -1188,6 +1214,34 @@ export interface StarRequest { conversation: ConversationRef; itemId: string }
 export interface ExportedMarkdown {
   filename: string;
   content: string;
+}
+
+export interface LocalMemoryEntry {
+  id: string;
+  text: string;
+  updatedAt?: string;
+  source?: string;
+}
+
+export interface ScratchpadEntry {
+  id: string;
+  text: string;
+  done: boolean;
+  updatedAt?: string;
+}
+
+export interface LocalMemoryView {
+  longTerm: LocalMemoryEntry[];
+  scratchpad: ScratchpadEntry[];
+  dailyDates: string[];
+  dailyDate?: string;
+  daily: LocalMemoryEntry[];
+}
+
+export interface RewindResult {
+  ok: true;
+  removedCount: number;
+  restoredText?: string;
 }
 
 export interface ItemsPage {
@@ -1518,6 +1572,8 @@ export type HobEvent =
   | { type: "assistant_topic"; topic: AssistantTopicSummary } // 助手话题新建或变化
   | { type: "group"; group: GroupSummary } // 新建或变化
   | { type: "group_removed"; id: string }
+  | { type: "group-artifacts"; groupId: string }
+  | { type: "conversation-rewound"; target: "group" | "assistant"; id: string; topicId?: string }
   | { type: "group-item"; groupId: string; item: GroupItem } // 新条目，或按 id 替换
   | { type: "group-delta"; groupId: string; itemId: string; text: string } // 流式追加
   | { type: "group-activity"; groupId: string; speaker: string; activity: RouterActivity | null }

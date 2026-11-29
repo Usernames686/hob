@@ -30,7 +30,7 @@ type Tool = ToolDefinition<any, any>;
 
 /** 查看工具每页几条：由代码固定，不是参数。 */
 const PAGE_SIZE = 20;
-const REPLY_MODE_DESCRIPTION = "用户没点名的消息谁来回应：owner 群主回应（默认），all 全员回应，群主先回，其他成员依次轮到。";
+const REPLY_MODE_DESCRIPTION = "用户没点名的消息谁来回应：owner 群主回应（默认），auto 自动选人（按任务和成员职责选择，拿不准时由群主接手），all 全员回应，群主先回，其他成员依次轮到。";
 
 function ok(text: string) {
   return { content: [{ type: "text" as const, text }], details: undefined };
@@ -557,7 +557,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         purpose: Type.String({ description: "这个群的职责，最多 200 字" }),
         members: Type.Array(Type.String(), { description: "成员的助手 id，可以有你自己。" }),
         ownerId: Type.String({ description: "群主的助手 id，要在成员里，可以是你自己。" }),
-        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { description: REPLY_MODE_DESCRIPTION })),
+        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all"), Type.Literal("auto")], { description: REPLY_MODE_DESCRIPTION })),
         cwd: Type.Optional(Type.String({ description: "可选，群的工作目录（绝对路径，如 /workspace/app）。创建后不可修改；群绑定后其下所有话题共用该目录。" })),
       }),
       execute: async (_id, params: any) => {
@@ -588,7 +588,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         addMembers: Type.Optional(Type.Array(Type.String(), { description: "要加的成员 id" })),
         removeMembers: Type.Optional(Type.Array(Type.String(), { description: "要减的成员 id" })),
         ownerId: Type.Optional(Type.String({ description: "新群主的助手 id，要在成员里" })),
-        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { description: REPLY_MODE_DESCRIPTION })),
+        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all"), Type.Literal("auto")], { description: REPLY_MODE_DESCRIPTION })),
       }),
       execute: async (_id, params: any) => {
         const id = String(params.groupId ?? "").trim();
@@ -614,7 +614,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         if (ownerId !== undefined && ownerId !== group.ownerId) { patch.ownerId = ownerId; changes.push("群主"); }
         if (params.replyMode !== undefined) {
           const mode = typeof params.replyMode === "string" ? params.replyMode.trim() : params.replyMode;
-          if (mode !== "owner" && mode !== "all") return fail(`回应方式只能填 owner 或 all，收到「${String(params.replyMode)}」`);
+          if (mode !== "owner" && mode !== "all" && mode !== "auto") return fail(`回应方式只能填 owner、all 或 auto，收到「${String(params.replyMode)}」`);
           if (mode !== (group.replyMode ?? "owner")) { patch.replyMode = mode; changes.push("回应方式"); }
         }
         if (!changes.length) return fail("没有要改的项：至少填一项和现在不一样的。");
@@ -631,7 +631,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           if (removedReal.length) list.push(inGroup ? `把${who(removedReal)}移出了群` : `把${who(removedReal)}移出${next.name}`);
           if (changes.includes("群主")) list.push(inGroup ? `群主换成${nameOf(next.ownerId)}` : `把${next.name}的群主换成${nameOf(next.ownerId)}`);
           if (changes.includes("回应方式")) {
-            const label = next.replyMode === "all" ? "全员回应" : "群主回应";
+            const label = next.replyMode === "all" ? "全员回应" : next.replyMode === "auto" ? "自动选人" : "群主回应";
             list.push(inGroup ? `把回应方式改成${label}` : `把${next.name}的回应方式改成${label}`);
           }
           return list.join("；");

@@ -1,4 +1,4 @@
-// 群：用户和几个助手共用的时间线。谁说话由代码定（@ 谁、引用谁、没点名就群主），
+// 群：用户和几个助手共用的时间线。谁说话由代码定（@ 谁、引用谁、没点名按回应方式），
 // 每个成员在群里有一份自己的会话，和它的单聊分开（见 docs/architecture.md「群」）。
 import { t } from "../../shared/i18n.ts";
 import type {
@@ -10,6 +10,7 @@ import type {
   JobStatus,
   ModelPick,
   NoteIcon,
+  RewindResult,
   SendMessageBody,
 } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
@@ -23,6 +24,10 @@ import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
 import { cardHistoryLine } from "./cards.ts";
 import { checkAssistantModels } from "./models.ts";
+import { detectGroupControl } from "./group-control.ts";
+import { decideGroupTargets } from "./group-router.ts";
+import { listGroupArtifacts } from "./group-artifacts.ts";
+import { rewindSession, writeRewindFiles } from "./rewind.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -92,14 +97,19 @@ interface Wave {
     epoch: number;
     participated: Set<string>;
   };
+  routeTargets?: string[];
+  started: Set<string>;
+  routeQueue: { assistantId: string; triggerId: string; instruction?: string; allReplyTurn?: boolean }[];
 }
 
 /** 一个成员正在说的这一轮：正文（@ 检测用）、当前这条消息的条目、最后一条说成的条目、叫到它的条目。 */
 interface RunningTurn {
+  wave: Wave;
   itemId?: string;
   lastId?: string;
   text: string;
   triggerId?: string;
+  calledMembers?: Set<string>;
   /** 事件那一轮（到用户插话为止）：文字照常边写边出，回了 NO_REPLY 的那一段整段不写 */
   event?: true;
   /** 这一条还没出条目时攒着的开头：可能是 NO_REPLY，确定不是再推 */
@@ -164,6 +174,10 @@ export class GroupManager {
   private counters = new Map<string, number>();
   /** gid → 停止代数：按了停止以后，排队里的回合和回复里的 @ 都不再继续 */
   private epochs = new Map<string, number>();
+  private activeWaves = new Map<string, Set<Wave>>();
+  private pausedQueues = new Map<string, { triggerId: string; targets: string[]; participated: string[]; allReply: boolean }[]>();
+  private pausing = new Map<string, Promise<void>>();
+  private rewinding = new Map<string, Promise<RewindResult | undefined>>();
   /** 正在往主助手的对话送结论的话题 */
   private delivering = new Set<string>();
   /** 启动修补流式条目时写入的重启提示 id（供 router.recover 替换为带续跑语义的提示，避免重复两行）。 */
@@ -195,6 +209,8 @@ export class GroupManager {
     const group = typeof groupOrId === "string" ? this.group(groupOrId) : groupOrId;
     const items = this.timeline(group.id);
     const activity = this.runtime.router.groupActivity(group.id);
+    const paused = this.pausedQueues.get(group.id);
+    const artifacts = listGroupArtifacts(this.runtime.home, group.id);
     let last: GroupSummary["last"];
     for (const item of items) {
       if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") last = { at: item.at, speaker: item.speaker, text: item.text };
@@ -207,6 +223,8 @@ export class GroupManager {
       todos: readTodos(groupTodosPath(this.runtime.home, group.id)),
       ...(this.runtime.router.suggestionsFor(group.ownerId, { groupId: group.id })?.length ? { suggestions: this.runtime.router.suggestionsFor(group.ownerId, { groupId: group.id }) } : {}),
       ...(Object.keys(activity).length ? { activity } : {}),
+      ...(paused ? { queue: { pending: paused.flatMap((queue) => queue.targets.filter((id) => !queue.participated.includes(id))), paused: true } } : {}),
+      ...(artifacts.length ? { artifactCount: artifacts.length } : {}),
     };
   }
 
@@ -743,28 +761,20 @@ export class GroupManager {
 
   private replyModeOf(value: unknown): GroupReplyMode | undefined {
     if (value === undefined) return undefined;
-    if (value === "owner" || value === "all") return value;
-    throw new Error(`回应方式只能填 owner 或 all，收到「${String(value)}」`);
+    if (value === "owner" || value === "all" || value === "auto") return value;
+    throw new Error(`回应方式只能填 owner、all 或 auto，收到「${String(value)}」`);
   }
 
   // ---------- 群里的消息 ----------
 
   /** 用户在群里说话：写一条 user 条目，算出轮到谁，给每个人开一轮。话题关了就不收，等重新打开。 */
   async send(gid: string, body: SendMessageBody): Promise<GroupItem> {
+    while (this.rewinding.has(gid) || this.pausing.has(gid)) await (this.rewinding.get(gid) ?? this.pausing.get(gid));
     const group = this.group(gid);
     if (group.closedAt) throw new Error(TOPIC_CLOSED);
     const explicit = this.explicitTargetsOf(group, body.text, body.quote);
-    const targets = explicit.length ? explicit : [group.ownerId];
-    const allReply = !explicit.length && group.replyMode === "all";
-    const recipients = allReply ? group.members : targets;
-    for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
-    // 被用户重新叫到的成员可以按新消息继续处理；其他成员仍在等自己问题卡的答复。
-    for (const approval of this.store.approvals()) {
-      if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !recipients.includes(approval.assistantId)) continue;
-      const expired = { ...approval, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
-    }
+    const routingEpoch = this.epochs.get(gid) ?? 0;
+    const control = !body.quote && !body.files?.length ? detectGroupControl(body.text) : null;
     this.runtime.router.clearSuggestions(group.ownerId, { groupId: gid });
     const item = this.append(gid, {
       kind: "user",
@@ -775,6 +785,56 @@ export class GroupManager {
     });
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
+    if (control === "pause" && (this.activeWaves.has(gid) || this.pausedQueues.has(gid))) {
+      const active = this.activeWaves.get(gid);
+      const queued = [...(this.pausedQueues.get(gid) ?? []), ...[...(active ?? [])].flatMap((wave) => wave.pending > 0 && wave.routeTargets?.length
+        ? [{ triggerId: wave.allReply?.triggerId ?? item.id, targets: wave.routeTargets, participated: [...wave.started], allReply: Boolean(wave.allReply) }]
+        : [])];
+      const pausing = (async () => {
+        await this.stop(gid, group);
+        if (queued.length) this.pausedQueues.set(gid, queued);
+        this.note(gid, SYSTEM, queued.length ? t("已暂停，回复「继续」从下一位接着走") : t("已暂停"), "info");
+        this.publish(gid);
+      })().finally(() => this.pausing.delete(gid));
+      this.pausing.set(gid, pausing);
+      await pausing;
+      return item;
+    }
+    if (control === "resume" && this.pausedQueues.has(gid)) {
+      await this.resumeQueue(gid);
+      return item;
+    }
+    this.pausedQueues.delete(gid);
+    let targets = explicit.length ? explicit : [group.ownerId];
+    let allReply = !explicit.length && group.replyMode === "all";
+    if (!explicit.length && group.replyMode === "auto") {
+      const selection: Wave = {
+        turns: 0,
+        stopped: false,
+        pending: 1,
+        epoch: routingEpoch,
+        userInitiated: true,
+        bypassBusy: true,
+        routeTargets: [],
+        started: new Set<string>(),
+        routeQueue: [],
+      };
+      this.trackWave(gid, selection);
+      const decision = await decideGroupTargets(this.runtime, group, item);
+      this.forgetWave(gid, selection);
+      if ((this.epochs.get(gid) ?? 0) !== routingEpoch) return item;
+      targets = decision.all || decision.fallback ? [group.ownerId] : decision.targets.filter((id) => group.members.includes(id));
+      if (!targets.length) targets = [group.ownerId];
+      allReply = decision.all;
+    }
+    const recipients = allReply ? group.members : targets;
+    for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
+    for (const approval of this.store.approvals()) {
+      if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !recipients.includes(approval.assistantId)) continue;
+      const expired = { ...approval, status: "expired" as const };
+      this.store.saveApproval(expired);
+      this.bus.emit({ type: "approval", approval: expired });
+    }
     const epoch = this.epochs.get(gid) ?? 0;
     const skipHandoverOwnerNotify = allReply || (explicit.length > 0 && !explicit.includes(group.ownerId));
     const wave: Wave = {
@@ -784,21 +844,152 @@ export class GroupManager {
       epoch,
       userInitiated: true,
       bypassBusy: true,
+      routeTargets: recipients,
+      started: new Set<string>(),
+      routeQueue: targets.map((assistantId) => ({ assistantId, triggerId: item.id })),
       ...(skipHandoverOwnerNotify ? { skipHandoverOwnerNotify: true } : {}),
       ...(allReply
         ? { allReply: { triggerId: item.id, epoch, participated: new Set<string>() } }
         : {}),
     };
-    for (const id of targets) void this.callTurn(gid, group, id, wave, item.id);
+    this.trackWave(gid, wave);
+    this.advanceWave(gid, wave);
     return item;
   }
 
   /** 停掉这个群里所有成员正在进行的回合（不停任务）；排队里的回合也不再生效。 */
   async stop(gid: string, group?: Group): Promise<void> {
     const target = group ?? this.group(gid);
+    this.pausedQueues.delete(gid);
+    for (const wave of this.activeWaves.get(gid) ?? []) wave.stopped = true;
+    this.activeWaves.delete(gid);
     this.runtime.router.clearSuggestions(target.ownerId, { groupId: gid });
     this.epochs.set(gid, (this.epochs.get(gid) ?? 0) + 1);
     await Promise.all(target.members.map((id) => this.runtime.router.stop(id, { groupId: gid })));
+  }
+
+  async resumeQueue(gid: string): Promise<boolean> {
+    while (this.rewinding.has(gid) || this.pausing.has(gid)) await (this.rewinding.get(gid) ?? this.pausing.get(gid));
+    const group = this.group(gid);
+    if (group.closedAt) throw new Error(TOPIC_CLOSED);
+    const queues = this.pausedQueues.get(gid);
+    if (!queues) return false;
+    this.pausedQueues.delete(gid);
+    const epoch = this.epochs.get(gid) ?? 0;
+    for (const queue of queues) {
+      const wave: Wave = {
+        turns: 0,
+        stopped: false,
+        pending: 0,
+        epoch,
+        userInitiated: true,
+        bypassBusy: true,
+        routeTargets: queue.targets,
+        started: new Set(queue.participated),
+        routeQueue: queue.allReply ? [] : queue.targets.filter((target) => !queue.participated.includes(target)).map((assistantId) => ({ assistantId, triggerId: queue.triggerId })),
+        ...(queue.allReply ? { allReply: { triggerId: queue.triggerId, epoch, participated: new Set(queue.participated) } } : {}),
+      };
+      this.trackWave(gid, wave);
+      this.advanceWave(gid, wave);
+    }
+    this.note(gid, SYSTEM, t("继续"), "info");
+    this.publish(gid);
+    return true;
+  }
+
+  enqueueMembers(gid: string, ownerId: string, members: string[], options: { note?: string; returnToOwner?: boolean }): boolean {
+    const turn = this.turns.get(`${gid}@${ownerId}`);
+    if (!turn || !this.activeWaves.get(gid)?.has(turn.wave) || turn.wave.stopped) throw new Error("当前没有可安排接力的群主回合。");
+    const group = this.group(gid);
+    if (group.ownerId !== ownerId) throw new Error("只有群主能按序点名成员。");
+    const triggerId = turn.lastId ?? turn.triggerId ?? "";
+    const entries = members.map((assistantId, index) => ({
+      assistantId,
+      triggerId,
+      instruction: `群主点名你按顺序发言（第 ${index + 1}/${members.length} 位）。${options.note ? `交代：${options.note}` : "请结合上方群聊内容发言。"}`,
+    }));
+    const handedOver = this.isHandoverPending(group);
+    const returnToOwner = options.returnToOwner ?? handedOver;
+    if (handedOver) turn.wave.skipHandoverOwnerNotify = !returnToOwner;
+    if (returnToOwner && entries.at(-1)?.assistantId !== ownerId) {
+      entries.push({ assistantId: ownerId, triggerId, instruction: "你安排的成员已依次发言完毕，请结合他们的回复进行总结收口。" });
+    }
+    const called = turn.calledMembers ??= new Set<string>();
+    for (const entry of entries) called.add(entry.assistantId);
+    const batch = new Set(entries.map(({ assistantId }) => assistantId));
+    turn.wave.routeQueue = [...entries, ...turn.wave.routeQueue.filter(({ assistantId }) => !batch.has(assistantId))];
+    this.publish(gid);
+    return returnToOwner;
+  }
+
+  async rewind(gid: string, beforeItemId: string): Promise<RewindResult | undefined> {
+    while (this.rewinding.has(gid) || this.pausing.has(gid)) await (this.rewinding.get(gid) ?? this.pausing.get(gid));
+    const group = this.store.group(gid);
+    const cutItem = group && this.timeline(gid).find((item) => item.id === beforeItemId);
+    if (!group || !cutItem) return undefined;
+    const work = Promise.resolve().then(async () => {
+      await this.stop(gid, group);
+      const all = this.timeline(gid);
+      const cut = all.findIndex((item) => item.id === beforeItemId);
+      if (cut < 0) return undefined;
+      const kept = all.slice(0, cut);
+      const keptIds = new Set(kept.map(({ id }) => id));
+      const stored = this.store.groupItems(gid);
+      this.counters.set(gid, stored.reduce((max, item) => {
+        const match = /^g-(\d+)$/.exec(item.id);
+        return match ? Math.max(max, Number(match[1])) : max;
+      }, 0));
+      const state = this.store.groupState(gid);
+      const changes: { file: string; lines: unknown[] }[] = [{ file: this.store.groupTimelineFile(gid), lines: stored.filter(({ id }) => keptIds.has(id)) }];
+      const memberLastTimes = new Map<string, string | undefined>();
+      for (const { assistantId, file } of this.store.groupMemberFiles(gid)) {
+        const result = rewindSession(file, cutItem.at);
+        memberLastTimes.set(assistantId, result.lastTimestamp);
+        if (result.change) changes.push(result.change);
+      }
+      const seen: Record<string, string> = {};
+      for (const [assistantId, seenId] of Object.entries(state.seen ?? {})) {
+        let nextSeen: string | undefined;
+        if (keptIds.has(seenId)) nextSeen = seenId;
+        else if (memberLastTimes.has(assistantId)) {
+          const timestamp = memberLastTimes.get(assistantId);
+          nextSeen = kept.findLast((item) => item.speaker === assistantId || timestamp !== undefined && item.at <= timestamp)?.id;
+        } else nextSeen = kept.at(-1)?.id;
+        if (nextSeen) seen[assistantId] = nextSeen;
+      }
+      const reactions = Object.fromEntries(Object.entries(state.reactions ?? {}).filter(([id]) => keptIds.has(id)));
+      const last = kept.at(-1);
+      this.runtime.router.forgetGroup(gid);
+      writeRewindFiles(changes, () => this.store.saveGroupState(gid, {
+        seen,
+        reactions,
+        ...(state.readAt && (!last || state.readAt > last.at) ? { readAt: last?.at } : {}),
+      }));
+      const removedQuestions = new Set(all.slice(cut).flatMap((item) => item.kind === "question" ? [item.approvalId] : []));
+      for (const approval of this.store.approvals()) {
+        if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !removedQuestions.has(approval.id)) continue;
+        const expired = { ...approval, status: "expired" as const };
+        this.store.saveApproval(expired);
+        this.bus.emit({ type: "approval", approval: expired });
+      }
+      this.bus.emit({ type: "conversation-rewound", target: "group", id: gid });
+      this.publish(gid);
+      return { ok: true as const, removedCount: all.length - cut, ...(cutItem.kind === "user" ? { restoredText: cutItem.text } : {}) };
+    }).finally(() => this.rewinding.delete(gid));
+    this.rewinding.set(gid, work);
+    return work;
+  }
+
+  private trackWave(gid: string, wave: Wave): void {
+    const active = this.activeWaves.get(gid) ?? new Set<Wave>();
+    active.add(wave);
+    this.activeWaves.set(gid, active);
+  }
+
+  private forgetWave(gid: string, wave: Wave): void {
+    const active = this.activeWaves.get(gid);
+    active?.delete(wave);
+    if (!active?.size) this.activeWaves.delete(gid);
   }
 
   /** 用户的消息明确点名了谁：@ 了谁、引用谁的消息就是谁。 */
@@ -828,13 +1019,13 @@ export class GroupManager {
   }
 
   /** 给一个成员排一轮：同一成员同时被叫两次时排队，第二次的输入包含第一次之后的新条目。 */
-  private schedule(gid: string, assistantId: string, wave: Wave, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[]): Promise<void> {
+  private schedule(gid: string, assistantId: string, wave: Wave, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[], instruction?: string, reserved = false): Promise<void> {
     const key = `${gid}@${assistantId}`;
     const epoch = this.epochs.get(gid) ?? 0;
-    wave.pending += 1;
+    if (!reserved) wave.pending += 1;
     const previous = this.queues.get(key) ?? Promise.resolve();
     const next = previous
-      .then(() => this.runTurn(gid, assistantId, wave, epoch, triggerId, event, workDone, allReplyTurn, eventFiles))
+      .then(() => this.runTurn(gid, assistantId, wave, epoch, triggerId, event, workDone, allReplyTurn, eventFiles, instruction))
       .catch(() => undefined)
       .finally(() => {
         wave.pending = Math.max(0, wave.pending - 1);
@@ -874,14 +1065,25 @@ export class GroupManager {
    */
   private advanceWave(gid: string, wave: Wave): void {
     if (wave.pending > 0) return;
-    if (!wave.stopped && wave.allReply && (this.epochs.get(gid) ?? 0) === wave.allReply.epoch) {
-      const group = this.store.group(gid);
-      if (group && group.replyMode === "all") {
-        const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
-        if (nextMember) {
-          void this.schedule(gid, nextMember, wave, wave.allReply.triggerId, undefined, false, true);
-          return;
-        }
+    if (!this.activeWaves.get(gid)?.has(wave)) return;
+    if (wave.stopped || wave.epoch !== (this.epochs.get(gid) ?? 0)) {
+      this.forgetWave(gid, wave);
+      return;
+    }
+    const group = this.store.group(gid);
+    const next = wave.routeQueue.shift();
+    if (group && next) {
+      wave.pending = 1;
+      void this.callTurn(gid, group, next, wave, true);
+      this.publish(gid);
+      return;
+    }
+    if (wave.allReply && wave.allReply.epoch === (this.epochs.get(gid) ?? 0) && group && (group.replyMode === "all" || group.replyMode === "auto")) {
+      const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
+      if (nextMember) {
+        wave.routeQueue.push({ assistantId: nextMember, triggerId: wave.allReply.triggerId, allReplyTurn: true });
+        this.advanceWave(gid, wave);
+        return;
       }
     }
     if (!wave.stopped && wave.handoverReviewEpoch === (this.epochs.get(gid) ?? 0)) {
@@ -896,13 +1098,15 @@ export class GroupManager {
       this.flushWavePush(gid, wave);
     }
     if (wave.finalSpeaker && !wave.stopped) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
+    this.forgetWave(gid, wave);
   }
 
   /**
    * 用户叫到一个成员：它正在这个群里说一轮，就把新条目用 steer 插进那一轮，不另排一轮；
    * 会话刚好跑完（没在流式）就照原来的路子排队。
    */
-  private async callTurn(gid: string, group: Group, assistantId: string, wave: Wave, triggerId: string): Promise<void> {
+  private async callTurn(gid: string, group: Group, entry: { assistantId: string; triggerId: string; instruction?: string; allReplyTurn?: boolean }, wave: Wave, reserved = false): Promise<void> {
+    const { assistantId, triggerId } = entry;
     const input = this.turns.has(`${gid}@${assistantId}`) ? this.windowFor(group, assistantId, triggerId) : undefined;
     if (input) {
       const text = this.inputText(assistantId, group, input);
@@ -914,19 +1118,19 @@ export class GroupManager {
         if (turn?.event) delete turn.event;
       };
       if (await this.runtime.router.steerMember(gid, assistantId, text, this.inputFiles(input), received).catch(() => false)) {
+        wave.started.add(assistantId);
         if (wave.allReply) {
           wave.allReply.participated.add(assistantId);
-          const running = this.queues.get(`${gid}@${assistantId}`) ?? Promise.resolve();
-          wave.pending += 1;
-          void running.finally(() => {
-            wave.pending = Math.max(0, wave.pending - 1);
-            this.advanceWave(gid, wave);
-          });
         }
+        const running = this.queues.get(`${gid}@${assistantId}`) ?? Promise.resolve();
+        void running.finally(() => {
+          wave.pending = Math.max(0, wave.pending - 1);
+          this.advanceWave(gid, wave);
+        });
         return;
       }
     }
-    await this.schedule(gid, assistantId, wave, triggerId);
+    await this.schedule(gid, assistantId, wave, triggerId, undefined, true, Boolean(entry.allReplyTurn), undefined, entry.instruction, reserved);
   }
 
   /**
@@ -954,7 +1158,10 @@ export class GroupManager {
       epoch: this.epochs.get(gid) ?? 0,
       userInitiated,
       bypassBusy,
+      routeQueue: [],
+      started: new Set<string>(),
     };
+    this.trackWave(gid, wave);
     await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files);
   }
 
@@ -977,13 +1184,14 @@ export class GroupManager {
     return this.timeline(gid).findLast(isRequestItem);
   }
 
-  private async runTurn(gid: string, assistantId: string, wave: Wave, epoch: number, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[]): Promise<void> {
+  private async runTurn(gid: string, assistantId: string, wave: Wave, epoch: number, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[], instruction?: string): Promise<void> {
     const group = this.store.group(gid);
     if (!group || !group.members.includes(assistantId)) return;
     if (event === reviewHandover && (group.ownerId !== assistantId || group.closedAt || !group.handover || group.handover.result || todosBusy(this.runtime, assistantId, { groupId: gid }))) return;
     // 用户按了停止：这一轮不再开始
     if ((this.epochs.get(gid) ?? 0) !== epoch) return;
     wave.allReply?.participated.add(assistantId);
+    wave.started.add(assistantId);
     // 一条用户消息引出的 @ 接力回合太多：停下，不再按 @ 叫人；全员依次轮到的回合每人最多一次，不受此上限截断
     if (!allReplyTurn && wave.turns >= MAX_WAVE_TURNS) {
       if (!wave.stopped) {
@@ -998,6 +1206,8 @@ export class GroupManager {
           epoch: this.epochs.get(gid) ?? 0,
           userInitiated: wave.userInitiated,
           bypassBusy: wave.bypassBusy,
+          routeQueue: [],
+          started: new Set<string>(),
         };
         void this.schedule(gid, group.ownerId, wrapWave, "", `${RELAY_NOTE}：一条消息引出的助手回复已经超过 ${MAX_WAVE_TURNS} 轮，后面的 @ 不再转给下一个成员。需要的话，把结论整理一下再发一条。`)
           .catch(() => undefined);
@@ -1006,7 +1216,7 @@ export class GroupManager {
     }
     // 排到的这一轮已经没有新东西给它（前面那一轮已经带上了）：不跑，不调模型
     const input = this.windowFor(group, assistantId, event === undefined ? triggerId : "");
-    if ((event === undefined || event === reviewHandover) && !input) return;
+    if (event === undefined && !instruction && !input || event === reviewHandover && !input) return;
     const reviewing = group.handover && !group.closedAt && !group.handover.result;
     if (reviewing && assistantId === group.ownerId) delete wave.handoverReviewEpoch;
     if (!allReplyTurn) wave.turns += 1;
@@ -1018,12 +1228,12 @@ export class GroupManager {
       wave.bypassBusy = true;
     }
     const key = `${gid}@${assistantId}`;
-    const turn: RunningTurn = { text: "", ...(event !== undefined ? { event: true as const } : {}), ...(triggerId ? { triggerId } : {}) };
+    const turn: RunningTurn = { wave, text: "", ...(event !== undefined ? { event: true as const } : {}), ...(triggerId ? { triggerId } : {}) };
     this.turns.set(key, turn);
     let text = "";
     let outcome: TurnOutcome | undefined;
     try {
-      const prompt = this.inputText(assistantId, group, input ?? { items: [] }, event, eventFiles);
+      const prompt = [this.inputText(assistantId, group, input ?? { items: [] }, event, eventFiles), instruction].filter(Boolean).join("\n\n");
       const files = [...new Set([...(input ? this.inputFiles(input) : []), ...(eventFiles ?? [])])];
       outcome = await this.runtime.router.deliverMember(
         gid,
@@ -1086,7 +1296,11 @@ export class GroupManager {
     if (!turn.lastId) return;
     wave.finalSpeaker = assistantId;
     if (!wave.stopped) {
-      for (const id of this.mentions(text, group, assistantId)) this.schedule(gid, id, wave, turn.lastId);
+      const waiting = new Set(wave.routeQueue.map(({ assistantId }) => assistantId));
+      const relay = this.mentions(text, group, assistantId)
+        .filter((id) => !waiting.has(id) && !turn.calledMembers?.has(id))
+        .map((assistantId) => ({ assistantId, triggerId: turn.lastId! }));
+      wave.routeQueue.unshift(...relay);
     }
   }
 

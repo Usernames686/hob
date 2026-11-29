@@ -73,6 +73,7 @@ const NOTE_ICON: Record<NoteIcon, IconName> = {
   routine: "clock",
   split: "split",
   info: "info",
+  artifact: "doc",
 };
 
 function NoteWithDetail({ icon, text, detail, fresh, itemId, onOpenTarget }: { icon: NoteIcon; text: string; detail: string; fresh: boolean; itemId?: string; onOpenTarget?: () => void }) {

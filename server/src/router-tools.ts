@@ -22,7 +22,7 @@ import {
 } from "../../shared/sprites.ts";
 import type { ColorId } from "../../shared/sprites.ts";
 import { buildAdminTools } from "./admin-tools.ts";
-import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
+import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, GroupArtifactMeta, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
@@ -51,6 +51,7 @@ import { validateCard } from "./cards.ts";
 import { markdownToCard } from "./card-markdown.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
+import { listGroupArtifacts, readGroupArtifact, writeGroupArtifact } from "./group-artifacts.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -1333,18 +1334,109 @@ export function buildRouterTools(
     });
   }
 
+  if (groupId) {
+    const canUseArtifacts = () => store.group(groupId)?.members.includes(assistantId);
+    const artifactLine = ({ name, title, version, updatedBy, updatedAt }: GroupArtifactMeta) => {
+      const author = updatedBy === "user" ? "用户" : updatedBy ? nameOf(updatedBy) : "未知作者";
+      return `${title}（${name}，v${version}，${author}，${updatedAt}）`;
+    };
+    tools.push(
+      {
+        name: "write_artifact",
+        label: t("更新白板"),
+        description: "在本群或当前话题的共享白板里创建或更新一份 Markdown 文档（如 需求.md、方案.md），所有成员和用户都能在右栏「文档」中直接查看与协作编辑。",
+        parameters: Type.Object({
+          name: Type.String({ description: "文档文件名，如 需求.md" }),
+          title: Type.Optional(Type.String({ description: "文档标题" })),
+          content: Type.String({ description: "Markdown 全文" }),
+        }),
+        execute: async (_id, params: { name: string; title?: string; content: string }) => {
+          if (!canUseArtifacts()) return fail("你不在这个群或话题里。");
+          try {
+            const { name, title, version } = writeGroupArtifact(runtime.home, groupId, { ...params, updatedBy: assistantId });
+            bus.emit({ type: "group-artifacts", groupId });
+            runtime.groups.appendItem(groupId, assistantId, {
+              kind: "note",
+              icon: "artifact",
+              text: t("{name} 更新了文档「{title}」v{version}", { name: nameOf(assistantId), title, version }),
+              artifact: { groupId, name },
+            });
+            runtime.groups.publish(groupId);
+            return ok(`已保存白板文档「${title}」（${name}，v${version}）。`);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      },
+      {
+        name: "read_artifact",
+        label: t("查看白板"),
+        description: "查看本群或当前话题的共享白板文档。填 name 读取该文档全文；不填 name 列出当前所有白板文档。",
+        parameters: Type.Object({ name: Type.Optional(Type.String({ description: "要读的文档文件名" })) }),
+        execute: async (_id, params: { name?: string }) => {
+          if (!canUseArtifacts()) return fail("你不在这个群或话题里。");
+          const name = params.name?.trim();
+          try {
+            const artifact = name ? readGroupArtifact(runtime.home, groupId, name) : undefined;
+            if (artifact) {
+              const { content } = artifact;
+              const preview = content.slice(0, 16_000).replace(/[\uD800-\uDBFF]$/, "");
+              const suffix = preview.length < content.length ? `\n\n（仅显示开头 ${preview.length} 字符，全文 ${content.length} 字符。）` : "";
+              return ok(`${artifactLine(artifact)}\n\n${preview}${suffix}`);
+            }
+            const items = listGroupArtifacts(runtime.home, groupId);
+            const scopeLabel = store.group(groupId)?.parentId ? "当前话题" : "本群";
+            if (name) return fail(`找不到白板文档「${name}」。${items.length ? `可用文档：${items.map((item) => item.name).join("、")}。` : `${scopeLabel}还没有白板文档。`}`);
+            return ok(items.length ? items.map(artifactLine).join("\n") : `${scopeLabel}还没有白板文档。`);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      },
+    );
+  }
+
   // 群主在群里管理话题；不是群主的成员没有这些工具。
   // open_topic 只在综合里；close_topic 综合和话题里都有。
   const ownerGroup = groupId ? store.group(groupId) : undefined;
   if (ownerGroup && ownerGroup.ownerId === assistantId) {
     const gid = ownerGroup.id;
     /** 每次都现查：群主在中途换了，旧会话里的调用也要挡住。 */
-    const notOwner = (): string | null => {
+    const notOwner = (message = "只有群主能创建话题和关闭话题。"): string | null => {
       const group = store.group(gid);
       if (!group) return "这个群和话题只在群里用。";
-      if (group.ownerId !== assistantId) return "只有群主能创建话题和关闭话题。";
+      if (group.ownerId !== assistantId) return message;
       return null;
     };
+    tools.push({
+      name: "call_members",
+      label: t("按序点名成员"),
+      description: "让指定的群成员按顺序逐一发言。可用 note 给他们统一交代；设 return_to_owner: true，所有成员说完后自动交回给你总结收口。",
+      parameters: Type.Object({
+        members: Type.Array(Type.String(), { description: "按发言顺序排列的成员助手 ID 列表" }),
+        note: Type.Optional(Type.String({ description: "可选，给这批成员的统一交代或要求" })),
+        return_to_owner: Type.Optional(Type.Boolean({ description: "全部成员说完后是否自动交回群主。助手委派来的话题默认交回，其余情况默认不交回。" })),
+      }),
+      execute: async (_id, params: { members?: unknown; note?: string; return_to_owner?: boolean }) => {
+        const problem = notOwner("只有群主能按序点名成员。");
+        if (problem) return fail(problem);
+        const available = store.group(gid)!.members.filter((id) => store.assistant(id));
+        const given: unknown[] = Array.isArray(params.members) ? params.members : [];
+        const members = [...new Set(given.filter((id): id is string => typeof id === "string" && available.includes(id)))];
+        if (!members.some((id) => id !== assistantId) || given.some((id) => typeof id !== "string" || !available.includes(id))) {
+          return fail(`members 要填有效的群成员助手 ID，至少点名一位其他成员。可用成员：${available.map((id) => `${nameOf(id)}（${id}）`).join("、")}。`);
+        }
+        try {
+          const returnToOwner = runtime.groups.enqueueMembers(gid, assistantId, members, {
+            ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+            ...(params.return_to_owner !== undefined ? { returnToOwner: params.return_to_owner } : {}),
+          });
+          return endTurn(`已安排按顺序发言：${members.map(nameOf).join(" → ")}${returnToOwner ? "，完成后将自动交回你收口" : ""}。`);
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+    });
     /** 这个群进行中的话题，报错时列出来。 */
     const topicList = (): string => {
       const topics = runtime.groups.activeTopics(ownerGroup.parentId ?? gid);

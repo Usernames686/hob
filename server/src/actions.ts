@@ -1,7 +1,8 @@
+import { assistantAbilities, assistantDetails, assistantGreeting, assistantNameError, assistantNameTaken, manualAssistantSprite } from "../../shared/assistant-create.ts";
 import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, CreateAssistantBody, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
@@ -787,6 +788,56 @@ export async function enableAssistantTopics(runtime: HobRuntime, id: string): Pr
   const summary = router.summary(next);
   bus.emit({ type: "assistant", assistant: summary });
   return { status: 200, body: summary };
+}
+
+export async function createAssistant(runtime: HobRuntime, body: CreateAssistantBody): Promise<ActionResult> {
+  const { store, bus, router } = runtime;
+  const nameError = assistantNameError(body.name);
+  if (nameError) return { status: 400, body: { error: nameError } };
+  const name = body.name.trim();
+  const id = slugify(name);
+  const existing = store.assistants();
+  if (assistantNameTaken(existing, name, id)) {
+    return { status: 409, body: { error: t("已存在名称为「{name}」的助手", { name }) } };
+  }
+
+  const now = new Date().toISOString();
+  let assistant: Assistant;
+  try {
+    const details = assistantDetails(body);
+    const cwd = normalizeWorkspaceCwdInput(body.cwd);
+    assistant = {
+      ...details,
+      id,
+      duty: details.duty || t("专属助手"),
+      sprite: manualAssistantSprite(body.sprite, existing.map(({ sprite }) => sprite)),
+      ...(cwd ? { cwd: validateWorkspaceCwd(cwd, runtime.home) } : {}),
+      ...(body.topics ? { topics: { enabledAt: now } } : {}),
+      primary: false,
+      pinned: false,
+      hidden: false,
+      notify: true,
+      createdAt: now,
+      abilities: assistantAbilities(body.abilities),
+    };
+  } catch (error) {
+    return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
+  }
+
+  store.saveAssistant(assistant);
+  try {
+    store.saveRules(id, []);
+    const origin = t("由你手动创建");
+    await router.addItem(id, { kind: "note", icon: "split", text: `${monthDayText(runtime.settings.settings.general.timezone)} ${origin}` });
+    await router.addItem(id, { kind: "assistant", text: assistantGreeting(name, body.duty?.trim() ? assistant.duty : undefined) });
+    const summary = router.summary(assistant);
+    bus.emit({ type: "assistant", assistant: summary });
+    return { status: 201, body: { assistant: summary } };
+  } catch (error) {
+    router.forget(id);
+    store.deleteAssistant(id);
+    return { status: 500, body: { error: t("创建助手失败：{error}", { error: error instanceof Error ? error.message : String(error) }) } };
+  }
 }
 
 /** 草稿 → 真正创建助手：带规则、定时任务，两边对话各写一行说明。 */

@@ -590,10 +590,10 @@ export class Store {
     }
     const existing = readJson<Record<string, unknown> | null>(path, null);
     const legacyReplyMode = existing
-      ? existing.replyMode === "owner" || existing.replyMode === "all"
+      ? existing.replyMode === "owner" || existing.replyMode === "all" || existing.replyMode === "auto"
         ? existing.replyMode
         : undefined
-      : group.replyMode === "owner" || group.replyMode === "all"
+      : group.replyMode === "owner" || group.replyMode === "all" || group.replyMode === "auto"
         ? group.replyMode
         : undefined;
     const overrides =
