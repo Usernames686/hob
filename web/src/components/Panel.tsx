@@ -21,6 +21,7 @@ import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, customSprite, parseSprite, PROP_IDS, PROPS, spriteId } from "../../../shared/sprites.ts";
+import { deriveChatMood, useJustFinished, useTypingPulse } from "../pet/pet-mood.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -31,6 +32,7 @@ import {
   assistantSessionKey,
   backPanel,
   changeAssistantSkill,
+  composerDraft,
   createRoutine,
   deleteAssistantTopicRule,
   deleteRule,
@@ -473,6 +475,18 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   const status = assistant
     ? assistantStatus(topic ? { id: aid, busy: topic.busy } : assistant, scopedJobs, scopedApprovals, scopedDelegations)
     : "空闲";
+  const panelBusy = status !== "空闲";
+  const draftText = !s.gsel && s.sel === aid ? composerDraft(s).text : "";
+  const typing = useTypingPulse(draftText);
+  const finished = useJustFinished(panelBusy, `panel:${aid}${topic ? `@${topic.id}` : ""}`);
+  const panelMood = deriveChatMood({
+    thinking: Boolean(topic ? topic.busy : assistant?.busy),
+    busy: panelBusy,
+    typing,
+    justFinished: finished.justFinished,
+    hasError: false,
+    hasPendingAsk: scopedApprovals.some((ap) => ap.status === "pending" && ap.assistantId === aid),
+  });
   const next = nextRoutine(
     s.routines.filter((r) => r.assistantId === aid && !r.groupId && (!topic || r.topicId === topic.id)),
     s.settings.settings.general.timezone,
@@ -573,7 +587,26 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   return (
     <>
     <div className="group-card sidebar-card">
-      {assistant ? <div className="sidebar-identity"><Avatar sprite={assistant.sprite} prop={assistant.prop} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em></div> : null}
+      {assistant ? (
+        <div className="sidebar-identity">
+          <Avatar
+            sprite={assistant.sprite}
+            prop={assistant.prop}
+            size={54}
+            free
+            live
+            interactive
+            follow
+            glow={panelMood !== "idle"}
+            petState={panelMood}
+            focusLook={typing ? ([-28, 28] as const) : undefined}
+            action={finished.justFinished ? "bounce" : undefined}
+            actionSeq={finished.seq}
+          />
+          <span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span>
+          <em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em>
+        </div>
+      ) : null}
       {topic ? (
         assistant?.cwd ? (
           <div className="gpanel-origin"><small>{t("工作目录")} · {t("跟随助手")}</small>{assistant.cwd}</div>
@@ -1582,7 +1615,19 @@ function AssistantSettings() {
     <>
       <div className="pgroup">
         <div className="bigav">
-          <Avatar sprite={a.sprite} prop={a.prop} size={96} motion="home" onClick={() => setPicking((v) => !v)} title={t("更换头像")} />
+          <Avatar
+            sprite={a.sprite}
+            prop={a.prop}
+            size={112}
+            free
+            live
+            interactive
+            follow
+            glow={picking}
+            morphBounce
+            onClick={() => setPicking((v) => !v)}
+            title={t("更换头像")}
+          />
         </div>
         <div className="avatar-hint">{t("点击头像更换")}</div>
         {picking ? <SpritePicker aid={aid} sprite={a.sprite} prop={a.prop} onDone={() => setPicking(false)} /> : null}

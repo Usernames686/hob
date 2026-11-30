@@ -138,7 +138,17 @@ export function Pin({
       }}
     >
       {drag ? <Icon name="grip" size={14} className="grip" /> : null}
-      <Avatar sprite={a.sprite} prop={a.prop} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
+      <Avatar
+        sprite={a.sprite}
+        prop={a.prop}
+        size={size}
+        live
+        interactive
+        draggable={false}
+        follow
+        motion={busy && !sel ? "think" : undefined}
+        mark={mark}
+      />
       <div className="nm">{a.name}</div>
       <div className="sub">{a.duty}</div>
     </button>

@@ -425,7 +425,7 @@ function initial(): State {
     sharedInbox: null,
     assistantCreateOpen: false,
     availableModels: [],
-    composerModelPicker: localStorage.getItem(COMPOSER_MODEL_KEY) !== "0",
+    composerModelPicker: localStorage.getItem(COMPOSER_MODEL_KEY) === "1",
     composerDrafts: new Map(),
     pending: {},
     nonce: 0,
