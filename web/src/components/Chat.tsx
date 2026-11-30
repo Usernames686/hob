@@ -821,6 +821,24 @@ function ComposerModelPill({ g, a, topic }: { g?: GroupSummary; a?: AssistantSum
     onChange={(ref) => void helper.save("conversation", ref, { patchGroup, patchAssistantTopicConfig, patchAssistant, loadGroupProfile, setNotice })} />;
 }
 
+function ComposerReplyPill({ g }: { g: GroupSummary }) {
+  const mode = g.replyMode ?? "owner";
+  const options = [
+    { value: "owner", label: t("群主回应") },
+    { value: "auto", label: t("自动选人") },
+    { value: "all", label: t("全员回应") },
+  ];
+  return <Select className="comp-pill" aria-label={t("没点名时")} title={t("没点名时")}
+    value={mode} displayIcon={<Icon name="reply" size={13} />}
+    options={options}
+    onChange={(next) => {
+      if (next === mode) return;
+      void patchGroup(g.id, { replyMode: next as "owner" | "auto" | "all" }).then((failure) => {
+        if (failure) setNotice(t("保存失败：{error}", { error: failure }));
+      });
+    }} />;
+}
+
 function PausedQueue({ group }: { group: GroupSummary }) {
   const s = useApp();
   const [busy, setBusy] = useState(false);
@@ -918,8 +936,75 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
     return () => ro.disconnect();
   }, [variant]);
 
+  const showModelPill = s.composerModelPicker && !s.newTopic && Boolean(g || a)
+    && s.settings.settings.models.roster.filter((entry) => s.availableModels.some((model) => model.ref === entry.ref)).length >= 2;
+  const compactComposer = !showModelPill && !g;
+  const canStop = g ? groupSpeaking(s, g).length > 0 : topic ? topic.busy : !s.newTopic && Boolean(a?.busy);
+  const textareaEl = (
+    <textarea
+      ref={ta}
+      className="ta"
+      rows={1}
+      value={draft.text}
+      placeholder={g ? (
+        g.replyMode === "all"
+          ? (g.parentId ? t("在此话题中发言，未点名时全员依次回应") : t("在综合中发言，未点名时全员依次回应"))
+          : g.replyMode === "auto" ? (g.parentId ? t("在此话题中发言，未点名时自动选人回应") : t("在综合中发言，未点名时自动选人回应"))
+          : (g.parentId ? t("在此话题中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }) : t("在综合中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }))
+      ) : t("给{assistant}发消息", { assistant: sendName(a?.name ?? "") })}
+      onChange={(e) => {
+        setText(e.target.value);
+        setCaret(e.target.selectionStart ?? e.target.value.length);
+      }}
+      onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+      onKeyDown={(e) => {
+        if (isImeCompositionEvent(e.nativeEvent)) return;
+        if (showing) {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setPick((i) => stepPick(i, 1, options.length));
+            return;
+          }
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setPick((i) => stepPick(i, -1, options.length));
+            return;
+          }
+          if (e.key === "Enter" || e.key === "Tab") {
+            e.preventDefault();
+            choose(options[active]);
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            setMuted(draft.text);
+            return;
+          }
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          void send();
+        }
+      }}
+    />
+  );
+  const sendEl = (
+    <div className="comp-send">
+      {/* 群里有人正在说话、输入框又是空的：发送键换成停止（有任务在跑不算，那是任务卡的事） */}
+      {canStop && !has ? (
+        <button className="sendbtn stop" title={t("停止")} onClick={() => void (g ? stopGroup(g.id) : topic && a ? stopAssistantTopic(a.id, topic.id) : a ? stopAssistant(a.id) : undefined)}>
+          <Icon name="stop" size={18} />
+        </button>
+      ) : (
+        <button className={`sendbtn${has && !s.newTopicBusy ? " ready" : ""}`} title={t("发送")} disabled={!has || s.newTopicBusy} onClick={() => void send()}>
+          <Icon name="send" size={17} />
+        </button>
+      )}
+    </div>
+  );
+
   const body = (
-    <div className={variant === "mobile" ? "mcomp" : "comp"} ref={compRef} onPaste={onPaste}>
+    <div className={`${variant === "mobile" ? "mcomp" : "comp"}${compactComposer ? " compact" : ""}`} ref={compRef} onPaste={onPaste}>
       <TodoStrip items={todos} jobs={jobs} busy={g ? g.busy.length > 0 : Boolean(a?.busy)} />
       {quote.mounted ? (
         <div className={`comp-quote${quote.leaving ? " leaving" : ""}`}>
@@ -950,66 +1035,27 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
         document.body,
       ) : null}
       {g?.queue?.paused && <PausedQueue key={g.id} group={g} />}
-      <div className="comp-main">
-        <ComposerPlus g={g} a={a} topic={topic} onFiles={attach} />
-        {s.composerModelPicker && !s.newTopic && <ComposerModelPill g={g} a={a} topic={topic} />}
-        <textarea
-          ref={ta}
-          className="ta"
-          rows={1}
-          value={draft.text}
-          placeholder={g ? (
-            g.replyMode === "all"
-              ? (g.parentId ? t("在此话题中发言，未点名时全员依次回应") : t("在综合中发言，未点名时全员依次回应"))
-              : g.replyMode === "auto" ? (g.parentId ? t("在此话题中发言，未点名时自动选人回应") : t("在综合中发言，未点名时自动选人回应"))
-              : (g.parentId ? t("在此话题中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }) : t("在综合中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }))
-          ) : t("给{assistant}发消息", { assistant: sendName(a?.name ?? "") })}
-          onChange={(e) => {
-            setText(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-          }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onKeyDown={(e) => {
-            if (isImeCompositionEvent(e.nativeEvent)) return;
-            if (showing) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setPick((i) => stepPick(i, 1, options.length));
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setPick((i) => stepPick(i, -1, options.length));
-                return;
-              }
-              if (e.key === "Enter" || e.key === "Tab") {
-                e.preventDefault();
-                choose(options[active]);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setMuted(draft.text);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        {/* 群里有人正在说话、输入框又是空的：发送键换成停止（有任务在跑不算，那是任务卡的事） */}
-        {(g ? groupSpeaking(s, g).length > 0 : topic ? topic.busy : !s.newTopic && a?.busy) && !has ? (
-          <button className="sendbtn stop" title={t("停止")} onClick={() => void (g ? stopGroup(g.id) : topic && a ? stopAssistantTopic(a.id, topic.id) : a ? stopAssistant(a.id) : undefined)}>
-            <Icon name="stop" size={18} />
-          </button>
-        ) : (
-          <button className="sendbtn" title={t("发送")} disabled={!has || s.newTopicBusy} onClick={() => void send()}>
-            <Icon name="send" size={17} />
-          </button>
-        )}
-      </div>
+      {compactComposer ? (
+        <div className="comp-main comp-compact">
+          <ComposerPlus g={g} a={a} topic={topic} onFiles={attach} />
+          {textareaEl}
+          {sendEl}
+        </div>
+      ) : (
+        <div className="comp-main comp-island">
+          <div className="comp-input-row">
+            {textareaEl}
+          </div>
+          <div className="comp-bar">
+            <div className="comp-tools">
+              <ComposerPlus g={g} a={a} topic={topic} onFiles={attach} />
+              {showModelPill ? <ComposerModelPill g={g} a={a} topic={topic} /> : null}
+              {g ? <ComposerReplyPill g={g} /> : null}
+            </div>
+            {sendEl}
+          </div>
+        </div>
+      )}
     </div>
   );
 
