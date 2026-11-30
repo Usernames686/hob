@@ -1,145 +1,165 @@
 <div align="center">
 
-<img src="web/public/icons/icon-192.png" width="88" alt="Hob 的像素小火苗图标">
+<img src="web/public/icons/icon-192.png" width="92" alt="Hob 小黑图标" style="border-radius: 22px;" />
 
 # Hob
 
-自己部署的私人助手。你交代事情，它当场办，或者交给后台任务去做；<br>
-按你定的规则，该你拍板的才来问你。
+**自托管多智能体个人助手工作台 —— 融合 Liquid Glass 液态玻璃界面、20 种可交互果冻宠物头像、本地 Markdown 记忆与 macOS 原生桌面端。**
 
-[![npm 版本](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
-[![Docker 镜像](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
-![需要 Node.js 22 或更高版本](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
-[![MIT 许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![基于上游](https://img.shields.io/badge/基于上游-FFatTiger%2Fhob%20v1.20-111827?style=flat-square)](https://github.com/FFatTiger/hob)
+[![Node.js](https://img.shields.io/badge/node-%E2%89%A5%2022-16a34a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
+[![macOS 桌面端](https://img.shields.io/badge/macOS-Electron%20桌面端-0071e3?style=flat-square&logo=apple&logoColor=white)](#macos-桌面端)
+[![许可证](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
-[English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
+[English](README.md) · [定制版特性](#本定制版核心增强) · [界面预览](#界面预览) · [快速开始](#快速开始) · [macOS 桌面端](#macos-桌面端) · [上游与致谢](#上游声明与致谢)
 
 </div>
 
-> 界面有中文和英文两种。Hob 是单用户应用，跑在你自己的电脑或服务器上，用你自己的模型 API Key。
+> **上游说明**：本项目基于开源项目 **[FFatTiger/hob](https://github.com/FFatTiger/hob)**（已同步至 `v1.20.0`）二次开发定制而成。核心多智能体运行时、后台任务调度、群聊话题、规则审批、技能沉淀与插件生态均源自上游 Hob；在此基础上深度重构了 Liquid Glass 视觉体验、果冻宠物动态头像体系、本地记忆与消息回溯、多助手协作控制以及 macOS 桌面应用。
 
-![和主助手对话：任务卡、转交卡，右栏是任务的实时过程](docs/screenshots/assistant.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/assistant.png" />
+    <img src="docs/screenshots/assistant.png" alt="Hob Liquid Glass 工作台：果冻宠物动态头像、实时任务卡、助手转交与侧栏详情" width="100%" />
+  </picture>
+</p>
 
-## 它怎么干活
+---
 
-- **你只和助手说话。** 每个助手有自己的职责、规则、技能和定时任务。小事它当场办；费时的活交给后台任务，任务卡上能看到实时过程，可以随时补充要求或叫停，做完结果回到对话里。
-- **哪些事要先问你，由规则决定。** 全局规则和每个助手自己的规则，决定哪些操作要先等你确认、哪些直接照做。确认时可以顺手存成规则，下次同类的事不再问。
-- **事情交给对的助手。** 助手会把归别的助手管的事转交过去，转交卡跟着进度走，结果回到发起的那位；同类的事反复出现时，它会提议给你建一个专门的助手。
-- **定时任务有变化才叫醒助手。** 定时可以带一段检查脚本：到点先跑脚本，有新情况才让助手接手，没变化就不打扰你。
-- **做过的活能变成技能。** 做法值得留下时，谁做的谁来写成技能：助手自己做的它自己写，任务做的由助手让任务回顾后写。下次助手和任务都照着做，每次修改都留一个版本。
+## 本定制版核心增强
 
-## 对话里的卡片
+| 模块 | 增强内容 |
+| --- | --- |
+| **Liquid Glass UI v4** | 液态玻璃磨砂质感侧栏、双行悬浮输入岛、浅色 / 深色双主题自适应、可拖拽调节左右栏宽度、置顶头像拖放排序与取消置顶、`⌘K` / `Ctrl+K` 全局命令面板。 |
+| **果冻宠物动态头像体系** | 彻底告别旧像素小火苗，升级为 **20 种 48 点平滑形变剪影 × 11 套官方高饱和色板 + 自定义 `#rrggbb` 调色盘**。内置 60fps 阻尼弹簧物理引擎，支持眼神随动、眨眼、打字点头、撸一撸、拖拽回弹与 6 种互动动作。 |
+| **macOS 原生桌面端** | 内置 Electron 桌面壳（`electron/`），支持原生窗口、小黑镂空菜单栏托盘图标、自动拉起并托管本地后端服务、原生文件夹选择器与系统通知。 |
+| **本地记忆与对话回溯** | 开箱即用的本地 Markdown 记忆检查器（`MEMORY.md`），无需额外外部记忆服务；支持消息一键回溯（自动备份）与离开期间的离线摘要。 |
+| **更顺手的多 Bot 协同** | 单聊和群聊均支持直接叫智能体通过 `set_avatar` 改造型和颜色（内置中英文形状别名容错）；主助手支持在 `show_assistant` 查看头像、通过 `update_assistant` 调整思考档；群聊支持共享 Markdown 白板（`write_artifact` / `read_artifact`）、按序点名（`call_members`）以及 `owner` / `auto` / `all` 智能路由。 |
+| **高频效率细节** | 输入框内联模型切换开关、服务商一键批量连通性检测、手动创建助手弹窗、以及完整对话导出 Markdown。 |
 
-助手和插件可以直接在对话里发结构化卡片，把表格、分栏、折叠详情、开关或表单放进消息流，省得来回复制粘贴。需要你拍板或补充信息时，提问也做成了一张卡，能把多个选择题和填空题（文本、数字、日期时间）合在一起，一次填完提交。
+---
 
-![对话里的交互卡片：Cloudflare 解析记录表格与折叠详情，下方是混合选择题和填空题的提问卡](docs/screenshots/cards.png)
+## 界面预览
 
-## 助手团队
+### 果冻宠物换装台
+支持 5×4 共 20 种几何与萌系造型、11 色官方色板与任意 HEX 自定义取色，右侧可直接点击「弹跳 / 摇头 / 探头 / 捏脸 / 压扁 / 庆祝」试玩果冻手感，也可以直接在聊天里一句话让助手自己换造型或改色。
 
-把几个助手拉进一个群，就是一个小团队：不点名时由群主接话（也可以设成全员回应：群主先回，其他成员依次轮到），`@` 可以点名某个成员，每个成员在这个群里可以用不同的模型。群的定时任务由群主统筹，到点后由群主决定开话题、派给谁。
+![果冻宠物换装台：20 种造型、11 套配色、自定义取色与 6 种互动动作](docs/screenshots/pet-picker.png)
 
-较大的事可以开一个话题，几个人在里面接力。手上的事要分几步，助手会列一份待办：每项只有「做什么」和「做到哪儿」，开始一项、做完一项就更新，你在输入框上面和任务卡上就看得到做到哪了。列不列、怎么拆，由助手按这件事判断。新装时自带一个敏捷团队群，有产品、架构、开发、测试和发布五个成员；还有一个做安全研究和逆向分析的 Hacker，和 Hob 一起置顶。
+### 助手团队与群话题协作
+把不同职责的助手拉进同一个群，支持群主统筹、自动选人或全员轮流回应；复杂任务开启独立话题，在输入框上方与任务卡上实时追踪待办进度，并在右侧共享白板协作编辑文档。
 
-![群里的一个话题：待办的进度和成员的任务卡](docs/screenshots/chat.png)
+![群话题协作：待办进度、成员任务卡与右栏实时详情](docs/screenshots/chat.png)
 
-## 手机上
+### 对话里的交互卡片
+助手与插件可以直接在消息流里渲染表格、折叠详情、以及混合选择与填空的提问卡，需要拍板的信息一次填完提交，不用来回复制粘贴。
 
-在手机浏览器里打开就能用，也可以添加到主屏幕当应用。助手需要你回答、做完或没做成时会收到推送（需要 HTTPS）。
+![交互卡片：结构化表格与混合选择题、填空题的提问卡](docs/screenshots/cards.png)
 
-![手机上的 Hob：首页、对话里的任务卡和待办清单](docs/screenshots/mobile.png)
+### 浅色与深色模式
 
-## 插件市场
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/assistant.png" alt="浅色模式" /></td>
+    <td width="50%"><img src="docs/screenshots/dark.png" alt="深色模式" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>浅色模式 · Liquid Glass</sub></td>
+    <td align="center"><sub>深色模式 · Liquid Glass</sub></td>
+  </tr>
+</table>
 
-从插件市场安装工具插件（目前有 GitHub、Cloudflare、Gmail、支持 IMAP/SMTP 的邮箱和 Bitwarden），助手和任务就多了一批趁手的工具。每个插件有自己的配置页，需要登录的服务可以直接登录，工具能逐个开关，也能指定给哪些助手用。市场里还有社区维护的供应商插件（Copilot、ChatGPT 订阅、GLM 编程套餐、Antigravity、OpenCode Zen Free，兼容 OpenCode 供应商插件，属于非官方接入），能直接复用你已有的订阅或账号。任意 MCP 服务都能作为自定义插件加进来；自建插件源或向官方市场提交新插件，见 [hob-plugins](https://github.com/FFatTiger/hob-plugins) 及[插件贡献指南](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
+---
 
-![插件市场：左栏是已安装的工具和供应商插件，右侧可按分类浏览和一键安装](docs/screenshots/plugins.png)
+## 核心能力（继承自上游 Hob）
 
-## 还能接上这些
+- **单聊 + 后台任务闭环**：小事当场办，耗时任务交给后台 Worker 执行，任务卡实时展示进度，支持随时补充说明（`reply_job`）、前置依赖排队（`after`）和随时叫停。
+- **规则与审批机制**：全局规则与助手规则决定哪些高风险操作需要先问你确认；批准一次即可顺手存为规则，后续同类操作自动放行。
+- **跨助手转交与交回**：助手间按职责直接转交（`message_assistant`）并自动追踪回流；需主助手统筹时直接交回（`hand_back`）。
+- **技能沉淀与智能定时**：跑通的做法可沉淀为带版本管理的技能（Skill）；定时任务可附带轻量检查脚本，有变化才唤醒模型，不空耗 Token。
+- **插件、知识库与联网**：支持 MCP 工具插件与兼容 OpenCode 的供应商插件、本地/混合检索知识库（支持 PDF）、多引擎联网搜索、图像生成、本地密码库、可选云桌面浏览器以及项目目录绑定（自动读取 `AGENTS.md`）。
 
-- **模型**：Anthropic、OpenAI、Google、DeepSeek、OpenRouter 等内置服务商只填 API Key；OpenAI 或 Anthropic 兼容接口也能用。npm 和源码安装还可以直接用本机 Claude Code 的订阅，也可以从插件市场装供应商插件复用已有订阅或账号。
-- **知识库**：整理和预览文件，绑定给助手，引用能跳回原文；配了向量模型可以混合检索，PDF 也能建索引。
-- **联网搜索**：OpenAI Responses API、SearXNG、Exa、Tavily、Brave、Serper、Jina、Firecrawl、Perplexity、You.com、Ollama。
-- **密码**：自带一个本机密码库，也能接 Bitwarden。网站要登录时，Hob 核对网址、你批准后直接把账号密码填进云桌面的登录页，密码不经过助手；没存过的网站在卡片上填一次就存下。
-- **记忆**：存在本地，或者接入 [Lore](https://github.com/FFatTiger/lore)。
-- **页面和图片**：助手可以把对比、调研做成网页在侧栏打开；配上 OpenAI 兼容的图像接口就能画图和改图。
-- **云桌面**（可选）：每个助手一个浏览器，在一个里登录的网站，其他助手的浏览器里也是登录的；你可以在旁边看，也可以接管。
-- **项目目录**：建群、话题或助手时可以绑一个项目目录。在那里聊天，命令和文件默认就在这个目录，并读项目的 `AGENTS.md`；任务也在这个目录里跑，几个任务并行时可以各用一个子目录（比如 worktree）。
-- **收藏、搜索和导出**：把常用的结论、地址收藏起来随时找到；按 ⌘K（Ctrl K）跳到任意助手、群、话题、任务，搜所有对话里的消息；整段对话能导出成 Markdown；助手也能自己翻以前的聊天记录。
-- **用量**：按模型、按助手统计请求数、token 和估算花费。
+---
 
 ## 快速开始
 
-需要 Node.js 22 或更高版本，以及至少一个模型服务商的 API Key。
+环境要求：**Node.js 22+**，以及至少一个模型服务商的 API Key（或本机 Claude Code 订阅 / 供应商插件）。
 
 ```bash
-npm install -g hob-bot
-HOB_PASSWORD='设一个密码' hob
-```
-
-不想全局安装，可以直接运行 `HOB_PASSWORD='设一个密码' npx hob-bot`。也可以用 Docker，不需要 Node.js：
-
-```bash
-curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
-echo "HOB_PASSWORD=设一个密码" > .env
-docker compose up -d
-```
-
-打开 <http://127.0.0.1:30148>，用这个密码登录，然后：
-
-1. **设置 → 服务商**：添加一个服务商，填好 API Key。
-2. **设置 → 模型**：选对话和任务用的模型。
-3. 给 Hob 发一条消息。收到回复，或者出现一张任务卡，就说明能用了。
-
-密码只在第一次启动时需要，之后以哈希的形式存在数据目录里，改密码在 **设置 → 通用**。
-
-## 部署
-
-Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
-
-- **长期运行**：用任意进程管理器跑，比如 `pm2 start hob --name hob`（源码目录里先 `npm run build`，再 `pm2 start deploy/pm2.config.cjs`）。前面加一层带 TLS 的反向代理；推送通知和添加到主屏幕都需要 HTTPS。建议在反代里为 `/api/events/ws`（以及启用云桌面时的 `/api/desktop/vnc`）开启 WebSocket 升级；未开启时实时事件会自动退回 SSE。
-- **Docker**：镜像是 `ghcr.io/ffattiger/hob`（amd64、arm64），数据在 `hob-data` 卷里；源码目录里加 `--build` 就用本地源码构建镜像。端口默认只绑本机，要局域网直连，把 `compose.yaml` 里的端口改成 `"30148:30148"`。任务和本地命令类的插件服务都在容器里运行，镜像里有 git、curl、python3、ripgrep、fd、node 和 npx。要让任务处理宿主机上的项目，先建好 `workspace/` 目录（容器以 uid 1000 运行），再打开 `compose.yaml` 里 `./workspace:/workspace` 那行挂载。
-- **云桌面**：`docker compose --profile desktop up -d` 同时启动 Hob 和云桌面，令牌自动对上。单独部署、反向代理和资源占用见[云桌面说明](desktop/README.md)。
-- **Claude 订阅**：npm 或源码安装时，先在本机装好 Claude Code 并执行 `claude auth login`，再到 **设置 → 服务商** 启用 Claude 订阅。用量算在你的订阅额度里；Hob 不读取、不保存 Claude 凭证，Claude Code 自己的会话记录会写在 `~/.claude/projects/`。Docker 镜像不支持。
-- **备份和升级**：备份 `HOB_HOME` 就保留了全部数据。从 1.5 之前的版本升级，会自动迁移数据目录并留一份完整备份，细节和回退方法见 [1.5.0 发版说明](https://github.com/FFatTiger/hob/releases/tag/v1.5.0)；Docker 里回退用 `docker compose run --rm hob node bin/hob.mjs layout --restore`（先停掉 Hob）。
-
-## 配置
-
-启动参数用环境变量（`HOB_HOME/system/config.json` 里也可以写 `host`、`port` 和初始 `password`，host 和 port 以环境变量为准），其余设置都在界面里，改完立即生效。
-
-| 变量 | 默认值 | 作用 |
-| --- | --- | --- |
-| `HOB_HOME` | `~/.hob` | 数据目录 |
-| `HOB_PORT` | `30148` | 端口 |
-| `HOB_HOST` | `127.0.0.1` | 监听地址 |
-| `HOB_PASSWORD` | — | 登录密码，只在第一次启动时需要 |
-| `HOB_DESKTOP_URL`、`HOB_DESKTOP_TOKEN` 或 `HOB_DESKTOP_TOKEN_FILE` | — | 由部署指定云桌面，地址和令牌都有时覆盖界面里的设置 |
-| `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_LORE_HOME` | `~/.pi/agent`、`~/.lore` | 在设置里「从本机导入」时读取的目录 |
-
-`HOB_HOME` 按归属分成 `system/`（配置、密钥、引擎、记忆）、`assistants/<id>/`（每个助手的对话、定时、任务和文件）、`cache/`（删了能重建）和 `archive/`。Hob 只用这个目录：本机已有的 pi、Lore 配置不会被自动读取，要用就在设置里主动导入。
-
-## 开发
-
-```bash
-git clone https://github.com/FFatTiger/hob.git
+git clone https://github.com/Usernames686/hob.git
 cd hob
 npm install
-npm run build && npm start   # 从源码运行，等同于 hob 命令
-npm run dev:server   # 后端，改动自动重载，端口 30148
-npm run dev:web      # 前端，/api 代理到 30148
-npm test
-npm run typecheck
 ```
 
-前端地址加上 `?mock=1` 会改用浏览器里的模拟后端，不需要模型和服务端，README 里的截图就是这样拍的（`scripts/readme-screenshots.mjs`）。
+### 本地浏览器开发模式（热更新）
 
-技术栈：Node 22 + TypeScript，Hono + WebSocket 实时事件（连不上时退回 SSE），Vite + React，CSS 全部手写；智能体引擎是进程内运行的 [pi](https://github.com/earendil-works/pi) SDK。设计、数据布局和工具列表见 [docs/architecture.md](docs/architecture.md)。
+分别启动后端服务（默认端口 `30148`）与 Vite 前端（默认端口 `5173`）：
 
-### 编写和贡献插件
+```bash
+# 终端 1：后端服务（改动自动重载）
+HOB_PASSWORD='设一个密码' npm run dev:server
 
-官方工具插件（MCP）和兼容 OpenCode 的供应商插件统一维护在 [FFatTiger/hob-plugins](https://github.com/FFatTiger/hob-plugins)。贡献插件时，fork 该仓库并新建插件目录（`plugin.json` 配 `mcp.json`，或配锁死依赖的 `providers`、`package.json` 与 `bun.lock`），运行 `node scripts/build-index.mjs` 更新索引，在 Hob 里添加为自定义插件源实测通过后提 PR。完整字段规范和安全审核要求见[插件贡献指南](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
+# 终端 2：前端开发服务
+npm run dev:web
+```
+
+浏览器打开 <http://localhost:5173> 登录，然后在 **设置 → 服务商** 填好 API Key，在 **设置 → 模型** 选好对话和任务模型即可开始使用。
+
+> **免后端预览 UI**：访问 `http://localhost:5173/?mock=1` 即可用内置浏览器模拟数据体验完整界面，不需要启动服务端或配置模型。
+
+### 从源码编译运行
+
+```bash
+npm run build
+HOB_PASSWORD='设一个密码' npm start
+```
+
+打开 <http://127.0.0.1:30148> 即可。`HOB_PASSWORD` 仅首次启动时需要，之后以哈希形式保存在数据目录（默认 `~/.hob`）中。
+
+### macOS 桌面端
+
+```bash
+npm --prefix electron install
+
+# 基于当前源码直接启动本地 Electron 桌面窗口
+npm run desktop:dev
+
+# 打包 macOS arm64 .app / .dmg 安装包
+npm run desktop:build
+```
+
+---
+
+## 配置与数据目录
+
+所有运行数据统一保存在 `HOB_HOME`（默认 `~/.hob`），按归属清晰分为 `system/`、`assistants/<id>/`、`groups/`、`knowledge/`、`skills/`、`plugins/`、`cache/` 和 `archive/`，备份该目录即可保留全部数据。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HOB_HOME` | `~/.hob` | 数据根目录 |
+| `HOB_PORT` | `30148` | 后端 HTTP / WebSocket 端口 |
+| `HOB_HOST` | `127.0.0.1` | 监听地址 |
+| `HOB_PASSWORD` | — | 初始登录密码（仅首次启动需要） |
+| `HOB_WEB_PORT` | `5173` | 前端 Vite 开发端口 |
+| `HOB_DESKTOP_URL` / `HOB_DESKTOP_TOKEN` | — | 可选云桌面服务地址与令牌 |
+
+### 常用开发命令
+
+```bash
+npm test                      # 运行 Vitest 单元测试与集成测试
+npm run typecheck             # TypeScript 全量类型检查
+node scripts/make-icons.mjs   # 重新生成小黑网页与 PWA 静态图标
+```
+
+---
+
+## 上游声明与致谢
+
+- **上游项目**：本项目 fork 并二次开发自 **[FFatTiger/hob](https://github.com/FFatTiger/hob)**（MIT 许可证），衷心感谢上游作者与社区贡献者在多智能体架构、任务调度与插件生态上的杰出设计。
+- **果冻宠物头像引擎**：灵感与核心物理动画引擎改编自 **[zhulin025/LaoA-GrokBot](https://github.com/zhulin025/LaoA-GrokBot)**（MIT 许可证）。
+- **核心技术栈**：基于 [pi](https://github.com/earendil-works/pi) 智能体引擎、Node.js 22、TypeScript、Hono、Vite、React 19 与 Electron 构建。
 
 ## 许可证
 
-[MIT](LICENSE)。内置的 noVNC 客户端使用 MPL-2.0 许可证，Playwright 使用 Apache-2.0。
-
-本开源项目已链接并认可 [LINUX DO 社区](https://linux.do)。
+本项目遵循 [MIT](LICENSE) 许可证开源。内置第三方组件保留其原有许可证（noVNC 使用 MPL-2.0，Playwright 使用 Apache-2.0）。

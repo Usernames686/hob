@@ -1,145 +1,165 @@
 <div align="center">
 
-<img src="web/public/icons/icon-192.png" width="88" alt="Hob's pixel flame icon">
+<img src="web/public/icons/icon-192.png" width="92" alt="Hob icon" style="border-radius: 22px;" />
 
 # Hob
 
-A self-hosted personal assistant. Tell it what you need: it handles small things on the spot,<br>
-hands longer work to background jobs, and checks with you when your rules say a decision is yours.
+**A self-hosted multi-agent personal assistant workspace — customized with Liquid Glass UI, interactive Jelly Pet avatars, local Markdown memory, and a native macOS desktop app.**
 
-[![npm version](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
-[![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
-![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Upstream](https://img.shields.io/badge/based%20on-FFatTiger%2Fhob%20v1.20-111827?style=flat-square)](https://github.com/FFatTiger/hob)
+[![Node.js](https://img.shields.io/badge/node-%E2%89%A5%2022-16a34a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
+[![Desktop](https://img.shields.io/badge/macOS-Electron%20App-0071e3?style=flat-square&logo=apple&logoColor=white)](#desktop-app-macos)
+[![License](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
-[中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Highlights](#whats-different-in-this-edition) · [Showcase](#interface-showcase) · [Quick Start](#quick-start) · [Desktop App](#desktop-app-macos) · [Credits](#upstream--credits)
 
 </div>
 
-> The interface is available in English and Chinese. Hob is a single-user app that runs on your own machine or server with your own model API keys.
+> **Upstream Notice**: This repository is a personal customized edition forked from and built on top of **[FFatTiger/hob](https://github.com/FFatTiger/hob)** (synced with `v1.20.0`). Core agent runtime, job orchestration, group topics, rules, skills, and plugin architecture come from upstream Hob; this fork adds a redesigned Liquid Glass interface, an interactive Jelly Pet avatar system, local memory & rewind workflows, enhanced multi-bot management, and a native macOS desktop shell.
 
-![Chatting with the main assistant: job cards and delegation cards, with a job's live transcript in the side panel](docs/screenshots/en/assistant.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/en/assistant.png" />
+    <img src="docs/screenshots/en/assistant.png" alt="Hob Liquid Glass workspace with interactive Jelly Pet avatars, live job cards, and delegation tracking" width="100%" />
+  </picture>
+</p>
 
-## How it works
+---
 
-- **You talk to assistants.** Each assistant has its own duties, rules, skills and schedules. It handles small requests itself and hands longer work to background jobs. A job card shows the live transcript, lets you add instructions or stop the job, and the result comes back into the conversation.
-- **Your rules decide what needs your approval.** Global rules and each assistant's own rules say which actions wait for your confirmation and which go ahead. When you confirm something, you can save it as a rule so the same kind of request isn't asked again.
-- **Work goes to the right assistant.** Assistants hand requests that belong to another assistant over to it and track them with a delegation card; the result comes back to whoever asked. When similar requests keep coming up, it offers to create a dedicated assistant for them.
-- **Schedules wake an assistant only when something changed.** A schedule can carry a check script that runs first; the assistant takes over only when the script finds something new.
-- **Finished work becomes a skill.** When an approach is worth keeping, whoever did the work writes it up as a skill: the assistant for what it did itself, or the job when the assistant asks it to review. Assistants and later jobs use it next time, and every change is kept as a new version.
+## What's Different in This Edition
 
-## Cards in the chat
+| Area | Highlights |
+| --- | --- |
+| **Liquid Glass UI v4** | Frosted translucent sidebars, two-row floating composer island, refined light & dark themes, resizable side panels, drag-to-pin / drag-to-unpin assistants, and a global `⌘K` / `Ctrl+K` command palette. |
+| **Interactive Jelly Pet Avatars** | Replaces legacy pixel sprites with **20 morphing 48-point vector silhouettes × 11 high-saturation palettes + custom `#rrggbb` HEX colors**. Driven by a shared 60fps damped-spring physics engine with eye tracking, mood expressions, blinking, poking, dragging, and 6 interactive actions. |
+| **Native macOS Desktop App** | Built-in Electron desktop wrapper (`electron/`) featuring a native window, menu bar tray icon, auto-managed local backend, folder picker, and native notifications. |
+| **Local Memory & Rewind** | First-class local Markdown memory inspector (`MEMORY.md`) requiring zero external services, plus conversation rewind with automatic backups and away digests. |
+| **Smarter Multi-Bot Control** | Assistants can change avatars via `set_avatar` in both DMs and group chats (supporting shape/color IDs, HEX, and Chinese/English aliases), inspect avatars in `show_assistant`, tune per-assistant thinking levels in `update_assistant`, and collaborate via shared group Markdown whiteboards (`write_artifact` / `read_artifact`) and ordered member turns (`call_members`). |
+| **Power-User Ergonomics** | Inline model picker toggle in the composer, one-click batch provider connectivity check, manual assistant creation dialog, and full Markdown conversation export. |
 
-Assistants and plugins can send structured cards right inside a conversation—tables, columns, collapsible details, toggles and forms—so you don't have to copy things back and forth. When an assistant needs your input, it uses a card too, combining multiple-choice questions and fill-in fields (text, numbers, dates and times) so you can answer everything in one go.
+---
 
-![Interactive cards in a conversation: a Cloudflare DNS table with collapsible details, and a question card combining choices and fill-in fields](docs/screenshots/en/cards.png)
+## Interface Showcase
 
-## A team of assistants
+### Jelly Pet Avatar Studio
+Pick from 20 morphing shapes, 11 curated colors, or any custom HEX color — and preview bounce, shake, peek, pinch, squish, and celebrate physics right in the panel. You can also ask any assistant directly in chat to change its shape or color.
 
-Put several assistants in a group and they work as a team: the group owner takes messages that don't name anyone (or, if you switch the group to everyone replies, the owner goes first and the other members follow in turn), `@` calls a specific member, and each member can use different models in that group. The owner handles the group's schedules and decides what to do when one fires.
+![Jelly Pet avatar picker with 20 shapes, 11 colors, custom HEX picker, and 6 interactive actions](docs/screenshots/en/pet-picker.png)
 
-For a larger piece of work, the group owner opens a topic and the team works through it there. When something takes several steps, the assistant keeps a to-do list: each item is just what to do and where it stands, and the assistant updates it as it starts and finishes items, so you can see the progress above the input box and on the job card. Whether to keep a list, and how to split it, is the assistant's judgement. New installations come with an agile team group with product, architecture, development, testing and release members, and a Hacker assistant for security research and reverse engineering, pinned next to Hob.
+### Team Collaboration & Group Topics
+Put specialized assistants into a group with `owner`, `auto`, or `all` reply routing. Open focused topics for multi-step work, track progress with live to-do bars and member job cards, and co-edit shared Markdown whiteboards in the side panel.
 
-![A group topic: to-do progress and the members' job cards](docs/screenshots/en/chat.png)
+![Group topic collaboration with to-do progress and member job cards](docs/screenshots/en/chat.png)
 
-## On a phone
+### Structured Interactive Cards
+Assistants and plugins render tables, collapsible sections, and combined choice + fill-in forms directly inside the chat stream so decisions happen in one click.
 
-Hob works in a mobile browser and can be added to the home screen as an app. Push notifications tell you when an assistant needs your answer, finishes its work or fails (HTTPS required).
+![Interactive cards with structured tables and combined question forms](docs/screenshots/en/cards.png)
 
-![Hob on a phone: the home list, a job card in a conversation and the to-do list](docs/screenshots/en/mobile.png)
+### Light & Dark Mode
 
-## Plugin marketplace
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/en/assistant.png" alt="Light mode" /></td>
+    <td width="50%"><img src="docs/screenshots/en/dark.png" alt="Dark mode" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Light — Liquid Glass</sub></td>
+    <td align="center"><sub>Dark — Liquid Glass</sub></td>
+  </tr>
+</table>
 
-Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gmail, an IMAP/SMTP mailbox and Bitwarden—to give assistants and jobs new tools. Each plugin gets its own settings page, sign-in when needed, per-tool switches and a choice of which assistants may use it. The marketplace also carries community provider plugins (Copilot, ChatGPT, the GLM Coding Plan, Antigravity and OpenCode Zen Free; compatible with OpenCode provider plugins, unofficial integrations) so you can use subscriptions or accounts you already have. Any MCP server can be added as a custom plugin; to host your own source or submit a plugin to the official marketplace, see [hob-plugins](https://github.com/FFatTiger/hob-plugins) and its [contributing guide](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.md).
+---
 
-![Plugin marketplace: installed tool and provider plugins on the left, category filters and installable plugins on the right](docs/screenshots/en/plugins.png)
+## Core Capabilities (from Upstream Hob)
 
-## Also included
+- **Background Jobs & Live Transcripts**: Assistants handle quick requests inline and delegate longer tasks to background jobs with live progress, mid-run steering (`reply_job`), dependency chains (`after`), and stop controls.
+- **Rules & Approvals**: Global and per-assistant rules define what requires confirmation; approving an action can save a rule so you are not asked twice.
+- **Delegation & Handback**: Assistants delegate domain-specific tasks to each other (`message_assistant`) or hand cross-cutting work back to the primary assistant (`hand_back`), tracking status automatically.
+- **Skills & Smart Schedules**: Proven workflows are saved as versioned skills; schedules can run lightweight check scripts and only wake an assistant when something changes.
+- **Plugins, Knowledge & Search**: Supports MCP tool plugins, OpenCode-compatible provider plugins, local/hybrid knowledge bases (including PDFs), web search, image generation, local password vault, optional cloud desktop browser, and project directory binding (`AGENTS.md`).
 
-- **Models**: built-in providers such as Anthropic, OpenAI, Google, DeepSeek and OpenRouter only need an API key; any OpenAI- or Anthropic-compatible endpoint works too. npm and source installs can also use your local Claude Code subscription, and provider plugins in the marketplace cover existing subscriptions and accounts.
-- **Knowledge bases**: organize and preview files, bind them to assistants and follow citations back to the source; with an embedding model you get hybrid search, including PDF text.
-- **Web search**: OpenAI Responses API, SearXNG, Exa, Tavily, Brave, Serper, Jina, Firecrawl, Perplexity, You.com and Ollama.
-- **Memory**: stored locally or in [Lore](https://github.com/FFatTiger/lore).
-- **Pages and images**: assistants can present comparisons and research as pages in the side panel, and generate or edit images through an OpenAI-compatible image API.
-- **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself, so the password never passes through the assistant. A site you have not saved yet takes one entry on a card.
-- **Cloud desktop** (optional): a browser for each assistant; a site you sign in to in one is signed in for all of them. You can watch or take over.
-- **Project folders**: give a group, topic or assistant a project folder when you create it. Work there starts in that folder and reads the project's `AGENTS.md`; jobs run in it, or in a subfolder such as a worktree so several can work in parallel.
-- **Favorites, search and export**: favorite a message to keep a result or an address at hand; press ⌘K (Ctrl K) to jump to any assistant, group, topic or job and search every conversation; export a conversation as Markdown; assistants can look up past chats themselves.
-- **Usage**: requests, tokens and estimated cost by model and by assistant.
+---
 
-## Quick start
+## Quick Start
 
-You need Node.js 22 or newer and an API key for at least one model provider.
-
-```bash
-npm install -g hob-bot
-HOB_PASSWORD='choose-a-password' hob
-```
-
-To try it without installing, run `HOB_PASSWORD='choose-a-password' npx hob-bot`. With Docker instead (no Node.js needed):
-
-```bash
-curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
-echo "HOB_PASSWORD=choose-a-password" > .env
-docker compose up -d
-```
-
-Open <http://127.0.0.1:30148>, sign in with that password, then:
-
-1. **Settings → Providers**: add a provider and its API key.
-2. **Settings → Models**: pick the models for chat and for jobs.
-3. Send Hob a message. A reply, or a job card for real work, means you are set.
-
-The password is only needed on the first start; it is stored as a hash in the data directory. Change it under **Settings → General**.
-
-## Deploy
-
-Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` by default).
-
-- **Keep it running** with any process manager, for example `pm2 start hob --name hob` (from a source checkout: `npm run build`, then `pm2 start deploy/pm2.config.cjs`). Put a reverse proxy with TLS in front; push notifications and adding to the home screen both need HTTPS. Allow WebSocket upgrades on `/api/events/ws` (and `/api/desktop/vnc` if cloud desktop is enabled); if `/api/events/ws` is not upgraded, live events automatically fall back to SSE.
-- **Docker**: the image is `ghcr.io/ffattiger/hob` (amd64 and arm64) and data lives in the `hob-data` volume; in a source checkout, add `--build` to build the image locally. The port is bound to localhost; for direct LAN access change it to `"30148:30148"` in `compose.yaml`. Jobs and local-command plugin servers run inside the container, which includes git, curl, python3, ripgrep, fd, node and npx. To let jobs work on projects on the host, create `workspace/` (the container runs as uid 1000) and uncomment the `./workspace:/workspace` mount.
-- **Cloud desktop**: `docker compose --profile desktop up -d` starts Hob and the desktop together with the token already wired up. For a separate deployment, reverse-proxy settings and resource usage, see the [desktop guide](desktop/README.md).
-- **Claude subscription**: for npm or source installs, install Claude Code, run `claude auth login`, then enable Claude subscription under **Settings → Providers**. Usage counts against your subscription quota; Hob does not read or store Claude credentials, and Claude Code keeps its own session records in `~/.claude/projects/`. Docker images don't support this.
-- **Backups and upgrades**: back up `HOB_HOME` to keep everything. Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
-
-## Configuration
-
-Startup options are environment variables (`host`, `port` and an initial `password` can also go in `HOB_HOME/system/config.json`; for host and port the environment variables win). Everything else is set in the UI and takes effect immediately.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `HOB_HOME` | `~/.hob` | Data directory |
-| `HOB_PORT` | `30148` | HTTP port |
-| `HOB_HOST` | `127.0.0.1` | Listen address |
-| `HOB_PASSWORD` | — | Sign-in password, needed only on the first start |
-| `HOB_DESKTOP_URL`, `HOB_DESKTOP_TOKEN` or `HOB_DESKTOP_TOKEN_FILE` | — | Cloud desktop set by the deployment; with both a URL and a token it overrides the UI setting |
-| `HOB_LOCAL_PI_DIR`, `HOB_LOCAL_LORE_HOME` | `~/.pi/agent`, `~/.lore` | Directories read when you import from this machine in settings |
-
-`HOB_HOME` is grouped by ownership: `system/` (config, keys, engine, memory), `assistants/<id>/` (each assistant's conversation, schedules, jobs and files), `cache/` (regenerable) and `archive/`. Hob uses only this directory: existing pi or Lore configuration on the machine is never read automatically, only when you import it in settings.
-
-## Development
+Requires **Node.js 22+** and at least one model provider API key (or a local Claude Code subscription / provider plugin).
 
 ```bash
-git clone https://github.com/FFatTiger/hob.git
+git clone https://github.com/Usernames686/hob.git
 cd hob
 npm install
-npm run build && npm start   # run from source, same as the hob command
-npm run dev:server   # API server with reload, port 30148
-npm run dev:web      # Vite dev server; proxies /api to 30148
-npm test
-npm run typecheck
 ```
 
-Add `?mock=1` to the dev URL to run the UI against an in-browser fake backend, with no model or server needed. The screenshots in this README are taken that way by `scripts/readme-screenshots.mjs`.
+### Run in Development (Browser)
 
-Stack: Node 22 + TypeScript, Hono with WebSocket live events (SSE fallback), Vite + React with hand-written CSS. The agent engine is the [pi](https://github.com/earendil-works/pi) SDK, running in-process. See [docs/architecture.md](docs/architecture.md) for the design, data layout and tool list (in Chinese).
+Start the backend (port `30148`) and Vite frontend with HMR (port `5173`):
 
-### Writing and contributing plugins
+```bash
+# Terminal 1 — API server with auto-reload
+HOB_PASSWORD='choose-a-password' npm run dev:server
 
-Official tool plugins (MCP) and OpenCode-compatible provider plugins live in [FFatTiger/hob-plugins](https://github.com/FFatTiger/hob-plugins). To contribute one, fork that repository, add your plugin directory (`plugin.json` plus `mcp.json` or pinned `providers` with `package.json` and `bun.lock`), run `node scripts/build-index.mjs`, test it in Hob as a custom plugin source, and open a pull request. Full schema details and security review rules are in the [plugin contributing guide](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.md).
+# Terminal 2 — Vite frontend dev server
+npm run dev:web
+```
+
+Open <http://localhost:5173>, sign in, then configure your API key under **Settings → Providers** and select chat/job models under **Settings → Models**.
+
+> **UI Preview Without a Backend**: Visit `http://localhost:5173/?mock=1` to explore the interface against the built-in in-browser mock backend (no API keys or server needed).
+
+### Run from Built Source
+
+```bash
+npm run build
+HOB_PASSWORD='choose-a-password' npm start
+```
+
+Open <http://127.0.0.1:30148>. `HOB_PASSWORD` is only needed on the first run; it is stored hashed in `HOB_HOME` (`~/.hob` by default).
+
+### Desktop App (macOS)
+
+```bash
+npm --prefix electron install
+
+# Launch local Electron desktop window against current source
+npm run desktop:dev
+
+# Package macOS arm64 .app / .dmg
+npm run desktop:build
+```
+
+---
+
+## Configuration & Data Layout
+
+All runtime data lives inside `HOB_HOME` (`~/.hob` by default), cleanly separated into `system/`, `assistants/<id>/`, `groups/`, `knowledge/`, `skills/`, `plugins/`, `cache/`, and `archive/`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HOB_HOME` | `~/.hob` | Root data directory |
+| `HOB_PORT` | `30148` | Backend HTTP / WebSocket port |
+| `HOB_HOST` | `127.0.0.1` | Bind address |
+| `HOB_PASSWORD` | — | Initial sign-in password (first launch only) |
+| `HOB_WEB_PORT` | `5173` | Vite dev server port |
+| `HOB_DESKTOP_URL` / `HOB_DESKTOP_TOKEN` | — | Optional cloud desktop connection |
+
+### Useful Commands
+
+```bash
+npm test            # Run Vitest unit & integration suite
+npm run typecheck   # Strict TypeScript check
+node scripts/make-icons.mjs   # Regenerate web/PWA icons from vector source
+```
+
+---
+
+## Upstream & Credits
+
+- **Upstream Project**: Built upon **[FFatTiger/hob](https://github.com/FFatTiger/hob)** (MIT License). Huge thanks to the upstream authors and contributors for designing Hob's multi-agent architecture, job runner, and plugin ecosystem.
+- **Jelly Pet Avatar Engine**: Adapted from **[zhulin025/LaoA-GrokBot](https://github.com/zhulin025/LaoA-GrokBot)** (MIT License).
+- **Agent SDK & Core Stack**: Powered by [pi](https://github.com/earendil-works/pi), Node.js 22, TypeScript, Hono, Vite, React 19, and Electron.
 
 ## License
 
-[MIT](LICENSE). The bundled noVNC client is licensed under MPL-2.0 and Playwright under Apache-2.0.
-
-This open-source project is linked with and endorses the [LINUX DO community](https://linux.do).
+[MIT](LICENSE). Bundled third-party components retain their respective licenses (noVNC under MPL-2.0, Playwright under Apache-2.0).
