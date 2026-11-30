@@ -102,7 +102,7 @@ function saveChange(dir: string, name: string, index: GroupArtifactMeta[], conte
 export class ArtifactConflictError extends Error {
   readonly currentVersion: number;
   constructor(version: number) {
-    super(t("文档已在别处更新（当前 v{version}），请刷新后再保存", { version }));
+    super(version > 0 ? t("文档已在别处更新（当前 v{version}），请刷新后再保存", { version }) : t("文档不存在"));
     this.name = "ArtifactConflictError";
     this.currentVersion = version;
   }
@@ -117,8 +117,9 @@ export function writeGroupArtifact(home: string, gid: string, input: { name: str
   if (!lstatSync(dir).isDirectory()) throw new Error(t("白板目录无效"));
   const items = listArtifacts(dir);
   const current = findArtifact(items, requested);
-  if (input.expectedVersion !== undefined && current && current.version !== input.expectedVersion) {
-    throw new ArtifactConflictError(current.version);
+  if (input.expectedVersion !== undefined) {
+    if (!current) throw new ArtifactConflictError(0);
+    if (current.version !== input.expectedVersion) throw new ArtifactConflictError(current.version);
   }
   const name = current?.name ?? requested;
   const meta = {
@@ -142,7 +143,12 @@ export function deleteGroupArtifact(home: string, gid: string, rawName: string):
 export function artifactsBlockText(home: string, gid: string, nameOf: (speaker: string) => string, timezone: string): string | undefined {
   const items = listGroupArtifacts(home, gid);
   if (!items.length) return undefined;
-  const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false });
+  let clock: Intl.DateTimeFormat;
+  try {
+    clock = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false });
+  } catch {
+    clock = new Intl.DateTimeFormat("sv-SE", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hour12: false });
+  }
   const entries = items.slice(0, 12).map(({ name, updatedBy, updatedAt, version }) => {
     const author = updatedBy === "user" ? "用户" : updatedBy ? nameOf(updatedBy) : "未知作者";
     return `${name}（${author} ${clock.format(new Date(updatedAt))} 更新，v${version}）`;

@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -20,6 +22,9 @@ import { t } from "../../shared/i18n.ts";
 export interface StartOptions {
   home?: string;
   port?: number;
+  webDir?: string;
+  /** Used only when neither a stored password nor HOB_PASSWORD is configured. */
+  initialPassword?: string;
   pi?: PiHost;
 }
 
@@ -60,7 +65,9 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const pi = options.pi ?? new PiHost({ engineDir: engineDir(home) });
   // config.json 里的旧模型字段在 loadConfig 里被清掉，所以先读出来搬进设置
   const legacyModels = readLegacyModels(home);
-  const config = loadConfig(home, env);
+  const config = loadConfig(home, options.initialPassword && !env.HOB_PASSWORD?.trim()
+    ? { ...env, HOB_PASSWORD: options.initialPassword }
+    : env);
   const runtime = createRuntime({
     home,
     config,
@@ -92,30 +99,34 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   runtime.update.start();
   runtime.pluginUpdates.start();
 
-  const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
+  const app = createApp(runtime, { webDir: options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
   const port = options.port ?? Number(env.HOB_PORT ?? config.port);
   const server = serve({ fetch: app.fetch, port, hostname: config.host });
   const detachWebSockets = attachWebSockets(server, runtime);
 
-  return {
-    runtime,
-    port,
-    close: async () => {
-      detachWebSockets();
-      runtime.update.stop();
-      runtime.pluginUpdates.stop();
-      runtime.desktopEvents.stop();
-      runtime.desktopControl.dispose();
-      runtime.routines.stop();
-      runtime.scriptTools.close();
-      runtime.jobs.disposeAll();
-      runtime.router.recordShutdownTurns();
-      runtime.router.disposeAll();
-      await runtime.providerPlugins.close();
-      await runtime.plugins.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+  const close = async () => {
+    detachWebSockets();
+    runtime.update.stop();
+    runtime.pluginUpdates.stop();
+    runtime.desktopEvents.stop();
+    runtime.desktopControl.dispose();
+    runtime.routines.stop();
+    runtime.scriptTools.close();
+    runtime.jobs.disposeAll();
+    runtime.router.recordShutdownTurns();
+    runtime.router.disposeAll();
+    await runtime.providerPlugins.close();
+    await runtime.plugins.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   };
+  try {
+    await once(server, "listening");
+    const address = server.address() as AddressInfo;
+    return { runtime, port: address.port, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 /** 收到退出信号时执行优雅关机，记录仍在运行的对话回合并退出。 */

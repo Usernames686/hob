@@ -28,10 +28,20 @@ export function DialogShell({ label, title, className = "", dismissible = true, 
     }, 155);
   }, [dismissible, leaving, onClose]);
 
+  useEffect(() => {
+    if (dismissible) return;
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (leaving) setLeaving(false);
+  }, [dismissible, leaving]);
+
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector('[role="listbox"].select-popup:not(.leaving)')) return;
       event.preventDefault();
       event.stopPropagation();
       closeSmooth();

@@ -3,16 +3,19 @@
 // 校验和事件推送一样；改成功在对话和群里各落一行提示。
 import { t } from "../../shared/i18n.ts";
 import { Type } from "typebox";
-import { propArtSchema } from "./prop-art-schema.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
-  PROP_IDS,
-  PROPS,
-  distinctSprite,
-  parseSprite,
-  validateCustomProp,
-} from "../../shared/sprites.ts";
-import { THINKING_TEXT } from "../../shared/thinking.ts";
+  distinctPetSprite,
+  isPetColorId,
+  parsePetDirect,
+  PET_COLOR_IDS,
+  PET_COLORS,
+  PET_SHAPE_IDS,
+  PET_SHAPES,
+  petSpriteId,
+  resolvePet,
+} from "../../shared/pet.ts";
+import { isThinkingLevel, THINKING_LEVELS, THINKING_TEXT } from "../../shared/thinking.ts";
 import type { Assistant, Draft, Group, GroupItem, Place } from "../../shared/types.ts";
 import type { AssistantPatch } from "./actions.ts";
 import { createFromDraft, updateAssistant } from "./actions.ts";
@@ -177,8 +180,11 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
     };
     const abilities = target.abilities ?? { exec: true, write: true, image: true };
     const able = [abilities.exec && "执行命令", abilities.write && "修改文件", abilities.image && "图像生成"].filter(Boolean);
+    const pet = resolvePet(target.sprite);
+    const avatarColor = isPetColorId(pet.color) ? PET_COLORS[pet.color].name : pet.color;
     const lines = [
       `${target.name}（${target.id}）`,
+      `头像：${PET_SHAPES[pet.shape].label} · ${avatarColor}（${petSpriteId(pet.shape, pet.color)}）`,
       `职责：${target.duty || "没有"}`,
       `详细职责：${target.dutyLong?.trim() || "没有"}`,
       ...(!target.primary ? [`工作目录：${target.cwd ?? "未设置（默认）"}`] : []),
@@ -387,9 +393,8 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         cwd: Type.Optional(Type.String({ description: "可选，助手的工作目录（绝对路径，如 /workspace/app），在和它单聊时生效；在群里用群和话题的目录。创建后不可修改；不填则使用系统默认目录。" })),
         topics: Type.Optional(Type.Boolean({ description: "可选，是否开启多话题模式，默认单会话；主助手不支持多话题，仅普通助手可用；开启后不能改回单会话。" })),
         sprite: Type.String({
-          description: `内置道具：${PROP_IDS.filter((id) => id !== "hob").map((id) => `${id} ${PROPS[id].label}`).join("，")}；或 custom（同时填 prop_art，自己画一件）`,
+          description: `果冻宠物造型（可选附带 :颜色，颜色为 ${PET_COLOR_IDS.join(" ")} 或 #rrggbb，如 hex:blue）：${PET_SHAPE_IDS.map((id) => `${id} ${PET_SHAPES[id].label}（${PET_SHAPES[id].hint}）`).join("，")}`,
         }),
-        prop_art: propArtSchema,
         routines: Type.Optional(
           Type.Array(
             Type.Object({ name: Type.String(), instruction: Type.String(), schedule: Type.String() }),
@@ -399,15 +404,10 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         askFirst: Type.Optional(Type.Array(Type.String(), { description: "这个领域特有、执行前需要确认的事，每项一条；全局规则已经列的不重复。" })),
       }),
       execute: async (_id, params: any, signal) => {
-        const checked = params.prop_art !== undefined ? validateCustomProp(params.prop_art) : undefined;
-        if (checked && !checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
-        const given = parseSprite(String(params.sprite ?? ""));
-        if (given?.prop === "hob") return fail("hob 火苗是主助手专用的。");
-        if (checked?.ok && given && given.prop !== "custom") {
-          return fail("sprite 填了内置道具就不要传 prop_art；要自画一件就把 sprite 填 custom。");
-        }
-        if (given?.prop === "custom" && !checked?.ok) {
-          return fail("sprite 是 custom 时要同时给 prop_art（art、pal、dx）画一件。");
+        const rawSprite = String(params.sprite ?? "").trim();
+        const given = parsePetDirect(rawSprite);
+        if (!given) {
+          return fail(`sprite 要是果冻造型 id 之一（${PET_SHAPE_IDS.join(" ")}），可带 :颜色（如 hex:blue），收到「${rawSprite}」。`);
         }
         let cwd: string | undefined;
         try {
@@ -418,16 +418,13 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         }
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
         const taken = store.assistants().map((item) => item.sprite);
-        // 自画的存画法（sprite 记成 custom）；内置道具的照旧，和已有助手撞了就换个颜色
-        const sprite = checked?.ok ? distinctSprite("custom", taken) : given ? distinctSprite(String(params.sprite), taken) : "page";
-        const prop = checked?.ok ? checked.prop : undefined;
+        const sprite = distinctPetSprite(petSpriteId(given.shape, given.color), taken);
         const draft: Draft = {
           id: newId("d-"),
           assistantId,
           status: "pending",
           name: String(params.name),
           sprite,
-          ...(prop ? { prop } : {}),
           duty: clampDuty(String(params.duty ?? "")),
           dutyLong: String(params.dutyLong),
           ...(typeof params.instructions === "string" && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
@@ -467,7 +464,9 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           dutyLong: Type.Optional(Type.String({ description: "详细职责" })),
           instructions: Type.Optional(Type.String({ description: "这个助手的补充提示词，整份替换。用户给了原文就原样照抄，不缩写、不改写。" })),
           conversationModel: Type.Optional(Type.String({ description: "对话模型，填模型 ref；填 default 跟随全局设置" })),
+          conversationThinking: Type.Optional(Type.String({ description: `对话模型思考档：${THINKING_LEVELS.map((level) => `${level}=${THINKING_TEXT[level]}`).join(" | ")}` })),
           workModel: Type.Optional(Type.String({ description: "任务模型，填模型 ref；填 default 跟随全局设置" })),
+          workThinking: Type.Optional(Type.String({ description: `任务模型思考档：${THINKING_LEVELS.map((level) => `${level}=${THINKING_TEXT[level]}`).join(" | ")}` })),
           knowledge: Type.Optional(Type.Array(Type.String(), { description: "绑定的知识库 id，整体替换" })),
           pinned: Type.Optional(Type.Boolean({ description: "置顶" })),
           hidden: Type.Optional(Type.Boolean({ description: "收起" })),
@@ -511,17 +510,33 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const dutyLong = filled(params.dutyLong);
         if (dutyLong !== undefined && dutyLong !== (target.dutyLong ?? "").trim()) { patch.dutyLong = dutyLong; changes.push("详细职责"); }
         if (typeof params.instructions === "string" && params.instructions.trim() !== (target.instructions ?? "")) { patch.instructions = params.instructions; changes.push("补充提示词"); }
-        // 模型：填了 ref 沿用这个助手现在的思考档，没有就用全局的；default 是去掉这一项
+        // 模型与思考档：可单独改模型、单独改思考档，或一起改；model 填 default 表示跟随全局设置
         const modelSettings = runtime.settings.settings.models;
         const nextModels: NonNullable<Assistant["models"]> = { ...(target.models ?? {}) };
         let modelsGiven = false;
-        for (const [key, given, label] of [["conversation", params.conversationModel, "对话模型"], ["work", params.workModel, "任务模型"]] as const) {
-          const ref = filled(given);
-          if (ref === undefined) continue;
+        for (const [key, givenModel, givenThinking, modelLabel, thinkingLabel] of [
+          ["conversation", params.conversationModel, params.conversationThinking, "对话模型", "对话思考档"],
+          ["work", params.workModel, params.workThinking, "任务模型", "任务思考档"],
+        ] as const) {
+          const ref = filled(givenModel);
+          const thinkingRaw = filled(givenThinking);
+          if (ref === undefined && thinkingRaw === undefined) continue;
+          if (thinkingRaw !== undefined && !isThinkingLevel(thinkingRaw)) {
+            return fail(`${key}Thinking 要是 ${THINKING_LEVELS.join(" ")} 之一，收到「${thinkingRaw}」。`);
+          }
           modelsGiven = true;
-          if (ref === "default") delete nextModels[key];
-          else nextModels[key] = { ref, thinking: target.models?.[key]?.thinking ?? modelSettings[key].thinking };
-          if (JSON.stringify(nextModels[key] ?? null) !== JSON.stringify(target.models?.[key] ?? null)) changes.push(label);
+          const prev = target.models?.[key];
+          if (ref === "default") {
+            delete nextModels[key];
+            if (prev) changes.push(modelLabel);
+            continue;
+          }
+          const nextRef = ref ?? prev?.ref ?? modelSettings[key].ref;
+          if (!nextRef) return fail("当前尚未配置默认模型，请同时指定模型 ref。");
+          const nextThinking = thinkingRaw ?? prev?.thinking ?? modelSettings[key].thinking;
+          nextModels[key] = { ref: nextRef, thinking: nextThinking };
+          if (ref !== undefined && prev?.ref !== nextRef) changes.push(modelLabel);
+          if (thinkingRaw !== undefined && (prev?.thinking ?? modelSettings[key].thinking) !== nextThinking) changes.push(thinkingLabel);
         }
         if (modelsGiven) patch.models = nextModels;
         if (params.knowledge !== undefined) {

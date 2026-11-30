@@ -119,20 +119,35 @@ export function useIdleSleep(enabled: boolean, delayMs = 60000, initialAsleep = 
       return;
     }
     let timer: number | undefined;
+    let lastReset = 0;
+    let currentlyAsleep = initiallyAsleep.current;
+    const resetTimer = () => {
+      lastReset = Date.now();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        currentlyAsleep = true;
+        setAsleep(true);
+      }, delayMs);
+    };
     const wake = () => {
       initiallyAsleep.current = false;
-      setAsleep(false);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAsleep(true), delayMs);
+      if (currentlyAsleep) {
+        currentlyAsleep = false;
+        setAsleep(false);
+      }
+      resetTimer();
+    };
+    const onMove = () => {
+      if (currentlyAsleep || Date.now() - lastReset >= 1000) wake();
     };
     if (!initiallyAsleep.current) wake();
     window.addEventListener("pointerdown", wake, { passive: true });
-    window.addEventListener("pointermove", wake, { passive: true });
+    window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("keydown", wake);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("pointerdown", wake);
-      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("pointermove", onMove);
       window.removeEventListener("keydown", wake);
     };
   }, [enabled, delayMs]);

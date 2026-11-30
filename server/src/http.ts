@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { issueCookie, validCookie } from "./auth.ts";
+export { validCookie } from "./auth.ts";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,6 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
   AboutInfo,
-  ClaudeCodeSettings,
   Assistant,
   HobEvent,
   ImageKeyView,
@@ -35,7 +35,6 @@ import { answerApproval, answerCard, archiveAssistant, retirePluginCards, create
 import { TopicError } from "./assistant-topics.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
-import { claudeStatus } from "./claude-status.ts";
 import { checkDesktopUrl } from "./desktop.ts";
 import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
@@ -85,30 +84,6 @@ import {
 const COOKIE = "hob";
 const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
-
-function signature(secret: string, token: string): string {
-  return createHmac("sha256", secret).update(token).digest("hex");
-}
-
-function issueCookie(config: HobRuntime["config"]): string {
-  const token = randomBytes(24).toString("hex");
-  return `${token}.${signature(config.cookieSecret, token)}`;
-}
-
-export function validCookie(config: HobRuntime["config"], value: string | undefined): boolean {
-  if (!value) return false;
-  const dot = value.lastIndexOf(".");
-  if (dot <= 0) return false;
-  const token = value.slice(0, dot);
-  const given = value.slice(dot + 1);
-  const expected = signature(config.cookieSecret, token);
-  if (given.length !== expected.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(given, "utf8"), Buffer.from(expected, "utf8"));
-  } catch {
-    return false;
-  }
-}
 
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
@@ -899,24 +874,6 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   // 设置 → 服务商：列表（Key 只报配没配）、引擎自带的服务商目录、整份设置
-  app.get("/api/providers/claude-status", async (c) => c.json(await claudeStatus(runtime.home, runtime.settings.settings.claude?.executable || undefined)));
-  app.get("/api/claude", async (c) => {
-    await runtime.providers.apply();
-    return c.json({ settings: runtime.settings.get(), status: await claudeStatus(runtime.home, runtime.settings.settings.claude?.executable || undefined) });
-  });
-  app.put("/api/claude", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { revision?: number; claude?: ClaudeCodeSettings };
-    try {
-      if (!body.claude) throw new Error("Claude Code 设置无效。");
-      const settings = runtime.settings.setClaude(body.revision ?? -1, body.claude);
-      if (!settings) return c.json({ error: "设置已更改，请刷新后重试。" }, 409);
-      await runtime.providers.apply();
-      router.releaseSessions();
-      return c.json({ settings, status: await claudeStatus(runtime.home, settings.settings.claude?.executable || undefined) });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-  });
   app.get("/api/providers", async (c) => c.json(await runtime.providers.view()));
 
   // 新建或改一个服务商；Key 可选，留空就沿用已存的
@@ -1009,12 +966,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/memory/entries", async (c) => {
-    const body = await c.req.json().catch(() => null) as { target?: unknown; text?: unknown } | null;
+    const body = await c.req.json().catch(() => null) as { target?: unknown; text?: unknown; dailyDate?: unknown } | null;
     const target = body?.target ?? "long_term";
     if (target !== "long_term" && target !== "scratchpad") return c.json({ error: t("记忆类型无效") }, 400);
     if (typeof body?.text !== "string" || !body.text.trim()) return c.json({ error: t("记忆内容不能为空") }, 400);
+    const opts = {
+      timezone: runtime.settings.settings.general.timezone,
+      dailyDate: typeof body.dailyDate === "string" ? body.dailyDate : c.req.query("date"),
+    };
     try {
-      return c.json(target === "scratchpad" ? addScratchpadItem(runtime.home, body.text) : addLongTermMemory(runtime.home, body.text));
+      return c.json(target === "scratchpad" ? addScratchpadItem(runtime.home, body.text, opts) : addLongTermMemory(runtime.home, body.text, opts));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -1022,13 +983,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.put("/api/memory/entries/:id", async (c) => {
     const id = c.req.param("id");
-    const body = await c.req.json().catch(() => null) as { target?: unknown; text?: unknown; done?: unknown } | null;
+    const body = await c.req.json().catch(() => null) as { target?: unknown; text?: unknown; done?: unknown; dailyDate?: unknown } | null;
     const target = body?.target ?? "long_term";
     if (target !== "long_term" && target !== "scratchpad") return c.json({ error: t("记忆类型无效") }, 400);
+    const opts = {
+      timezone: runtime.settings.settings.general.timezone,
+      dailyDate: typeof body?.dailyDate === "string" ? body.dailyDate : c.req.query("date"),
+    };
     try {
       if (target === "long_term") {
         if (typeof body?.text !== "string" || !body.text.trim()) return c.json({ error: t("记忆内容不能为空") }, 400);
-        const updated = updateLongTermMemory(runtime.home, id, body.text);
+        const updated = updateLongTermMemory(runtime.home, id, body.text, opts);
         return updated ? c.json(updated) : c.json({ error: t("记忆条目不存在，可能已被修改") }, 404);
       }
       const hasText = body?.text !== undefined;
@@ -1039,7 +1004,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const updated = updateScratchpadItem(runtime.home, id, {
         ...(hasText ? { text: body.text as string } : {}),
         ...(hasDone ? { done: body.done as boolean } : {}),
-      });
+      }, opts);
       return updated ? c.json(updated) : c.json({ error: t("记忆条目不存在，可能已被修改") }, 404);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -1052,11 +1017,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const date = c.req.query("date");
     if (target !== "long_term" && target !== "scratchpad" && target !== "daily") return c.json({ error: t("记忆类型无效") }, 400);
     if (target === "daily" && !date) return c.json({ error: t("删除每日记录需要指定日期") }, 400);
+    const opts = { timezone: runtime.settings.settings.general.timezone, dailyDate: date };
     try {
       const updated = target === "long_term"
-        ? deleteLongTermMemory(runtime.home, id)
+        ? deleteLongTermMemory(runtime.home, id, opts)
         : target === "scratchpad"
-          ? deleteScratchpadItem(runtime.home, id)
+          ? deleteScratchpadItem(runtime.home, id, opts)
           : deleteDailyMemory(runtime.home, date!, id);
       return updated ? c.json(updated) : c.json({ error: t("记忆条目不存在，可能已被修改") }, 404);
     } catch (error) {
@@ -1065,8 +1031,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/memory/scratchpad/clear-done", (c) => {
+    const opts = { timezone: runtime.settings.settings.general.timezone, dailyDate: c.req.query("date") };
     try {
-      return c.json(clearDoneScratchpad(runtime.home));
+      return c.json(clearDoneScratchpad(runtime.home, opts));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }

@@ -81,10 +81,15 @@ async function networkFirst(request) {
   }
 }
 
-// 每次分享保存一份完整表单，跳转的窗口只会取到自己那一份。
+// 每次分享保存一份完整表单，跳转的窗口只会取到自己那一份；同时清理过量残留的未消费分享缓存。
 async function handleShareTarget(request) {
   const form = await request.formData();
   const id = crypto.randomUUID();
+  const keys = await caches.keys().catch(() => []);
+  const stale = keys.filter((key) => key.startsWith(`${SHARE_CACHE}-`));
+  if (stale.length >= 5) {
+    await Promise.all(stale.slice(0, stale.length - 4).map((key) => caches.delete(key)));
+  }
   const cache = await caches.open(`${SHARE_CACHE}-${id}`);
   await cache.put(SHARE_META_URL, new Response(form));
   return Response.redirect(new URL(`/?share=${id}`, request.url), 303);

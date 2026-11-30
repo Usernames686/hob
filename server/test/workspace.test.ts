@@ -238,7 +238,7 @@ describe("继承链与不可变边界", () => {
         name: "报表搭子",
         duty: "报表整理",
         dutyLong: "负责生成与校对月度报表",
-        sprite: "page",
+        sprite: "tablet",
         cwd: "not/absolute",
       });
       expect(bad.isError).toBe(true);
@@ -249,7 +249,7 @@ describe("继承链与不可变边界", () => {
         name: "报表搭子",
         duty: "报表整理",
         dutyLong: "负责生成与校对月度报表",
-        sprite: "page",
+        sprite: "tablet",
         cwd: `${dirA}/`,
       });
       expect(ok.isError).not.toBe(true);

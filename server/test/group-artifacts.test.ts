@@ -142,6 +142,9 @@ describe("共享白板接口与工具", () => {
       expect(await (await request(`/api/groups/${group.id}/artifacts`)).json()).toEqual({ artifacts: [] });
       expect(await (await request(path, "DELETE")).json()).toEqual({ ok: true });
       expect(runtime.groups.summary(topic.id).artifactCount).toBeUndefined();
+      // 文档被删除后，携带 expectedVersion 再次保存应报 409 而不是静默重建为 v1
+      const deletedConflict = await request(path, "PUT", { content: "# 覆盖已删文档", expectedVersion: 2 });
+      expect(deletedConflict.status).toBe(409);
       expect((await request(path, "DELETE")).status).toBe(404);
       expect(textOf(await read.execute("empty", {}, undefined, undefined, undefined as never))).toBe("当前话题还没有白板文档。");
       expect(events).toEqual([topic.id, topic.id, topic.id]);

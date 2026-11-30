@@ -1,3 +1,4 @@
+import { desktopBridge, type NotificationTarget } from "./desktop-bridge.ts";
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
@@ -16,7 +17,6 @@ import type {
   AssistantSummary,
   AssistantTopicSummary,
   Bootstrap,
-  ClaudeCodeSettings,
   Delegation,
   Draft,
   ExportedMarkdown,
@@ -81,7 +81,6 @@ import { normalizeArtifactName } from "../../shared/group-artifact.ts";
 import { loadAwayDismissedAt, saveAwayDismissedAt } from "./away-digest.ts";
 import { consumeIncomingShare, type SharedInboxPayload } from "./share-target.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
@@ -248,8 +247,20 @@ export interface State {
 
 const params = new URLSearchParams(location.search);
 export const MOCK = params.get("mock") === "1";
-const sceneParam = params.get("scene") as SceneId | null;
-const scene: SceneId = sceneParam && sceneParam in SCENE_UI ? sceneParam : "s1";
+const rawSceneParam = params.get("scene");
+type MockSceneUi = {
+  sel: string | null;
+  gsel?: string | null;
+  tsel?: string | null;
+  newTopic?: boolean;
+  sideHome?: boolean;
+  panel: string;
+  collapsed: boolean;
+  dark: boolean;
+  mobile: MobilePage;
+  text?: string;
+};
+let mockSceneUi: MockSceneUi | null = null;
 const THEME_KEY = "hob.theme";
 const LOCALE_KEY = "hob.locale";
 const HOME_FILTER_KEY = "hob.home.filter";
@@ -280,8 +291,18 @@ function loadComposerDrafts(): Map<string, ComposerDraft> {
   }
 }
 
-function saveComposerDrafts(drafts: Map<string, ComposerDraft>) {
-  if (MOCK || typeof sessionStorage === "undefined") return;
+let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDraftsToSave: Map<string, ComposerDraft> | null = null;
+let draftFlushBound = false;
+
+function flushComposerDrafts() {
+  if (draftSaveTimer !== null) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+  const drafts = pendingDraftsToSave;
+  pendingDraftsToSave = null;
+  if (!drafts || MOCK || typeof sessionStorage === "undefined") return;
   try {
     const out: Record<string, { text: string; quote: ComposerDraft["quote"] }> = {};
     for (const [key, draft] of drafts.entries()) {
@@ -292,6 +313,20 @@ function saveComposerDrafts(drafts: Map<string, ComposerDraft>) {
   } catch {
     /* 浏览器禁用或配额满时忽略 */
   }
+}
+
+function saveComposerDrafts(drafts: Map<string, ComposerDraft>) {
+  if (MOCK || typeof sessionStorage === "undefined") return;
+  pendingDraftsToSave = drafts;
+  if (!draftFlushBound && typeof window !== "undefined") {
+    draftFlushBound = true;
+    window.addEventListener("pagehide", flushComposerDrafts);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushComposerDrafts();
+    });
+  }
+  if (draftSaveTimer !== null) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(flushComposerDrafts, 250);
 }
 
 function loadUi(): Record<string, unknown> {
@@ -313,8 +348,8 @@ export function loadDesktopWidth(): number | undefined {
   return typeof width === "number" && width > 0 ? width : undefined;
 }
 
-export function saveDesktopWidth(width: number) {
-  saveUi({ desktopWidth: Math.round(width) });
+export function saveDesktopWidth(width: number | null) {
+  saveUi({ desktopWidth: width === null ? null : Math.round(width) });
 }
 
 export function loadSideWidth(): number | undefined {
@@ -370,8 +405,8 @@ const urlLocale = urlParams.get("lang") === "en" ? "en" : urlParams.get("lang") 
 const initialLocale = urlLocale ?? storedLocale() ?? localeFromBrowser(navigator.languages);
 setSharedLocale(initialLocale);
 if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = initialLocale;
-// 演示数据也按界面语言出：mock 要在定好语言以后才建
-const api: HobApi = MOCK ? createMock(scene) : realApi;
+// 演示模式在 start() 中按需动态加载 mock.ts，避免将数千行演示数据打进生产主包
+let api: HobApi = realApi;
 
 const GROUP_PREFS_KEY = "hob.groups.local";
 
@@ -402,8 +437,41 @@ const themeFromUrl = params.get("dark") === "1";
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
 const bootRoute = parseRoute(location.hash);
 
-function initial(): State {
-  const ui = SCENE_UI[MOCK ? scene : "s1"];
+function applyUrlOverrides(state: State): State {
+  const aParam = params.get("a");
+  if (aParam) state.sel = aParam;
+  if (bootRoute.group) {
+    state.gsel = bootRoute.group;
+    state.sel = null;
+    state.tsel = null;
+    state.newTopic = null;
+    state.sideHome = false;
+  }
+  if (bootRoute.sel) {
+    state.sel = bootRoute.sel;
+    state.tsel = bootRoute.topic ?? null;
+    state.newTopic = null;
+  }
+  if (bootRoute.panel) state.panelStack = [bootRoute.panel];
+  if (bootRoute.plugins) {
+    state.page = "plugins";
+    state.pluginId = bootRoute.pluginId ?? null;
+    state.pluginPage = bootRoute.pluginPage ?? "installed";
+  }
+  if (bootRoute.stars) state.page = "stars";
+  if (bootRoute.knowledge) state.page = "knowledge";
+  if (bootRoute.settings) {
+    state.page = "settings";
+    state.section = bootRoute.section;
+  }
+  const pParam = params.get("panel");
+  if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
+  if (params.get("collapsed") === "1") state.collapsed = true;
+  if (themeFromUrl) state.theme = "dark";
+  return state;
+}
+
+function initial(ui?: MockSceneUi): State {
   const state: State = {
     phase: "loading",
     error: null,
@@ -488,7 +556,7 @@ function initial(): State {
     desktopLogin: null,
     scrollTarget: null,
   };
-  if (MOCK) {
+  if (ui) {
     state.sel = ui.gsel ? null : ui.sel;
     state.gsel = ui.gsel ?? null;
     state.tsel = ui.tsel ?? null;
@@ -502,37 +570,7 @@ function initial(): State {
     const key = pendingKeyOf(state);
     if (key && ui.text) state.composerDrafts.set(key, { ...EMPTY_COMPOSER, text: ui.text });
   }
-  const aParam = params.get("a");
-  if (aParam) state.sel = aParam;
-  if (bootRoute.group) {
-    state.gsel = bootRoute.group;
-    state.sel = null;
-    state.tsel = null;
-    state.newTopic = null;
-    state.sideHome = false;
-  }
-  if (bootRoute.sel) {
-    state.sel = bootRoute.sel;
-    state.tsel = bootRoute.topic ?? null;
-    state.newTopic = null;
-  }
-  if (bootRoute.panel) state.panelStack = [bootRoute.panel];
-  if (bootRoute.plugins) {
-    state.page = "plugins";
-    state.pluginId = bootRoute.pluginId ?? null;
-    state.pluginPage = bootRoute.pluginPage ?? "installed";
-  }
-  if (bootRoute.stars) state.page = "stars";
-  if (bootRoute.knowledge) state.page = "knowledge";
-  if (bootRoute.settings) {
-    state.page = "settings";
-    state.section = bootRoute.section;
-  }
-  const pParam = params.get("panel");
-  if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
-  if (params.get("collapsed") === "1") state.collapsed = true;
-  if (themeFromUrl) state.theme = "dark";
-  return state;
+  return applyUrlOverrides(state);
 }
 
 let state: State = initial();
@@ -540,7 +578,7 @@ let state: State = initial();
 /** 启动时要不要直接进对话页：手机默认停在列表，只有 URL/场景指定了才进对话。 */
 function mobileWantsChat(): boolean {
   if (bootRoute.sel) return true;
-  if (MOCK) return SCENE_UI[scene].mobile === "chat";
+  if (MOCK && mockSceneUi) return mockSceneUi.mobile === "chat";
   return !!params.get("a") || !isNarrow();
 }
 let themeExplicit = MOCK || themeFromUrl || storedTheme() !== null;
@@ -784,18 +822,6 @@ export async function saveRules(rules: { id?: string; text: string }[]): Promise
 
 /* ---------------- 服务商 ---------------- */
 
-export async function loadClaude() {
-  const view = await api.claude();
-  set({ settings: view.settings });
-  return view;
-}
-
-export async function saveClaude(claude: ClaudeCodeSettings) {
-  const view = await api.saveClaude(state.settings.revision, claude);
-  set({ settings: view.settings });
-  return view;
-}
-
 /** 服务商变动后：整份设置（新 revision）一起更新，并拉一次新的模型名单。 */
 async function adoptProviders(view: ProvidersView): Promise<ProvidersView> {
   set({ settings: view.settings });
@@ -849,7 +875,7 @@ export async function removeProvider(id: string): Promise<{ ok: true; view: Prov
   }
 }
 
-export async function testProviderConnection(body: { kind: "builtin" | "custom"; id?: string; api?: string; baseUrl?: string; apiKey?: string }): Promise<string | null> {
+export async function testProviderConnection(body: { kind: "builtin" | "custom"; id?: string; api?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string> }): Promise<string | null> {
   try {
     await api.testProvider(body);
     return null;
@@ -860,7 +886,7 @@ export async function testProviderConnection(body: { kind: "builtin" | "custom";
 
 /** 从兼容接口拉模型列表（失败给具体原因）。 */
 export async function discoverModels(
-  body: { api: string; baseUrl: string; apiKey?: string; id?: string },
+  body: { api: string; baseUrl: string; apiKey?: string; id?: string; headers?: Record<string, string> },
 ): Promise<{ ok: true; models: { id: string; name?: string }[] } | { ok: false; error: string }> {
   try {
     return { ok: true, models: (await api.discoverProvider(body)).models };
@@ -1108,7 +1134,7 @@ export const loadLocalMemory = (date?: string) => localMemoryResult(api.memoryEn
 export const addLocalMemory = (body: Parameters<HobApi["addMemoryEntry"]>[0]) => localMemoryResult(api.addMemoryEntry(body));
 export const updateLocalMemory = (...args: Parameters<HobApi["updateMemoryEntry"]>) => localMemoryResult(api.updateMemoryEntry(...args));
 export const deleteLocalMemory = (...args: Parameters<HobApi["deleteMemoryEntry"]>) => localMemoryResult(api.deleteMemoryEntry(...args));
-export const clearDoneLocalScratchpad = () => localMemoryResult(api.clearDoneScratchpad());
+export const clearDoneLocalScratchpad = (date?: string) => localMemoryResult(api.clearDoneScratchpad(date));
 
 /* ---------------- 推送（设置 → 通知） ---------------- */
 
@@ -1186,6 +1212,7 @@ export async function sendTestPush(): Promise<{ ok: true; sent: number; removed:
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 function applyTheme(theme: Theme) {
+  void desktopBridge()?.setTheme(theme).catch(() => {});
   const { dark } = resolveTheme(theme, darkQuery.matches);
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
@@ -1274,9 +1301,16 @@ export async function start() {
   started = true;
   applyLook(state.theme, state.palette);
   if (MOCK) {
-    if (scene === "boot") return;
+    const mod = await import("./mock.ts");
+    const sceneId = rawSceneParam && rawSceneParam in mod.SCENE_UI ? (rawSceneParam as keyof typeof mod.SCENE_UI) : "s1";
+    const ui = mod.SCENE_UI[sceneId];
+    mockSceneUi = ui;
+    api = mod.createMock(sceneId);
+    set(initial(ui));
+    applyLook(state.theme, state.palette);
+    if (sceneId === "boot") return;
     await loadBootstrap();
-    if (scene === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
+    if (sceneId === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
     return;
   }
   try {
@@ -1375,7 +1409,10 @@ async function loadBootstrap(reconnect = false) {
     if (!stopEvents) {
       stopEvents = api.events(
         {
-          onEvent: applyEvent,
+          onEvent: (event) => {
+            if (desktopBridge()) void notifyDesktop(event).catch(() => {});
+            applyEvent(event);
+          },
           onOpen: () => {
             emitConnection("open");
             reportVisibility({ force: true });
@@ -1415,13 +1452,13 @@ async function loadBootstrap(reconnect = false) {
     else if (state.gsel && state.groups.some((g) => g.id === state.gsel)) await selectGroup(state.gsel, true, false, Boolean(bootRoute.group));
     // 没指定对话就停在首页
     else if (state.page === "main" && sel && state.sel) {
-      const keepPanel = Boolean(bootRoute.panel) || (MOCK && SCENE_UI[scene].panel !== "now");
+      const keepPanel = Boolean(bootRoute.panel) || Boolean(MOCK && mockSceneUi && mockSceneUi.panel !== "now");
       if (state.tsel && state.assistantTopics.some((t) => t.id === state.tsel && t.assistantId === sel)) {
         await openAssistantTopic(sel, state.tsel, mobileWantsChat(), keepPanel);
       } else if (state.newTopic) {
         openNewAssistantTopic(sel);
       } else {
-        await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || (MOCK && SCENE_UI[scene].mobile === "chat"));
+        await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || Boolean(MOCK && mockSceneUi?.mobile === "chat"));
       }
     }
     if (state.page === "knowledge") void loadKnowledge();
@@ -1432,6 +1469,34 @@ async function loadBootstrap(reconnect = false) {
   } catch (e) {
     set({ phase: "error", error: errText(e) });
   }
+}
+
+// Only live events reach this hook. Loading history or replacing a streaming item
+// repeatedly must not create another macOS notification.
+const recentDesktopNotices = new Set<string>();
+async function notifyDesktop(event: HobEvent) {
+  const desktop = desktopBridge();
+  if (!desktop || (document.visibilityState === "visible" && document.hasFocus())) return;
+  let target: NotificationTarget, assistantId: string, body: string, key: string;
+  if (event.type === "approval" && event.approval.status === "pending" && !state.approvals[event.approval.id]) {
+    const approval = event.approval;
+    assistantId = approval.assistantId;
+    body = approval.title;
+    target = { kind: "approval", id: approval.id };
+    key = approval.id;
+  } else if ((event.type === "item" || event.type === "group-item") &&
+             event.item.kind === "assistant" && !event.item.streaming && event.item.text.trim()) {
+    assistantId = event.type === "item" ? event.assistantId : event.item.speaker;
+    target = event.type === "group-item" ? { kind: "group", id: event.groupId }
+      : { kind: "assistant", id: assistantId, topicId: event.topicId };
+    body = event.item.text.slice(0, 160);
+    key = JSON.stringify([target, event.item.id, event.item.at]);
+  } else return;
+  const assistant = state.assistants.find(item => item.id === assistantId);
+  if (!assistant?.notify || recentDesktopNotices.has(key)) return;
+  recentDesktopNotices.add(key);
+  if (recentDesktopNotices.size > 128) recentDesktopNotices.delete(recentDesktopNotices.values().next().value!);
+  if (!await currentSubscription()) await desktop.notify(assistant.name, body, target);
 }
 
 const closedLivePages = new Set<string>();
@@ -3383,14 +3448,14 @@ export async function pinConversation(id: string): Promise<string | null> {
   return patchAssistant(id, a.hidden ? { pinned: true, hidden: false } : { pinned: true });
 }
 
-/** 取消置顶：主助手永远置顶，其余助手写档案、群记本地。 */
+/** 取消置顶：助手写档案，群记本地。 */
 export async function unpinConversation(id: string): Promise<string | null> {
   if (state.groups.some((g) => g.id === id)) {
     setGroupPrefs(id, { pinned: false });
     return null;
   }
   const a = state.assistants.find((x) => x.id === id);
-  if (!a || a.primary) return null;
+  if (!a) return null;
   return patchAssistant(id, { pinned: false });
 }
 

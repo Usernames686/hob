@@ -106,8 +106,9 @@ export async function decideGroupTargets(runtime: HobRuntime, group: Group, user
       const text = response.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
       return parseAutoRouteDecision(text, group.members, ownerId);
     };
-    // 服务商没响应取消时，也要按时让群主接手。
-    try { return await Promise.race([route(), timeout]); }
+    // 服务商没响应取消时，也要按时让群主接手；同时消化后台 route() 迟到的 rejection 避免未捕获异常。
+    const safeRoute = route().catch(() => fallback);
+    try { return await Promise.race([safeRoute, timeout]); }
     finally { signal.removeEventListener("abort", onTimeout); }
   } catch {
     return fallback;

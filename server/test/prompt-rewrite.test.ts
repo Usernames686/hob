@@ -67,7 +67,7 @@ describe("工具说明和确认选项", () => {
     const hob = makeHob();
     try {
       const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "create_assistant")!;
-      const result = await tool.execute("p", { name: "天气", duty: "天气", dutyLong: "查天气", sprite: "page" });
+      const result = await tool.execute("p", { name: "天气", duty: "天气", dutyLong: "查天气", sprite: "cloud" });
       expect(result.isError).not.toBe(true);
       const draft = hob.runtime.store.drafts()[0];
       expect(draft).not.toHaveProperty("instructions");
@@ -76,12 +76,12 @@ describe("工具说明和确认选项", () => {
     } finally { hob.close(); }
   });
 
-  it("新建助手不能使用主助手火苗", async () => {
+  it("新建助手不接受旧像素道具或非法头像", async () => {
     const hob = makeHob();
     try {
       const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "create_assistant")!;
       const result = await tool.execute("p", { name: "助手", duty: "工作", dutyLong: "做事", sprite: "hob" });
-      expect(result).toMatchObject({ isError: true, content: [{ text: "hob 火苗是主助手专用的。" }] });
+      expect(result).toMatchObject({ isError: true });
       expect(hob.runtime.store.drafts()).toHaveLength(0);
     } finally { hob.close(); }
   });

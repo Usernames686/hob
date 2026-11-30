@@ -1,0 +1,138 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { DEFAULT_CONFIG, resolveHome } from "../../server/src/config.ts";
+
+const execute = promisify(execFile);
+export const home = resolve(resolveHome());
+const originFor = (port: number) => `http://127.0.0.1:${port}`;
+
+async function readConfig(path: string): Promise<{ port?: number; host?: string; cookieSecret?: string }> {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+export function currentConfig() {
+  return readConfig(join(home, "system", "config.json"));
+}
+
+async function loginPath() {
+  const fallback = [process.env.PATH, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"];
+  let path = "";
+  try {
+    const { stdout } = await execute(process.env.SHELL || "/bin/zsh", ["-lc", 'printf %s "$PATH"'], {
+      encoding: "utf8", signal: AbortSignal.timeout(2000), killSignal: "SIGKILL",
+    });
+    path = stdout.trim().split("\n").at(-1) ?? "";
+  } catch { /* A GUI launch must also work with an unavailable login shell. */ }
+  return [...new Set([path, ...fallback].join(":").split(":").filter(isAbsolute))].join(":");
+}
+
+async function probe(port: number, host = "127.0.0.1") {
+  try {
+    const response = await fetch(`http://${host}:${port}/api/me`, { redirect: "manual", signal: AbortSignal.timeout(2000) });
+    await response.body?.cancel();
+    return response.status === 200 || response.status === 401 ? "hob" : "occupied";
+  } catch (error) {
+    if (((error as Error).cause as NodeJS.ErrnoException)?.code === "ECONNREFUSED") return "free";
+    throw error;
+  }
+}
+
+// An HTTP status alone does not establish who owns a loopback port on a shared Mac.
+// Only hand a reusable Hob cookie to a listener that can already read this user's config.
+async function verifyListenerOwner(port: number) {
+  const { stdout } = await execute("/usr/sbin/lsof", ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fu"], { timeout: 3000 });
+  const owners = stdout.split("\n").filter(line => line.startsWith("u")).map(line => Number(line.slice(1)));
+  if (!owners.length || owners.some(uid => uid !== process.getuid?.() && uid !== 0)) {
+    throw new Error(`无法确认端口 ${port} 由当前用户的 Hob 服务监听。`);
+  }
+}
+
+export class ServerRunner {
+  private child?: ChildProcess;
+  managed = false;
+
+  constructor(private root: string, private packaged: boolean) {}
+
+  async start(signal: AbortSignal): Promise<string> {
+    const path = await loginPath();
+    let config = await currentConfig();
+    if (!config.port) config = { ...await readConfig(join(home, "config.json")), ...config };
+    const port = Number(process.env.HOB_PORT ?? config.port ?? DEFAULT_CONFIG.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Hob 端口无效");
+    // A CLI may already own this home on the saved port even if this launch requests another.
+    let listenPort = port;
+    const host = process.env.HOB_HOST || config.host || DEFAULT_CONFIG.host;
+    const candidates = new Set([port, Number(config.port ?? port)]);
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const status = await probe(candidate);
+      if (status === "hob") {
+        await verifyListenerOwner(candidate);
+        this.managed = false;
+        return originFor(candidate);
+      }
+      if (["localhost", "::", "::1"].includes(host) && await probe(candidate, "[::1]") === "hob") {
+        throw new Error(`已有 Hob 服务仅在 IPv6 端口 ${candidate} 监听。请让该服务监听 127.0.0.1 后再打开桌面端。`);
+      }
+      if (status === "occupied" && candidate === port) listenPort = 0;
+    }
+    // A service bound only to a LAN address cannot safely be probed through 127.0.0.1.
+    if (!["127.0.0.1", "localhost", "0.0.0.0", "::", "::1"].includes(host)) {
+      throw new Error(`Hob 的监听地址 ${host} 无法通过 127.0.0.1 连接。请在 system/config.json 中配置本地监听地址。`);
+    }
+    signal.throwIfAborted();
+    const child = spawn(process.execPath, ["--import", "tsx", join(this.root, "electron/dist/backend.mjs")], {
+      cwd: this.root,
+      env: {
+        ...process.env, ELECTRON_RUN_AS_NODE: "1", HOB_HOME: home, HOB_PORT: String(listenPort),
+        PATH: this.packaged ? `${path}:${join(this.root, "bin")}` : path,
+        ...(host === "localhost" || host === "::1" ? { HOB_HOST: "127.0.0.1" } : {}),
+      },
+      stdio: ["ignore", "inherit", "pipe", "ipc"],
+    });
+    this.child = child;
+    this.managed = true;
+    let stderr = "";
+    child.stderr!.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-3000);
+      process.stderr.write(chunk);
+    });
+    child.once("exit", () => { if (this.child === child) this.child = undefined; });
+    const startup = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    const ready = once(child, "message", { signal: startup });
+    const exited = once(child, "exit", { signal: startup }).then(([code, reason]) => {
+      throw new Error(`Hob 服务已退出 (${reason ?? code})\n${stderr.trim()}`);
+    });
+    try {
+      const [message] = await Promise.race([ready, exited]);
+      if (!Number.isInteger(message?.port) || message.port <= 0 || await probe(message.port) !== "hob") {
+        throw new Error("Hob 服务启动后未通过健康检查");
+      }
+      return originFor(message.port);
+    } catch (error) {
+      await this.stop();
+      throw error;
+    }
+  }
+
+  async stop() {
+    const child = this.child;
+    if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, "exit");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    try {
+      child.kill("SIGTERM");
+      await exited;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

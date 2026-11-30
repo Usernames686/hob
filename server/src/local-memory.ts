@@ -20,12 +20,37 @@ const MEMORY_ENTRY_META_CAPTURE =
 const SCRATCHPAD_ITEM_REGEX = /^- \[([ xX])\] (.+)$/;
 const SCRATCHPAD_META_COMMENT_REGEX = /^<!-- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[[^\]\r\n]+\] -->$/;
 
+export interface LocalMemoryOptions {
+  timezone?: string;
+  dailyDate?: string;
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function nowTimestamp(): string {
+function nowTimestamp(timezone?: string): string {
   const d = new Date();
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).formatToParts(d);
+      const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+      const hour = get("hour") === "24" ? "00" : get("hour");
+      const formatted = `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}:${get("second")}`;
+      if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(formatted)) return formatted;
+    } catch {
+      // 无效时区回退本机时间
+    }
+  }
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
@@ -201,12 +226,16 @@ function listDailyDates(dir: string): string[] {
 }
 
 function validateMemoryText(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = normalizeNewlines(raw).trim();
   if (!trimmed) throw new Error(t("记忆内容不能为空"));
   if (trimmed.length > MAX_MEMORY_ENTRY_CHARS) {
     throw new Error(t("单条记忆不能超过 20000 字"));
   }
-  return trimmed;
+  // 避免正文内嵌 pi-memory 元数据注释行，导致下次解析时被拆成多条记忆
+  return trimmed
+    .split("\n")
+    .map((line) => (MEMORY_ENTRY_META_COMMENT_REGEX.test(line) ? line.replace(/^<!-- /, "<!--  ") : line))
+    .join("\n");
 }
 
 function validateScratchpadText(raw: string): string {
@@ -261,20 +290,24 @@ export function readLocalMemory(home: string, requestedDate?: string): LocalMemo
   };
 }
 
-export function addLongTermMemory(home: string, text: string): LocalMemoryView {
+function validOptionalDate(date?: string): string | undefined {
+  return date && isValidDailyDate(date) ? date : undefined;
+}
+
+export function addLongTermMemory(home: string, text: string, options?: LocalMemoryOptions): LocalMemoryView {
   const cleaned = validateMemoryText(text);
   const dir = memoryDir(home);
   assertSafePath(dir, true);
   const filePath = join(dir, "MEMORY.md");
   const existing = readSafeFile(filePath);
   const blocks = existing ? parseMemoryBlocks(existing, "lt") : [];
-  const nextRaw = `<!-- ${nowTimestamp()} [user] -->\n${cleaned}`;
+  const nextRaw = `<!-- ${nowTimestamp(options?.timezone)} [user] -->\n${cleaned}`;
   const serialized = serializeMemoryBlocks([...blocks, { raw: nextRaw }]);
   writeAtomic(dir, filePath, serialized);
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
-export function updateLongTermMemory(home: string, id: string, text: string): LocalMemoryView | undefined {
+export function updateLongTermMemory(home: string, id: string, text: string, options?: LocalMemoryOptions): LocalMemoryView | undefined {
   const cleaned = validateMemoryText(text);
   const dir = memoryDir(home);
   if (!assertSafePath(dir, true)) return undefined;
@@ -285,13 +318,13 @@ export function updateLongTermMemory(home: string, id: string, text: string): Lo
   const index = blocks.findIndex((block) => block.id === id);
   if (index < 0) return undefined;
   const updated = blocks.map((block, idx) =>
-    idx === index ? { raw: `<!-- last updated: ${nowTimestamp()} [user] -->\n${cleaned}` } : block,
+    idx === index ? { raw: `<!-- last updated: ${nowTimestamp(options?.timezone)} [user] -->\n${cleaned}` } : block,
   );
   writeAtomic(dir, filePath, serializeMemoryBlocks(updated));
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
-export function deleteLongTermMemory(home: string, id: string): LocalMemoryView | undefined {
+export function deleteLongTermMemory(home: string, id: string, options?: LocalMemoryOptions): LocalMemoryView | undefined {
   const dir = memoryDir(home);
   if (!assertSafePath(dir, true)) return undefined;
   const filePath = join(dir, "MEMORY.md");
@@ -301,7 +334,7 @@ export function deleteLongTermMemory(home: string, id: string): LocalMemoryView 
   const kept = blocks.filter((block) => block.id !== id);
   if (kept.length === blocks.length) return undefined;
   writeAtomic(dir, filePath, serializeMemoryBlocks(kept));
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
 export function deleteDailyMemory(home: string, date: string, id: string): LocalMemoryView | undefined {
@@ -324,24 +357,25 @@ export function deleteDailyMemory(home: string, date: string, id: string): Local
   return readLocalMemory(home, date);
 }
 
-export function addScratchpadItem(home: string, text: string): LocalMemoryView {
+export function addScratchpadItem(home: string, text: string, options?: LocalMemoryOptions): LocalMemoryView {
   const cleaned = validateScratchpadText(text);
   const dir = memoryDir(home);
   assertSafePath(dir, true);
   const filePath = join(dir, "SCRATCHPAD.md");
   const existing = readSafeFile(filePath);
-  const meta = `<!-- ${nowTimestamp()} [user] -->`;
+  const meta = `<!-- ${nowTimestamp(options?.timezone)} [user] -->`;
   const nextContent = !existing || !existing.trim()
     ? `# Scratchpad\n\n${meta}\n- [ ] ${cleaned}\n`
     : `${normalizeNewlines(existing).replace(/\n+$/, "")}\n${meta}\n- [ ] ${cleaned}\n`;
   writeAtomic(dir, filePath, nextContent);
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
 export function updateScratchpadItem(
   home: string,
   id: string,
   patch: { text?: string; done?: boolean },
+  options?: LocalMemoryOptions,
 ): LocalMemoryView | undefined {
   const nextTextInput = patch.text !== undefined ? validateScratchpadText(patch.text) : undefined;
   const dir = memoryDir(home);
@@ -355,12 +389,15 @@ export function updateScratchpadItem(
   const nextDone = patch.done !== undefined ? patch.done : target.done;
   const nextText = nextTextInput ?? target.text;
   lines[target.lineIndex] = `- [${nextDone ? "x" : " "}] ${nextText}`;
+  if (target.lineIndex > 0 && SCRATCHPAD_META_COMMENT_REGEX.test(lines[target.lineIndex - 1]!)) {
+    lines[target.lineIndex - 1] = `<!-- ${nowTimestamp(options?.timezone)} [user] -->`;
+  }
   const joined = lines.join("\n");
   writeAtomic(dir, filePath, joined.endsWith("\n") ? joined : `${joined}\n`);
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
-export function deleteScratchpadItem(home: string, id: string): LocalMemoryView | undefined {
+export function deleteScratchpadItem(home: string, id: string, options?: LocalMemoryOptions): LocalMemoryView | undefined {
   const dir = memoryDir(home);
   if (!assertSafePath(dir, true)) return undefined;
   const filePath = join(dir, "SCRATCHPAD.md");
@@ -377,15 +414,15 @@ export function deleteScratchpadItem(home: string, id: string): LocalMemoryView 
   const joined = out.join("\n");
   const finalContent = joined.trim() ? (joined.endsWith("\n") ? joined : `${joined}\n`) : "";
   writeAtomic(dir, filePath, finalContent);
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }
 
-export function clearDoneScratchpad(home: string): LocalMemoryView {
+export function clearDoneScratchpad(home: string, options?: LocalMemoryOptions): LocalMemoryView {
   const dir = memoryDir(home);
-  if (!assertSafePath(dir, true)) return readLocalMemory(home);
+  if (!assertSafePath(dir, true)) return readLocalMemory(home, validOptionalDate(options?.dailyDate));
   const filePath = join(dir, "SCRATCHPAD.md");
   const existing = readSafeFile(filePath);
-  if (!existing) return readLocalMemory(home);
+  if (!existing) return readLocalMemory(home, validOptionalDate(options?.dailyDate));
   const lines = normalizeNewlines(existing).split("\n");
   const out: string[] = [];
   let removed = 0;
@@ -405,5 +442,5 @@ export function clearDoneScratchpad(home: string): LocalMemoryView {
     const finalContent = joined.trim() ? (joined.endsWith("\n") ? joined : `${joined}\n`) : "";
     writeAtomic(dir, filePath, finalContent);
   }
-  return readLocalMemory(home);
+  return readLocalMemory(home, validOptionalDate(options?.dailyDate));
 }

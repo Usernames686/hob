@@ -521,7 +521,7 @@ describe("Router", () => {
           name: "写作",
           duty: "周报和文章",
           dutyLong: "每周写周报，写公众号文章。",
-          sprite: "page",
+          sprite: "tablet",
           routines: [{ name: "周报", instruction: "写本周周报", schedule: "0 17 * * 5" }],
           askFirst: ["发公众号", "删除数据前先确认。"],
         }),
@@ -535,7 +535,7 @@ describe("Router", () => {
         status: "created",
         name: "写作",
         duty: "周报和文章",
-        sprite: "page",
+        sprite: "tablet:cocoa",
         routinesText: "周报 · 每周五 17:00",
       });
       expect(draft).not.toHaveProperty("carry");
@@ -717,7 +717,7 @@ describe("Router", () => {
           name: "写作",
           duty: "周报和文章",
           dutyLong: "每周写周报。",
-          sprite: "page",
+          sprite: "tablet",
           routines: [{ name: "周报", instruction: "写周报", schedule: "0 17 * * 5" }],
 
         }),
@@ -814,7 +814,7 @@ describe("Router", () => {
     }
   });
 
-  it("新建助手的 duty 裁到 8 个字，头像只认内置的，建好不结束本轮", async () => {
+  it("新建助手的 duty 裁到 8 个字，头像只认果冻造型，建好不结束本轮", async () => {
     const hob = makeHob();
     try {
       const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "create_assistant")!;
@@ -822,14 +822,15 @@ describe("Router", () => {
         name: "动态",
         duty: "盯着模型发布和 agent 产品的最新动态",
         dutyLong: "盯模型发布、agent 产品和开源项目，每天挑 6 条。",
-        sprite: "bird",
+        sprite: "cloud",
       })) as { terminate?: boolean };
       // 不结束这一轮：建好以后还能接着说话
       expect(created.terminate).toBeUndefined();
       expect(hob.runtime.store.drafts()[0]?.duty).toBe("盯着模型发布和");
-      // 模型给的头像只认内置的，不能指到生成的头像文件上
-      await tool.execute("tool-call", { name: "旁门", duty: "试试", dutyLong: "试试。", sprite: "img:img-abc123.png" });
-      expect(hob.runtime.store.drafts().find((draft) => draft.name === "旁门")?.sprite).toBe("page");
+      // 模型给的头像只认果冻造型，非法头像直接拒绝不建草稿
+      const bad = await tool.execute("tool-call", { name: "旁门", duty: "试试", dutyLong: "试试。", sprite: "img:img-abc123.png" });
+      expect(bad.isError).toBe(true);
+      expect(hob.runtime.store.drafts().find((draft) => draft.name === "旁门")).toBeUndefined();
     } finally {
       hob.close();
     }
@@ -891,7 +892,7 @@ describe("Router", () => {
           name: "写作",
           duty: "周报和文章",
           dutyLong: "每周写周报。",
-          sprite: "page",
+          sprite: "tablet",
           routines: [],
         }),
         text("建好了。"),

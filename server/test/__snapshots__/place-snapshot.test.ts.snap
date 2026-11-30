@@ -102,6 +102,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "update_routine",
       "delete_routine",
       "send_file",
+      "set_avatar",
       "write_artifact",
       "read_artifact",
       "update_todos",
@@ -216,6 +217,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "update_routine",
       "delete_routine",
       "send_file",
+      "set_avatar",
       "show_assistant",
       "show_group",
       "create_assistant",
@@ -438,15 +440,15 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 
 ## 助手
-- Hob（hob）：主助手
+- Hob（hob，主助手）：主助手
 - 架构师（architect）：技术方案
 - 开发（dev）：写代码
 - Hacker（hacker）：安全与逆向
 - 产品负责人（po）：需求和验收
 - 测试（qa）：测试和验证
 - 发布（release）：发布和上线
-一件事明显归某个助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。
-助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责和补充提示词，用户要你修改就修改。别的助手和群的资料由主助手 Hob 或用户来修改；归档助手和群、助手能用的能力，由用户在界面上操作。
+一件事明显归其他普通助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里；需要主助手「Hob」（hob）接手、协调或修改其他助手时，不要用 message_assistant，直接用 hand_back 交回。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。
+助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责、补充提示词和头像，用户要你修改就修改。别的助手和群的资料由主助手「Hob」或用户来修改；归档助手和群、助手能用的能力、为已有助手开启多话题，由用户在界面上操作。
 创建群时选择最能统筹的当群主：群主接没点名的消息和群里的定时任务，安排成员，最后给用户结论，要知道这件事要完成什么、能够理解各个成员的任务。成员里有职责就是统筹这类事的，让它担任群主；成员各管一摊、没有谁能看到全局的，你自己进群当群主。
 
 ## 群
@@ -601,6 +603,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "update_routine",
       "delete_routine",
       "send_file",
+      "set_avatar",
       "write_artifact",
       "read_artifact",
       "update_todos",
@@ -715,6 +718,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "update_routine",
       "delete_routine",
       "send_file",
+      "set_avatar",
       "show_assistant",
       "show_group",
       "create_assistant",
@@ -924,12 +928,11 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -990,7 +993,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -1018,7 +1020,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把一件事转给另一个助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。",
+      "description": "把一件事转给另一位普通助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。注意：要交给主助手「Hob」时不要用这个工具，改用 hand_back。",
       "name": "message_assistant",
       "params": [
         "assistantId",
@@ -1039,7 +1041,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的，交回 Hob，由它转给合适的助手。",
+      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的（或需要主助手协调/修改其他助手时），交回主助手「Hob」，由它接手或转给合适的助手。",
       "name": "hand_back",
       "params": [
         "text",
@@ -1275,12 +1277,11 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -1341,7 +1342,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -1356,7 +1356,9 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "dutyLong",
         "instructions",
         "conversationModel",
+        "conversationThinking",
         "workModel",
+        "workThinking",
         "knowledge",
         "pinned",
         "hidden",
@@ -1684,12 +1686,11 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -1750,7 +1751,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -1765,7 +1765,9 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "dutyLong",
         "instructions",
         "conversationModel",
+        "conversationThinking",
         "workModel",
+        "workThinking",
         "knowledge",
         "pinned",
         "hidden",
@@ -2042,12 +2044,11 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -2108,7 +2109,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -2136,7 +2136,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把一件事转给另一个助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。",
+      "description": "把一件事转给另一位普通助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。注意：要交给主助手「Hob」时不要用这个工具，改用 hand_back。",
       "name": "message_assistant",
       "params": [
         "assistantId",
@@ -2157,7 +2157,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的，交回 Hob，由它转给合适的助手。",
+      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的（或需要主助手协调/修改其他助手时），交回主助手「Hob」，由它接手或转给合适的助手。",
       "name": "hand_back",
       "params": [
         "text",
@@ -2387,12 +2387,11 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -2453,7 +2452,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -2481,7 +2479,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把一件事转给另一个助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。",
+      "description": "把一件事转给另一位普通助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。注意：要交给主助手「Hob」时不要用这个工具，改用 hand_back。",
       "name": "message_assistant",
       "params": [
         "assistantId",
@@ -2502,7 +2500,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的，交回 Hob，由它转给合适的助手。",
+      "description": "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的（或需要主助手协调/修改其他助手时），交回主助手「Hob」，由它接手或转给合适的助手。",
       "name": "hand_back",
       "params": [
         "text",
@@ -2740,12 +2738,11 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      "description": "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       "name": "set_avatar",
       "params": [
         "sprite",
         "color",
-        "prop_art",
         "assistant",
       ],
     },
@@ -2806,7 +2803,6 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "cwd",
         "topics",
         "sprite",
-        "prop_art",
         "routines",
         "askFirst",
       ],
@@ -2821,7 +2817,9 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "dutyLong",
         "instructions",
         "conversationModel",
+        "conversationThinking",
         "workModel",
+        "workThinking",
         "knowledge",
         "pinned",
         "hidden",
@@ -3271,15 +3269,15 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
 - 发布前先跑测试
 
 ## 助手
-- Hob（hob）：主助手
+- Hob（hob，主助手）：主助手
 - 架构师（architect）：技术方案
 - 开发（dev）：写代码
 - Hacker（hacker）：安全与逆向
 - 产品负责人（po）：需求和验收
 - 测试（qa）：测试和验证
 - 发布（release）：发布和上线
-一件事明显归某个助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。
-助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责和补充提示词，用户要你修改就修改。别的助手和群的资料由主助手 Hob 或用户来修改；归档助手和群、助手能用的能力，由用户在界面上操作。
+一件事明显归其他普通助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里；需要主助手「Hob」（hob）接手、协调或修改其他助手时，不要用 message_assistant，直接用 hand_back 交回。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。
+助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责、补充提示词和头像，用户要你修改就修改。别的助手和群的资料由主助手「Hob」或用户来修改；归档助手和群、助手能用的能力、为已有助手开启多话题，由用户在界面上操作。
 创建群时选择最能统筹的当群主：群主接没点名的消息和群里的定时任务，安排成员，最后给用户结论，要知道这件事要完成什么、能够理解各个成员的任务。成员里有职责就是统筹这类事的，让它担任群主；成员各管一摊、没有谁能看到全局的，你自己进群当群主。
 
 ## 群

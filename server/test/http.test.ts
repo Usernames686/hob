@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { Approval, Assistant, JobStep } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
@@ -153,7 +154,7 @@ describe("GET /api/files", () => {
       expect(inside.status).toBe(200);
       expect(await inside.text()).toContain("简报");
 
-      const outside = await app.request("/api/files?path=%2Fetc%2Fhostname", { headers: { cookie } });
+      const outside = await app.request(`/api/files?path=${encodeURIComponent(fileURLToPath(import.meta.url))}`, { headers: { cookie } });
       expect(outside.status).toBe(403);
     } finally {
       hob.close();

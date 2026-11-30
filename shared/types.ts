@@ -434,6 +434,10 @@ export type ProviderApi = "openai-completions" | "openai-responses" | "anthropic
 export interface ProviderModelSetting {
   id: string;
   name?: string;
+  /** 可选：覆盖服务商默认协议（聚合中转站可为单个模型指定协议） */
+  api?: ProviderApi;
+  /** 可选：覆盖服务商默认服务地址 */
+  baseUrl?: string;
   input?: ("text" | "image")[];
   reasoning?: boolean;
   contextWindow?: number;
@@ -441,10 +445,12 @@ export interface ProviderModelSetting {
   extra?: Record<string, unknown>;
 }
 
-/** 设置 → 服务商：引擎自带的服务商，只填 Key。 */
+/** 设置 → 服务商：引擎自带的服务商，只填 Key（可选自定义中转/代理地址）。 */
 export interface BuiltinProviderSettings {
   kind: "builtin";
   id: string; // 引擎里的服务商 id，如 anthropic
+  /** 可选：自定义代理或中转服务地址，覆盖引擎默认地址 */
+  baseUrl?: string;
 }
 
 /** 设置 → 服务商：兼容接口（地址 + 协议 + Key + 模型列表）。 */
@@ -455,7 +461,7 @@ export interface CustomProviderSettings {
   api: ProviderApi;
   baseUrl: string;
   models: ProviderModelSetting[];
-  /** 服务商级字段（compat、headers、authHeader 等）原样透传给引擎，界面不编辑 */
+  /** 服务商级字段（compat、headers、authHeader 等）原样透传给引擎 */
   extra?: Record<string, unknown>;
 }
 
@@ -474,28 +480,6 @@ export interface ModelThinkingView {
   contextWindow?: number;
   levels: { level: ThinkingLevel; text: string }[]; // 从低到高；text 空串 = 没改过，按服务商协议的默认
   custom: boolean; // 存过自定义档位（可以恢复默认）
-}
-
-export interface ClaudeCodeSettings {
-  enabled: boolean;
-  plan: "pro" | "max";
-  executable: string;
-}
-
-export interface ClaudeCodeView {
-  settings: SettingsFile;
-  status: ClaudeCodeStatus;
-}
-
-/** 本机 Claude Code 状态，不包含凭据或程序原始输出。 */
-export interface ClaudeCodeStatus {
-  found: boolean;
-  executable?: string;
-  version?: string;
-  loggedIn: boolean;
-  email?: string;
-  plan?: string;
-  error?: string;
 }
 
 /** 设置 → 服务商页里来自插件的服务商一行（只读展示，点击跳到插件页）。 */
@@ -571,15 +555,8 @@ export interface LoreImportView {
   tokenPresent: boolean;
 }
 
-/** 头像：「道具」或「道具:颜色」，如 "server"、"wifi:green"；自画的记成 "custom" 或 "custom:颜色"（shared/sprites.ts） */
+/** 头像：果冻宠物造型编码，「形状」或「形状:颜色」，如 "hex"、"hex:red"、"cat:#ff2d8b"（shared/pet.ts） */
 export type SpriteId = string;
-
-/** AI 画的自定义道具：画法格式和 PROPS 里的一项相同，从第 0 行起逐行盖在火苗上，`.` 不动，其它字符查 pal。 */
-export interface CustomProp {
-  art: string[]; // 最多 16 行、每行 16 字符；字符只能是 `.`、`k`（描边色，固定）或 pal 里的键
-  pal: Record<string, string>; // 单个小写字母 → #rrggbb；不能用火苗自己的 o y e 和描边 k，最多 6 种
-  dx: 0 | 1 | 2; // 火苗在 16×16 里的横向位置（2 = 居中）
-}
 
 export interface Assistant {
   id: string; // 主助手固定 "hob"；其余为 slug（小写字母数字连字符）
@@ -588,8 +565,6 @@ export interface Assistant {
   dutyLong?: string; // 详细职责
   instructions?: string; // 用户写的说明
   sprite: SpriteId;
-  /** sprite 是 custom / custom:* 时的画法；换成内置道具后保留，随时能换回来 */
-  prop?: CustomProp;
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */
@@ -1135,8 +1110,6 @@ export interface Draft {
   status: "pending" | "created" | "dismissed";
   name: string;
   sprite: SpriteId;
-  /** sprite 是 custom 时的画法（create_assistant / set_avatar 的 prop_art） */
-  prop?: CustomProp;
   duty: string; // 一句话职责
   dutyLong: string; // 草稿卡 "职责" 行
   instructions?: string; // 用户写的说明
@@ -1398,7 +1371,6 @@ export interface Settings {
   search: SearchSettings;
   /** 云桌面令牌保存在 secrets.json，不包含在设置中。 */
   desktop?: { url: string; enabled: boolean };
-  claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
   work: WorkSettings;

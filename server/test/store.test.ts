@@ -161,7 +161,7 @@ describe("store", () => {
       // 自带的敏捷团队是收起的助手，不算在列表里；另外自带一个置顶的 Hacker，主助手只有一个
       expect(hob.runtime.store.assistants().filter((assistant) => !assistant.hidden).map((assistant) => assistant.id)).toEqual(["hob", "hacker"]);
       expect(hob.runtime.store.assistants().filter((assistant) => assistant.primary).map((assistant) => assistant.id)).toEqual(["hob"]);
-      expect(hob.runtime.store.assistant("hob")).toMatchObject({ primary: true, pinned: true, sprite: "hob" });
+      expect(hob.runtime.store.assistant("hob")).toMatchObject({ primary: true, pinned: true, sprite: "sphere" });
     } finally {
       hob.close();
     }

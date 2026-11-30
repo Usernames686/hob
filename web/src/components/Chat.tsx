@@ -1,3 +1,4 @@
+import { DirectoryField } from "./DirectoryField.tsx";
 // 中间一栏：头部 + 消息区 + 输入框。
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -98,7 +99,7 @@ function Thinking({ leaving, gap, a, activity }: { leaving: boolean; gap: boolea
       {gap ? <div className="g" /> : null}
       <div className={`hov think${leaving ? " leaving" : ""}`}>
         <div className="activity-line" role="status">
-          <Avatar sprite={a.sprite} prop={a.prop} size={46} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
+          <Avatar sprite={a.sprite} size={46} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
           <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
         </div>
       </div>
@@ -432,7 +433,7 @@ function ChatHead({
   });
   const speaker = owner ?? a;
   const face = speaker
-    ? <Avatar sprite={speaker.sprite} prop={speaker.prop} size={size} live follow petState={petState}
+    ? <Avatar sprite={speaker.sprite} size={size} live follow petState={petState}
         focusLook={typing ? typingLook(draftText) : undefined} action={finished.justFinished ? "bounce" : undefined} actionSeq={finished.seq} />
     : g ? <GroupCluster g={g} assistants={s.assistants} size={size} /> : null;
   const sub = g && !parent
@@ -523,7 +524,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
   const ready = models.roster.length > 0 && models.conversation.ref !== "";
   return (
     <div className="hello">
-      <Avatar sprite={a.sprite} prop={a.prop} size={108} free live interactive follow ambient motion="home" />
+      <Avatar sprite={a.sprite} size={108} free live interactive follow ambient motion="home" />
       <div className="t">{a.primary ? t("我是{assistant}，你的主助手", { assistant: sendName(a.name, false) }) : t("我是{assistant}", { assistant: sendName(a.name, false) })}</div>
       <div className="d">
         {a.primary
@@ -583,7 +584,7 @@ function GroupQueueTrail({ g }: { g: GroupSummary }) {
             <span className="group-queue-step" key={id}>
               {i > 0 ? <span className="group-queue-arrow" aria-hidden="true">→</span> : null}
               <span className="group-queue-chip">
-                {m ? <Avatar sprite={m.sprite} prop={m.prop} size={18} /> : null}
+                {m ? <Avatar sprite={m.sprite} size={18} /> : null}
                 <span>{name}</span>
               </span>
             </span>
@@ -614,7 +615,7 @@ function GroupThinking({ g }: { g: GroupSummary }) {
         return (
           <div className="hov think" key={id}>
             <div className="activity-line" role="status">
-              <Avatar sprite={m.sprite} prop={m.prop} size={40} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
+              <Avatar sprite={m.sprite} size={40} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
               <span className="activity-shimmer">{text}</span>
             </div>
           </div>
@@ -644,7 +645,7 @@ function NewTopicEmpty({ a }: { a: AssistantSummary }) {
   const draft = s.newTopic ?? { title: "", cwd: "" };
   return (
     <div className="hello new-topic-empty">
-      <Avatar sprite={a.sprite} prop={a.prop} size={96} free live interactive follow ambient motion="home" />
+      <Avatar sprite={a.sprite} size={96} free live interactive follow ambient motion="home" />
       <div className="t">{t("创建新话题")}</div>
       <div className="new-topic-form">
         <input
@@ -661,12 +662,14 @@ function NewTopicEmpty({ a }: { a: AssistantSummary }) {
             open={cwdOpen}
             onToggle={() => setCwdOpen((v) => !v)}
           >
-            <input
-              className="new-topic-cwd-input"
-              value={draft.cwd}
-              placeholder={t("如 /workspace/app")}
-              onChange={(e) => setNewTopicCwd(e.target.value)}
-            />
+            <DirectoryField onPick={setNewTopicCwd}>
+              <input
+                className="new-topic-cwd-input"
+                value={draft.cwd}
+                placeholder={t("如 /workspace/app")}
+                onChange={(e) => setNewTopicCwd(e.target.value)}
+              />
+            </DirectoryField>
           </Disclosure>
         ) : null}
         {s.newTopicError ? <div className="badline">{s.newTopicError}</div> : null}
@@ -717,7 +720,7 @@ function RewindDialog({ conversation, item, removedCount, onClose }: { conversat
       setBusy(false);
     }
   };
-  return <DialogShell label={title} title={title} onClose={() => { if (!busy) onClose(); }} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={<>
+  return <DialogShell label={title} title={title} dismissible={!busy} onClose={() => { if (!busy) onClose(); }} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={<>
     <button type="button" className="hob-btn" disabled={busy} onClick={onClose} autoFocus>{t("取消")}</button>
     <button type="submit" className="hob-btn hob-btn-danger" disabled={busy}>{t("确认回退")}</button>
   </>}>
@@ -771,6 +774,7 @@ function SaveArtifactDialog({ groupId, content, onClose }: { groupId: string; co
     <DialogShell
       label={dialogTitle}
       title={dialogTitle}
+      dismissible={!busy}
       onClose={() => { if (!busy) onClose(); }}
       onSubmit={(event) => { event.preventDefault(); void submit(); }}
       actions={
@@ -860,7 +864,7 @@ function EmptyTopic({ topic }: { topic: AssistantTopicSummary }) {
   const a = s.assistants.find((x) => x.id === topic.assistantId);
   return (
     <div className="hello">
-      {a ? <Avatar sprite={a.sprite} prop={a.prop} size={96} free live interactive follow ambient motion="home" /> : null}
+      {a ? <Avatar sprite={a.sprite} size={96} free live interactive follow ambient motion="home" /> : null}
       <div className="t">{topic.name}</div>
       <div className="d">{t("这件事的讨论、提问和进展都放在这个话题里。")}</div>
     </div>
@@ -1175,7 +1179,7 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
               onMouseEnter={() => setPick(i)}
               onClick={() => choose(m)}
             >
-              <Avatar sprite={m.sprite} prop={m.prop} size={26} />
+              <Avatar sprite={m.sprite} size={26} />
               <strong>{m.name}</strong>
               <small>{m.id === g?.ownerId ? t("群主 · {duty}", { duty: m.duty }) : m.duty}</small>
             </button>

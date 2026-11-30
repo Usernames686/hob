@@ -159,7 +159,7 @@ describe("自带的 Hacker", () => {
   it("首次启动建出 Hacker，和 Hob 一起置顶", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      expect(hob.runtime.store.assistant("hacker")).toMatchObject({ name: "Hacker", duty: HACKER.duty, dutyLong: HACKER.dutyLong, sprite: "shield", pinned: true, hidden: false, primary: false });
+      expect(hob.runtime.store.assistant("hacker")).toMatchObject({ name: "Hacker", duty: HACKER.duty, dutyLong: HACKER.dutyLong, sprite: "ghost:gray", pinned: true, hidden: false, primary: false });
       // 补充提示词照随包的文件原样写进去（只比相等，不把原文打进测试输出）
       const instructions = readFileSync(new URL("../src/hacker-instructions.md", import.meta.url), "utf8").trim();
       expect(instructions.length > 0 && hob.runtime.store.assistant("hacker")?.instructions === instructions).toBe(true);

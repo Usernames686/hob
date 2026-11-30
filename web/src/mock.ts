@@ -297,13 +297,8 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 
-/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed。 */
-type DesktopScene = "none" | "ready" | "deployed" | "failed";
-
-export function desktopMockScene(): DesktopScene {
-  const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
-  return value === "ready" || value === "deployed" || value === "failed" ? value : "none";
-}
+import { desktopMockScene, type DesktopScene } from "./mock-scene.ts";
+export { desktopMockScene };
 
 const DESKTOP_HEALTH = {
   version: "1.20.0",
@@ -3941,12 +3936,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       roster: clone(db.settings.settings.models.roster),
     }),
     providers: async () => providersView(),
-    claude: async () => ({ settings: clone(db.settings), status: { found: false, loggedIn: false } }),
-    saveClaude: async (revision, claude) => {
-      if (revision !== db.settings.revision) throw new ApiError(409, "设置已更改，请刷新后重试。");
-      db.settings = { revision: revision + 1, settings: { ...db.settings.settings, claude } };
-      return { settings: clone(db.settings), status: { found: false, loggedIn: false } };
-    },
     putThinking: async (body) => {
       const provider = db.settings.settings.providers.find((item) => body.ref.startsWith(`${item.id}/`));
       const current = provider

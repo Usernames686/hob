@@ -1,13 +1,11 @@
 // 桌面首页：居中主助手、问候、输入框，有待处理事项时在下方展示微卡片。
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { isImagePath } from "../../../shared/media.ts";
 import type { Approval, ApprovalOption } from "../../../shared/types.ts";
 import { collectAwayDigest } from "../away-digest.ts";
-import { fileIcon } from "../file-icons.ts";
 import { homeGroups } from "../home.ts";
 import { Icon } from "../icons.tsx";
-import { localPath } from "../outbox.ts";
+import { isImeCompositionEvent } from "../mention.ts";
 import { pastedFiles } from "../pasted-files.ts";
 import { deriveHomeMood, typingLook, useIdleSleep, useTypingPulse } from "../pet/pet-mood.ts";
 import { Avatar } from "../sprites.tsx";
@@ -16,10 +14,8 @@ import {
   attachHome,
   jumpToApproval,
   openAssistantTopic,
-  openFilePreview,
   openJob,
   openJobs,
-  photoUrl,
   removeHomeAttachment,
   select,
   selectGroup,
@@ -27,7 +23,7 @@ import {
   useApp,
 } from "../store.ts";
 import { AwayDigest } from "./AwayDigest.tsx";
-import { sendName } from "./Chat.tsx";
+import { ComposerAttachments, sendName } from "./Chat.tsx";
 
 function greeting(hour = new Date().getHours()): string {
   if (hour < 6) return t("夜深了");
@@ -49,6 +45,7 @@ export function Home() {
   const [caret, setCaret] = useState(0);
   const [answering, setAnswering] = useState<string | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
+  const taMetrics = useRef<{ width: number; font?: string }>({ width: 480 });
   const fileInput = useRef<HTMLInputElement>(null);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const g = homeGroups(s);
@@ -60,10 +57,17 @@ export function Home() {
   useLayoutEffect(() => {
     const el = ta.current;
     if (!el) return;
+    const measureMetrics = () => {
+      const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+      const font = style ? `${style.fontWeight} ${style.fontSize} ${style.fontFamily}` : undefined;
+      const pad = parseFloat(style?.paddingLeft || "0") + parseFloat(style?.paddingRight || "0");
+      taMetrics.current = { width: Math.max(180, el.clientWidth - pad), font };
+    };
     const resize = () => {
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
     };
+    measureMetrics();
     resize();
     if (typeof ResizeObserver === "undefined") return;
     let lastWidth = el.clientWidth;
@@ -72,7 +76,10 @@ export function Home() {
       if (el.clientWidth !== lastWidth) {
         lastWidth = el.clientWidth;
         cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(resize);
+        frame = requestAnimationFrame(() => {
+          measureMetrics();
+          resize();
+        });
       }
     });
     ro.observe(el);
@@ -122,11 +129,10 @@ export function Home() {
   const watchingInput = focused || typing;
   const idleAsleep = useIdleSleep(!watchingInput && waiting === 0 && g.live.length === 0, isLateNight ? 20000 : 60000, isLateNight);
   const heroState = deriveHomeMood({ waitingCount: waiting, liveCount: g.live.length, typing: watchingInput, idleAsleep });
-  const taEl = ta.current;
-  const taStyle = taEl && typeof getComputedStyle === "function" ? getComputedStyle(taEl) : null;
-  const taFont = taStyle ? `${taStyle.fontWeight} ${taStyle.fontSize} ${taStyle.fontFamily}` : undefined;
-  const taWidth = taEl ? Math.max(180, taEl.clientWidth - (parseFloat(taStyle?.paddingLeft || "0") + parseFloat(taStyle?.paddingRight || "0"))) : 480;
-  const heroFocusLook = watchingInput ? typingLook(text, caret, taWidth, taFont) : undefined;
+  const heroFocusLook = useMemo(
+    () => (watchingInput ? typingLook(text, caret, taMetrics.current.width, taMetrics.current.font) : undefined),
+    [watchingInput, text, caret],
+  );
 
   return (
     <main className="home">
@@ -134,7 +140,6 @@ export function Home() {
         {primary ? (
           <Avatar
             sprite={primary.sprite}
-            prop={primary.prop}
             size={112}
             free
             live
@@ -154,42 +159,7 @@ export function Home() {
           </span>
         </p>
         <div className="comp home-ask" onPaste={onPaste}>
-          {s.homeAttachments.length ? (
-            <div className="comp-files">
-              {s.homeAttachments.map((att) => {
-                const path = att.path ?? localPath(att);
-                const stateCls = att.status === "uploading" ? " uploading" : att.status === "failed" ? " failed" : "";
-                return isImagePath(att.name) ? (
-                  <span className={`comp-thumb${stateCls}`} key={att.id}>
-                    <img
-                      src={photoUrl(path)}
-                      alt={att.name}
-                      role="button"
-                      tabIndex={0}
-                      title={t("查看")}
-                      onClick={() => openFilePreview(path, att.name)}
-                      onKeyDown={(e) => { if (e.key === "Enter") openFilePreview(path, att.name); }}
-                    />
-                    {att.status === "uploading" ? <span className="att-spin"><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
-                    {att.status === "failed" ? <span className="att-bad">!</span> : null}
-                    <button type="button" onClick={() => removeHomeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>
-                      <Icon name="close" size={11} w={2.2} />
-                    </button>
-                  </span>
-                ) : (
-                  <span className={`filechip${stateCls}`} key={att.id}>
-                    <span className="fi">
-                      {att.status === "uploading" ? <Icon name="spin" size={16} w={2.2} className="spin" /> : <Icon name={fileIcon(att.name)} size={16} />}
-                    </span>
-                    <span className="fn">{att.name}</span>
-                    <button type="button" onClick={() => removeHomeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>
-                      <Icon name="close" size={12} />
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-          ) : null}
+          <ComposerAttachments attachments={s.homeAttachments} onRemove={removeHomeAttachment} />
           <div className="comp-main">
             <button
               type="button"
@@ -220,7 +190,7 @@ export function Home() {
                 setCaret(e.currentTarget.selectionStart ?? e.target.value.length);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && !e.shiftKey && !isImeCompositionEvent(e.nativeEvent)) {
                   e.preventDefault();
                   ask();
                 }
@@ -255,7 +225,7 @@ export function Home() {
                           className="home-card ask"
                           onClick={() => void jumpToApproval(ap.id)}
                         >
-                          {owner ? <Avatar sprite={owner.sprite} prop={owner.prop} size={30} mark="ask" /> : null}
+                          {owner ? <Avatar sprite={owner.sprite} size={30} mark="ask" /> : null}
                           <span className="home-card-body">
                             <strong>{ap.title}</strong>
                             <small>{owner?.name ?? ap.assistantId}</small>
@@ -267,7 +237,7 @@ export function Home() {
                     return (
                       <div key={ap.id} className="home-card ask inline-ask">
                         <button type="button" className="home-card-main" onClick={() => void jumpToApproval(ap.id)}>
-                          {owner ? <Avatar sprite={owner.sprite} prop={owner.prop} size={30} mark="ask" /> : null}
+                          {owner ? <Avatar sprite={owner.sprite} size={30} mark="ask" /> : null}
                           <span className="home-card-body">
                             <strong>{ap.title}</strong>
                             <small>{ap.detail?.trim() || owner?.name || ap.assistantId}</small>
@@ -298,7 +268,7 @@ export function Home() {
                 </div>
               </section>
             ) : null}
-            <AwayDigest />
+            <AwayDigest items={awayItems} />
             {liveCards.length ? (
               <section className="home-sec">
                 <div className="home-sec-head">
@@ -325,7 +295,7 @@ export function Home() {
                           openJob(job.id);
                         }}
                       >
-                        {owner ? <Avatar sprite={owner.sprite} prop={owner.prop} size={24} /> : null}
+                        {owner ? <Avatar sprite={owner.sprite} size={24} /> : null}
                         <span className="home-live-txt">
                           <strong>{job.title}</strong>
                           <small>{owner?.name ?? job.assistantId}</small>

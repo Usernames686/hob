@@ -247,6 +247,10 @@ function isMorphing(spring: Spring) {
   return Math.abs(spring.x - 1) > 0.0005 || Math.abs(spring.v) > 0.0005;
 }
 
+function isSettled(spring: Spring, target: number) {
+  return Math.abs(spring.x - target) < 0.001 && Math.abs(spring.v) < 0.001;
+}
+
 export function LivePet({
   shape, body, eye, glow, isDarkBody, state, interactive, draggable, follow, followZone,
   defaultLook = STRAIGHT_AHEAD, focusLook, glowEnabled, morphBounce = false, ambient = false,
@@ -267,16 +271,17 @@ export function LivePet({
 
   const zoneRef = useRef(followZone);
   zoneRef.current = followZone;
+  const zoneElement = followZone?.current ?? null;
 
   useEffect(() => {
-    const zone = followZone?.current;
+    const zone = zoneElement ?? followZone?.current;
     if (!zone) return;
     const onLeave = () => {
       if (e.dragPointer === undefined) clearPointerLook(e);
     };
     zone.addEventListener("pointerleave", onLeave);
     return () => zone.removeEventListener("pointerleave", onLeave);
-  }, [e, followZone]);
+  }, [e, followZone, zoneElement]);
 
   useEffect(() => {
     const previousFocus = e.focusLook;
@@ -367,16 +372,29 @@ export function LivePet({
     const leftEye = leftEyeRef.current!;
     const rightEye = rightEyeRef.current!;
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let visible = true;
+    let reducedIdle = false;
     let lastShape: PetShapeId | null = e.shapeKey;
     let lastExpression: PetExpressionId | null = e.exprKey;
     e.lastTime = performance.now();
 
+    const observer = typeof IntersectionObserver !== "undefined"
+      ? new IntersectionObserver((entries) => {
+          visible = entries[0]?.isIntersecting ?? true;
+        }, { rootMargin: "80px" })
+      : null;
+    observer?.observe(host);
+
     const onFrame = (now: number) => {
+      const dragging = e.dragPointer !== undefined;
+      if (!visible && !dragging) {
+        e.lastTime = now;
+        return;
+      }
       const reduced = motionPreference.matches;
       const dt = clamp((now - e.lastTime) / 1000, 0.001, 0.05);
       e.lastTime = now;
       const phaseNow = now + e.phaseOffset;
-      const dragging = e.dragPointer !== undefined;
 
       if (e.pointerInZone && !dragging && !zoneRef.current?.current && now - e.lastPointerAt > 2200) clearPointerLook(e);
       if (e.flashUntil && now >= e.flashUntil) {
@@ -591,21 +609,38 @@ export function LivePet({
         baseSx += 0.025;
         baseSy -= 0.025;
       }
+      const [targetTurnVal, targetGazeYVal] = focus ?? [e.targetTurn + extraTurn, e.targetGazeY + extraGazeY];
+      const clampedTurn = clamp(targetTurnVal, -36, 36);
+      const clampedGazeY = clamp(targetGazeYVal, -24, 38);
+      const eyeShape = PET_SHAPES[e.shapeKey].eye;
+      const shapeMoving = isMorphing(e.shapeMorph);
+      const expressionMoving = isMorphing(e.exprMorph);
+
+      if (
+        reduced && !dragging && !e.activeAction && !shapeMoving && !expressionMoving
+        && lastShape === e.shapeKey && lastExpression === e.exprKey
+        && isSettled(e.sx, baseSx) && isSettled(e.sy, baseSy)
+        && isSettled(e.tx, baseTx) && isSettled(e.ty, baseTy)
+        && isSettled(e.rot, baseRot) && isSettled(e.turn, clampedTurn) && isSettled(e.gazeY, clampedGazeY)
+        && isSettled(e.eyeScale, eyeShape.scale) && isSettled(e.eyeShiftY, eyeShape.shiftY)
+      ) {
+        if (reducedIdle) return;
+        reducedIdle = true;
+      } else {
+        reducedIdle = false;
+      }
+
       const sx = e.sx.step(baseSx, dt);
       const sy = e.sy.step(baseSy, dt);
       const tx = e.tx.step(baseTx, dt);
       const ty = e.ty.step(baseTy, dt);
       const rot = e.rot.step(baseRot, dt);
-      const [turn, gazeY] = focus ?? [e.targetTurn + extraTurn, e.targetGazeY + extraGazeY];
       const look: Look = [
-        e.turn.step(clamp(turn, -36, 36), dt),
-        e.gazeY.step(clamp(gazeY, -24, 38), dt),
+        e.turn.step(clampedTurn, dt),
+        e.gazeY.step(clampedGazeY, dt),
       ];
-      const eyeShape = PET_SHAPES[e.shapeKey].eye;
       const eyeScale = e.eyeScale.step(eyeShape.scale, dt);
       const eyeShiftY = e.eyeShiftY.step(eyeShape.shiftY, dt);
-      const shapeMoving = isMorphing(e.shapeMorph);
-      const expressionMoving = isMorphing(e.exprMorph);
 
       rig.setAttribute(
         "transform",
@@ -667,7 +702,7 @@ export function LivePet({
         return;
       }
 
-      if (!e.follow) return;
+      if (!e.follow || !visible) return;
       const zone = zoneRef.current?.current;
       if (zone) {
         const zRect = zone.getBoundingClientRect();
@@ -814,6 +849,7 @@ export function LivePet({
     host.addEventListener("click", onClickCapture, true);
 
     return () => {
+      observer?.disconnect();
       unsubscribeFrame();
       unsubscribePointer();
       host.removeEventListener("pointerdown", onDown);

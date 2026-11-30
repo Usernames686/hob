@@ -275,8 +275,14 @@ describe("PluginUpdateChecker", () => {
     const prevMemoryDir = process.env.PI_MEMORY_DIR;
     process.env.HOB_PLUGIN_OFFICIAL_URL = `${base}/index.json`;
     process.env.HOB_PASSWORD = "test";
-    const hobServer = await startHob({ home, port: 0 });
+    const webDir = tempDir();
+    writeFileSync(join(webDir, "index.html"), "desktop-web-root");
+    const hobServer = await startHob({ home, port: 0, webDir });
     try {
+      expect(hobServer.port).toBeGreaterThan(0);
+      const url = `http://127.0.0.1:${hobServer.port}`;
+      expect((await fetch(`${url}/api/me`)).status).toBe(401);
+      expect(await (await fetch(url)).text()).toBe("desktop-web-root");
       await vi.waitFor(() => {
         expect(requested).toContain("/index.json");
       });

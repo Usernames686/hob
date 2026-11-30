@@ -1,119 +1,190 @@
-// 生成 PWA 图标：把 hob 火苗（12×12 像素画）画成 SVG，用系统 Chrome headless 截图成 PNG。
-// 不加依赖：node scripts/make-icons.mjs（出图提交进仓库，部署时不用跑）
-// 火苗和界面里的头像是同一份（shared/sprites.ts 的 FLAME），这里抄了一份，改了要一起改。
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+// 生成 Hob 页面与 PWA 静态图标：主助手「小黑」（纯黑圆球 + 双白椭圆眼）。
+// 零外部依赖（纯 Node + zlib 抗锯齿光栅化）：node scripts/make-icons.mjs
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const outDir = join(root, "web", "public", "icons");
+const publicDir = join(root, "web", "public");
+const outDir = join(publicDir, "icons");
 
-const hob = {
-  bg: "#ffe6d3",
-  pal: { k: "#40261a", o: "#ff7a2e", y: "#ffcf4a", e: "#40261a" },
-  rows: [
-    "......k.....",
-    ".....kok....",
-    ".....kook...",
-    "..k.koook...",
-    ".kokoooook..",
-    ".kooooooook.",
-    "kooyyyyyyook",
-    "koyyeyyeyyok",
-    "koyyeyyeyyok",
-    "koyyyyyyyyok",
-    ".kooyyyyook.",
-    "..kkkkkkkk..",
-  ],
-};
-const size = 12; // 精灵是 12×12
-
-/**
- * 一张图标：px 是画布边长，cell 是精灵每一格画多少像素（整数，像素画才不糊），
- * 底色是精灵的底色往下稍微加深一点的渐变。
- */
-function svg(px, cell) {
-  const draw = size * cell;
-  const offset = Math.round((px - draw) / 2);
-  const rects = [];
-  hob.rows.forEach((row, y) =>
-    [...row].forEach((ch, x) => {
-      if (ch === ".") return;
-      rects.push(`<rect x="${offset + x * cell}" y="${offset + y * cell}" width="${cell}" height="${cell}" fill="${hob.pal[ch] ?? "transparent"}"/>`);
-    }),
-  );
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${px} ${px}" width="${px}" height="${px}" shape-rendering="crispEdges">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff0e4"/><stop offset="1" stop-color="${hob.bg}"/></linearGradient></defs>
-<rect width="${px}" height="${px}" fill="url(#bg)"/>
-${rects.join("")}
-</svg>`;
-}
-
-function chromePath() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "google-chrome",
-    "google-chrome-stable",
-    "chromium",
-    "chromium-browser",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (candidate.includes("/")) {
-      if (existsSync(candidate)) return candidate;
-      continue;
-    }
-    const found = spawnSync("which", [candidate], { encoding: "utf8" });
-    if (found.status === 0 && found.stdout.trim()) return found.stdout.trim();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
   }
-  throw new Error("找不到 Chrome：装一个，或用 CHROME_PATH 指定路径");
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+
+function encodeRgbaPng(width, height, rgba) {
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 4 + 1)] = 0;
+    rgba.copy(raw, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw, { level: 9 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** 将单张 32×32 PNG 封装为标准 ICO 文件（供直接请求 /favicon.ico 的浏览器使用）。 */
+function pngToIco(pngBuf, size = 32) {
+  const header = Buffer.alloc(22);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(1, 4);
+  header.writeUInt8(size >= 256 ? 0 : size, 6);
+  header.writeUInt8(size >= 256 ? 0 : size, 7);
+  header.writeUInt8(0, 8);
+  header.writeUInt8(0, 9);
+  header.writeUInt16LE(1, 10);
+  header.writeUInt16LE(32, 12);
+  header.writeUInt32LE(pngBuf.length, 14);
+  header.writeUInt32LE(22, 18);
+  return Buffer.concat([header, pngBuf]);
+}
+
+/** Alpha 合成（src over dst，非预乘 0..1）。 */
+function over(dst, src) {
+  const outA = src[3] + dst[3] * (1 - src[3]);
+  if (outA <= 0) return [0, 0, 0, 0];
+  return [
+    (src[0] * src[3] + dst[0] * dst[3] * (1 - src[3])) / outA,
+    (src[1] * src[3] + dst[1] * dst[3] * (1 - src[3])) / outA,
+    (src[2] * src[3] + dst[2] * dst[3] * (1 - src[3])) / outA,
+    outA,
+  ];
 }
 
 /**
- * 每个尺寸：画布边长 + 每格像素。火苗约占画布的四分之三；
- * maskable 要整个落在中间 80% 的安全圆里（12×24=288，对角线 407 < 410）。
+ * 渲染小黑（sphere:black）静态图：
+ * - transparent=true 用于浏览器 favicon（纯黑圆球 + 双白椭圆眼 + 一圈极细亮描边兼顾深色标签栏）；
+ * - transparent=false 用于应用与 PWA 图标（柔和浅灰白渐变底 + 轻投影 + 小黑圆球）。
  */
+function renderXiaoheiPng(px, { ratio, transparent = false, shadow = false }) {
+  const samples = px <= 64 ? 6 : 4;
+  const rgba = Buffer.alloc(px * px * 4);
+  const cx = px / 2;
+  const cy = px / 2;
+  const r = (px * ratio) / 2;
+  const rimWidth = transparent ? Math.max(1, px * 0.032) : 0;
+  const bodyR = r - rimWidth;
+  const eyeScale = bodyR / 104;
+  const eyeHalfW = 10.5 * eyeScale;
+  const eyeHalfH = 24 * eyeScale;
+  const eyeGap = 22 * eyeScale;
+  const eyeCy = cy - 2 * eyeScale;
+  const eyeStraight = Math.max(0, eyeHalfH - eyeHalfW);
+
+  const shadowCy = cy + px * 0.032;
+  const shadowSpread = px * 0.09;
+
+  const inPill = (x, y, px0, py0) => {
+    const dx = Math.abs(x - px0);
+    const dy = Math.max(0, Math.abs(y - py0) - eyeStraight);
+    return dx * dx + dy * dy <= eyeHalfW * eyeHalfW;
+  };
+
+  for (let y = 0; y < px; y++) {
+    for (let x = 0; x < px; x++) {
+      let accR = 0;
+      let accG = 0;
+      let accB = 0;
+      let accA = 0;
+
+      for (let sy = 0; sy < samples; sy++) {
+        for (let sx = 0; sx < samples; sx++) {
+          const ux = x + (sx + 0.5) / samples;
+          const uy = y + (sy + 0.5) / samples;
+
+          let col;
+          if (transparent) {
+            col = [0, 0, 0, 0];
+          } else {
+            const t = uy / px;
+            col = [
+              (255 + (238 - 255) * t) / 255,
+              (255 + (240 - 255) * t) / 255,
+              (255 + (244 - 255) * t) / 255,
+              1,
+            ];
+            if (shadow) {
+              const sd = Math.hypot(ux - cx, uy - shadowCy) - bodyR * 0.96;
+              if (sd < shadowSpread) {
+                const u = Math.max(0, 1 - Math.max(0, sd) / shadowSpread);
+                col = over(col, [0, 0, 0, 0.16 * u * u]);
+              }
+            }
+          }
+
+          const dist = Math.hypot(ux - cx, uy - cy);
+          if (transparent && dist <= r && dist > bodyR) {
+            col = over(col, [1, 1, 1, 0.28]);
+          }
+          if (dist <= bodyR) {
+            const isEye = inPill(ux, uy, cx - eyeGap, eyeCy) || inPill(ux, uy, cx + eyeGap, eyeCy);
+            col = isEye
+              ? [1, 1, 1, 1]
+              : [9 / 255, 9 / 255, 11 / 255, 1];
+          }
+
+          accR += col[0] * col[3];
+          accG += col[1] * col[3];
+          accB += col[2] * col[3];
+          accA += col[3];
+        }
+      }
+
+      const n = samples * samples;
+      const a = accA / n;
+      const idx = (y * px + x) * 4;
+      if (a > 0) {
+        rgba[idx] = Math.round(Math.min(1, accR / accA) * 255);
+        rgba[idx + 1] = Math.round(Math.min(1, accG / accA) * 255);
+        rgba[idx + 2] = Math.round(Math.min(1, accB / accA) * 255);
+        rgba[idx + 3] = Math.round(Math.min(1, a) * 255);
+      }
+    }
+  }
+
+  return encodeRgbaPng(px, px, rgba);
+}
+
 const TARGETS = [
-  { file: "icon-192.png", px: 192, cell: 12 },
-  { file: "icon-512.png", px: 512, cell: 32 },
-  { file: "icon-maskable-512.png", px: 512, cell: 24 },
-  { file: "apple-touch-icon-180.png", px: 180, cell: 12 },
-  { file: "favicon-32.png", px: 32, cell: 2 },
+  { file: "icon-192.png", px: 192, ratio: 0.74, transparent: false, shadow: true },
+  { file: "icon-512.png", px: 512, ratio: 0.74, transparent: false, shadow: true },
+  { file: "icon-maskable-512.png", px: 512, ratio: 0.62, transparent: false, shadow: false },
+  { file: "apple-touch-icon-180.png", px: 180, ratio: 0.74, transparent: false, shadow: true },
+  { file: "favicon-32.png", px: 32, ratio: 0.94, transparent: true, shadow: false },
 ];
 
-const chrome = chromePath();
-const work = mkdtempSync(join(tmpdir(), "hob-icons-"));
 mkdirSync(outDir, { recursive: true });
-try {
-  for (const target of TARGETS) {
-    const html = join(work, `${target.file}.html`);
-    writeFileSync(
-      html,
-      `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;background:${hob.bg}}svg{display:block;width:100vw;height:100vh}</style>${svg(target.px, target.cell)}`,
-    );
-    const png = join(outDir, target.file);
-    const shot = spawnSync(
-      chrome,
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--no-sandbox",
-        "--force-device-scale-factor=1",
-        `--window-size=${target.px},${target.px}`,
-        "--virtual-time-budget=1500",
-        `--screenshot=${png}`,
-        pathToFileURL(html).href,
-      ],
-      { encoding: "utf8" },
-    );
-    if (shot.status !== 0 || !existsSync(png)) {
-      throw new Error(`截 ${target.file} 失败：${shot.stderr?.trim() || shot.stdout?.trim() || "没有输出"}`);
-    }
-    console.log(`${target.file} ${target.px}×${target.px}`);
+for (const target of TARGETS) {
+  const png = renderXiaoheiPng(target.px, target);
+  writeFileSync(join(outDir, target.file), png);
+  console.log(`${target.file} ${target.px}×${target.px} (${png.length}B)`);
+  if (target.file === "favicon-32.png") {
+    const ico = pngToIco(png, 32);
+    writeFileSync(join(publicDir, "favicon.ico"), ico);
+    console.log(`favicon.ico 32×32 (${ico.length}B)`);
   }
-} finally {
-  rmSync(work, { recursive: true, force: true });
 }

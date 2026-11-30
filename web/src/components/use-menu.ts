@@ -47,7 +47,7 @@ export function useMenu(align: "left" | "right" = "right") {
     const below = anchor.bottom + 6 + rect.height <= window.innerHeight - 8;
     box.current.style.top = `${below ? anchor.bottom + 6 : Math.max(8, anchor.top - rect.height - 6)}px`;
     box.current.style.transformOrigin = `${below ? "top" : "bottom"} ${align}`;
-  });
+  }, [menu, align]);
   useEffect(() => {
     if (!menu) return;
     const outside = (e: PointerEvent) => {

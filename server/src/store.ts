@@ -1048,7 +1048,7 @@ export class Store {
       id: "hob",
       name: "Hob",
       duty: "主助手",
-      sprite: "hob",
+      sprite: "sphere",
       primary: true,
       pinned: true,
       hidden: false,

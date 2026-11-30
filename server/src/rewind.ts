@@ -1,7 +1,35 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { newId } from "./ids.ts";
+
+const MAX_REWIND_BACKUPS = 20;
+
+function isBeforeTimestamp(ts: string, before: string): boolean {
+  const a = Date.parse(ts);
+  const b = Date.parse(before);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a < b;
+  return ts < before;
+}
+
+function pruneRewindBackups(backupPath: string): void {
+  try {
+    const dir = dirname(backupPath);
+    const file = basename(backupPath);
+    const match = /^(.+?)\.\d{4}-\d{2}-\d{2}T.+\.bak$/.exec(file);
+    if (!match) return;
+    const prefix = `${match[1]}.`;
+    const matches = readdirSync(dir)
+      .filter((name) => name.startsWith(prefix) && name.endsWith(".bak"))
+      .sort()
+      .reverse();
+    for (const stale of matches.slice(MAX_REWIND_BACKUPS)) {
+      rmSync(join(dir, stale), { force: true });
+    }
+  } catch {
+    // 清理旧备份失败不影响回退主流程
+  }
+}
 
 export function readSessionFile(file: string): { header: SessionHeader | null; entries: SessionEntry[] } {
   let header: SessionHeader | null = null;
@@ -34,7 +62,7 @@ export function keepSessionEntries(entries: SessionEntry[], keep: (entry: Sessio
 export function rewindSession(file: string, before: string): { change?: { file: string; lines: unknown[] }; lastTimestamp?: string } {
   const { header, entries } = readSessionFile(file);
   if (!header) return {};
-  const kept = keepSessionEntries(entries, (entry) => entry.timestamp < before);
+  const kept = keepSessionEntries(entries, (entry) => isBeforeTimestamp(entry.timestamp, before));
   return {
     ...(kept.length !== entries.length ? { change: { file, lines: [header, ...kept] } } : {}),
     lastTimestamp: kept.at(-1)?.timestamp,
@@ -62,12 +90,19 @@ export function writeRewindFiles(changes: { file: string; lines: unknown[] }[], 
       written.push(change);
     }
     saveState();
+    for (const { backup } of staged) {
+      if (backup) pruneRewindBackups(backup);
+    }
   } catch (error) {
     for (const { file, tmp, backup } of written.reverse()) {
-      if (backup) {
-        copyFileSync(backup, tmp);
-        renameSync(tmp, file);
-      } else rmSync(file, { force: true });
+      try {
+        if (backup) {
+          copyFileSync(backup, tmp);
+          renameSync(tmp, file);
+        } else rmSync(file, { force: true });
+      } catch {
+        // 尽量恢复其余已写入文件
+      }
     }
     throw error;
   } finally {

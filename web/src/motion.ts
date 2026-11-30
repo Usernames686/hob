@@ -37,18 +37,19 @@ export function flashItem(row: HTMLElement, scroll = true) {
   window.setTimeout(() => target.classList.remove("quote-flash"), 1100);
 }
 
-/** show 变 false 之后再多留 ms，用来播退场。 */
+/** show 变 false 之后再多留 ms，用来播退场；show 为 true 时当帧同步挂载，不拖到下一帧。 */
 export function useLeave(show: boolean, ms = 180): { mounted: boolean; leaving: boolean } {
-  const [mounted, setMounted] = useState(show);
+  const [staying, setStaying] = useState(show);
   useEffect(() => {
     if (show) {
-      setMounted(true);
+      setStaying(true);
       return;
     }
-    const t = window.setTimeout(() => setMounted(false), ms);
+    const t = window.setTimeout(() => setStaying(false), ms);
     return () => window.clearTimeout(t);
   }, [show, ms]);
-  return { mounted, leaving: mounted && !show };
+  const mounted = show || staying;
+  return { mounted, leaving: !show && staying };
 }
 
 export interface Row<T> {

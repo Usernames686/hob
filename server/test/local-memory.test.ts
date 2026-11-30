@@ -289,6 +289,22 @@ describe("本地记忆 HTTP 接口", () => {
       const delDaily = await req(`/api/memory/entries/${encodeURIComponent(dailyView.daily[0]!.id)}?target=daily&date=2026-11-26`, "DELETE");
       expect(delDaily.status).toBe(200);
       expect(((await delDaily.json()) as { dailyDates: string[] }).dailyDates).toEqual([]);
+
+      // 正文包含 pi-memory 元数据注释行时不应在重新读取后被拆成多条
+      const embeddedRes = await req("/api/memory/entries", "POST", {
+        target: "long_term",
+        text: "第一行\n<!-- 2026-01-01 00:00:00 [fake] -->\n第二行",
+      });
+      expect(embeddedRes.status).toBe(200);
+      const embeddedView = (await embeddedRes.json()) as { longTerm: { text: string }[] };
+      expect(embeddedView.longTerm).toHaveLength(1);
+
+      // 传入 dailyDate 时，增删长期记忆保持原 dailyDate 视图
+      writeFileSync(join(dailyDir, "2026-11-20.md"), "<!-- 2026-11-20 09:00:00 [user] -->\n旧日志\n", "utf8");
+      writeFileSync(join(dailyDir, "2026-11-28.md"), "<!-- 2026-11-28 09:00:00 [user] -->\n新日志\n", "utf8");
+      const keepDateRes = await req("/api/memory/entries", "POST", { target: "long_term", text: "保持日期", dailyDate: "2026-11-20" });
+      expect(keepDateRes.status).toBe(200);
+      expect(await keepDateRes.json()).toMatchObject({ dailyDate: "2026-11-20" });
     } finally {
       hob.close();
     }

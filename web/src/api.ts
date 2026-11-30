@@ -11,8 +11,6 @@ import type {
   AssistantTopicSummary,
   CreateAssistantBody,
   Bootstrap,
-  ClaudeCodeSettings,
-  ClaudeCodeView,
   DiscoveredModels,
   Draft,
   DesktopScreen,
@@ -155,17 +153,16 @@ export interface HobApi {
   models(): Promise<ModelsView>;
   putSettings(revision: number, patch: SettingsPatch): Promise<SettingsFile>;
   providers(): Promise<ProvidersView>;
-  claude(): Promise<ClaudeCodeView>;
-  saveClaude(revision: number, claude: ClaudeCodeSettings): Promise<ClaudeCodeView>;
   putProvider(id: string, body: unknown): Promise<ProvidersView>;
   putThinking(body: ModelThinkingPatch): Promise<ModelThinkingSaved>;
   deleteProvider(id: string): Promise<ProvidersView>;
-  testProvider(body: { kind: "builtin" | "custom"; id?: string; api?: string; baseUrl?: string; apiKey?: string }): Promise<void>;
+  testProvider(body: { kind: "builtin" | "custom"; id?: string; api?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string> }): Promise<void>;
   discoverProvider(body: {
     api: string;
     baseUrl: string;
     apiKey?: string;
     id?: string;
+    headers?: Record<string, string>;
   }): Promise<DiscoveredModels>;
   providersImport(): Promise<ProviderImportView>;
   importProviders(ids: string[]): Promise<ProvidersView>;
@@ -244,10 +241,10 @@ export interface HobApi {
   loreImport(): Promise<LoreImportView>;
   importLore(): Promise<MemoryConfig>;
   memoryEntries(date?: string): Promise<LocalMemoryView>;
-  addMemoryEntry(body: { target: "long_term" | "scratchpad"; text: string }): Promise<LocalMemoryView>;
-  updateMemoryEntry(id: string, body: { target: "long_term" | "scratchpad"; text?: string; done?: boolean }): Promise<LocalMemoryView>;
+  addMemoryEntry(body: { target: "long_term" | "scratchpad"; text: string; dailyDate?: string }): Promise<LocalMemoryView>;
+  updateMemoryEntry(id: string, body: { target: "long_term" | "scratchpad"; text?: string; done?: boolean; dailyDate?: string }): Promise<LocalMemoryView>;
   deleteMemoryEntry(id: string, target: "long_term" | "scratchpad" | "daily", date?: string): Promise<LocalMemoryView>;
-  clearDoneScratchpad(): Promise<LocalMemoryView>;
+  clearDoneScratchpad(date?: string): Promise<LocalMemoryView>;
   items(assistantId: string, before?: string): Promise<ItemsPage>;
   exportAssistant(assistantId: string, topicId?: string): Promise<ExportedMarkdown>;
   profile(assistantId: string): Promise<Profile>;
@@ -381,8 +378,6 @@ export const realApi: HobApi = {
   models: () => req<ModelsView>("/api/models"),
   putSettings: (revision, patch) => req<SettingsFile>("/api/settings", json({ revision, patch }, "PUT")),
   providers: () => req<ProvidersView>("/api/providers"),
-  claude: () => req<ClaudeCodeView>("/api/claude"),
-  saveClaude: (revision, claude) => req<ClaudeCodeView>("/api/claude", json({ revision, claude }, "PUT")),
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
@@ -484,7 +479,7 @@ export const realApi: HobApi = {
       `/api/memory/entries/${encodeURIComponent(id)}?target=${encodeURIComponent(target)}${date ? `&date=${encodeURIComponent(date)}` : ""}`,
       { method: "DELETE" },
     ),
-  clearDoneScratchpad: () => req<LocalMemoryView>("/api/memory/scratchpad/clear-done", { method: "POST" }),
+  clearDoneScratchpad: (date) => req<LocalMemoryView>(`/api/memory/scratchpad/clear-done${date ? `?date=${encodeURIComponent(date)}` : ""}`, { method: "POST" }),
   items: (assistantId, before) =>
     req<ItemsPage>(
       `/api/assistants/${encodeURIComponent(assistantId)}/items?limit=60${

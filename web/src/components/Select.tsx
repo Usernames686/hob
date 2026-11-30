@@ -22,7 +22,7 @@ export function Select({ value, onChange, options, disabled, className, title, d
     setOpen(true);
   };
   useLayoutEffect(() => {
-    if (!open || !trigger.current || !popup.current) return;
+    if (!open || !leave.mounted || !trigger.current || !popup.current) return;
     const rect = trigger.current.getBoundingClientRect();
     // 选项的字和按钮上的字左边对齐：减去按钮内边距，补上列表外框和选项的内边距
     const inset = parseFloat(getComputedStyle(trigger.current).paddingLeft) || 0;
@@ -36,17 +36,39 @@ export function Select({ value, onChange, options, disabled, className, title, d
     const maxHeight = Math.max(0, up ? above : below);
     const preferredLeft = align === "right" ? rect.right - width : rect.left - shift;
     setPosition({ left: Math.max(8, Math.min(preferredLeft, window.innerWidth - width - 8)), top: up ? Math.max(8, rect.top - Math.min(height, maxHeight) - 4) : rect.bottom + 4, width, maxHeight });
-  }, [open]);
+  }, [open, leave.mounted, options.length, align, minPopupWidth]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) close(); };
     const dismiss = (event: Event) => { if (!popup.current?.contains(event.target as Node)) close(); };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
     document.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", onEscape, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", dismiss, true);
-    return () => { document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", dismiss); window.removeEventListener("scroll", dismiss, true); };
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", onEscape, true);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("scroll", dismiss, true);
+    };
   }, [open]);
-  useEffect(() => { if (open && active >= 0) popup.current?.querySelectorAll<HTMLElement>('[role="option"]')[active]?.scrollIntoView?.({ block: "nearest" }); }, [open, active]);
+  useEffect(() => {
+    if (!open || active < 0 || !popup.current) return;
+    const box = popup.current;
+    const item = box.querySelectorAll<HTMLElement>('[role="option"]')[active];
+    if (!item) return;
+    // 只滚弹层自身，避免 scrollIntoView 连带滚外层容器导致 scroll 监听器误关下拉
+    const top = item.offsetTop;
+    const bottom = top + item.offsetHeight;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }, [open, active]);
   const move = (direction: number, start = active) => {
     for (let i = start + direction; i >= 0 && i < options.length; i += direction) if (!options[i].disabled) { setActive(i); break; }
   };

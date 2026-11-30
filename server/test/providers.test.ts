@@ -373,4 +373,67 @@ describe("引擎目录", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("支持单模型协议覆盖、内置服务商自定义地址和自定义请求头透传", async () => {
+    const seenHeaders: Record<string, string>[] = [];
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      seenHeaders.push((init?.headers as Record<string, string>) ?? {});
+      return new Response(JSON.stringify({ data: [{ id: "gpt-5" }, { id: "claude-sonnet-4-5" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const hob = makeHob({}, { fetchImpl });
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const cookie = await signIn(app);
+
+      // 1. 自定义服务商：provider 默认 openai-completions，但单个模型覆盖为 anthropic-messages + 自定义 headers
+      const putCustom = await app.request("/api/providers/relay", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "聚合中转",
+          api: "openai-completions",
+          baseUrl: "https://relay.example.com/v1",
+          key: "sk-relay",
+          extra: { headers: { "X-Title": "Hob", "HTTP-Referer": "https://hob.local" } },
+          models: [
+            { id: "gpt-5", api: "openai-responses", reasoning: true, input: ["text", "image"] },
+            { id: "claude-sonnet-4-5", api: "anthropic-messages", baseUrl: "https://relay.example.com", reasoning: true },
+          ],
+        }),
+      });
+      expect(putCustom.status).toBe(200);
+      const runtime = await hob.runtime.pi.runtime();
+      expect(runtime.getModel("relay", "gpt-5")?.api).toBe("openai-responses");
+      expect(runtime.getModel("relay", "claude-sonnet-4-5")).toMatchObject({
+        api: "anthropic-messages",
+        baseUrl: "https://relay.example.com",
+      });
+
+      // 2. discover 自动带上已保存的自定义 headers
+      const disc = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ id: "relay", api: "openai-completions", baseUrl: "https://relay.example.com/v1" }),
+      });
+      expect(disc.status).toBe(200);
+      expect(seenHeaders[0]).toMatchObject({ "X-Title": "Hob", "HTTP-Referer": "https://hob.local" });
+
+      // 3. 内置服务商支持自定义代理 baseUrl，写入 engine/models.json
+      const putBuiltin = await app.request("/api/providers/deepseek", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ kind: "builtin", key: "sk-ds", baseUrl: "https://proxy.example.com/deepseek/v1/" }),
+      });
+      expect(putBuiltin.status).toBe(200);
+      const modelsJson = JSON.parse(readFileSync(hob.runtime.pi.modelsPath, "utf8")) as { providers: Record<string, { baseUrl?: string }> };
+      expect(modelsJson.providers.deepseek?.baseUrl).toBe("https://proxy.example.com/deepseek/v1");
+    } finally {
+      hob.close();
+    }
+  });
 });

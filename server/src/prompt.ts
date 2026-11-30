@@ -175,8 +175,11 @@ export function assistantTopicSection(topics: AssistantTopic[]): string {
 /** 主助手的「助手」一节最后一段：助手、群、话题能直接改，判断什么时候改。 */
 export const ADMIN_LINE = "助手、群和话题，你都能直接创建和修改，和用户在界面上操作一样。用户要你修改的，直接修改，完成后说一句修改了什么。你自己觉得该修改的，比如同类的事反复出现又没有合适的助手管、某个群缺了该在的成员，先跟用户说你的想法，用户同意了再修改。归档助手和群、助手能用的能力（运行命令、修改文件、生成图片），由用户在界面上操作。";
 
-/** 普通助手的「助手」一节最后一段。 */
-export const MEMBER_ADMIN_LINE = "助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责和补充提示词，用户要你修改就修改。别的助手和群的资料由主助手 Hob 或用户来修改；归档助手和群、助手能用的能力，由用户在界面上操作。";
+/** 普通助手的「助手」一节最后一段（动态带入主助手当前名字）。 */
+export function memberAdminLine(primaryName = "Hob"): string {
+  return `助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责、补充提示词和头像，用户要你修改就修改。别的助手和群的资料由主助手「${primaryName}」或用户来修改；归档助手和群、助手能用的能力、为已有助手开启多话题，由用户在界面上操作。`;
+}
+export const MEMBER_ADMIN_LINE = memberAdminLine();
 
 /** 主助手建群时怎么挑群主：接在 ADMIN_LINE 后面。 */
 export const OWNER_PICK_LINE = "创建群时选择最能统筹的当群主：群主接没点名的消息和群里的定时任务，安排成员，最后给用户结论，要知道这件事要完成什么、能够理解各个成员的任务。成员里有职责就是统筹这类事的，让它担任群主；成员各管一摊、没有谁能看到全局的，你自己进群当群主。";
@@ -331,10 +334,24 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     }
   }
   if (!group) {
+    const primaryAssistant = store.assistants().find((item) => item.primary);
+    const primaryName = primaryAssistant?.name ?? "Hob";
     lines.push("", "## 助手");
-    for (const other of others) lines.push(`- ${other.name}（${other.id}）：${other.duty}`);
-    if (others.length) lines.push("一件事明显归某个助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。");
-    lines.push(assistant.primary ? ADMIN_LINE : MEMBER_ADMIN_LINE);
+    for (const other of others) {
+      lines.push(
+        !assistant.primary && other.primary
+          ? `- ${other.name}（${other.id}，主助手）：${other.duty}`
+          : `- ${other.name}（${other.id}）：${other.duty}`,
+      );
+    }
+    if (others.length) {
+      lines.push(
+        assistant.primary
+          ? "一件事明显归某个助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。"
+          : `一件事明显归其他普通助手管，用 message_assistant 分派给它，由它负责到底，结果会回到你这里；需要主助手「${primaryName}」（${primaryAssistant?.id ?? "hob"}）接手、协调或修改其他助手时，不要用 message_assistant，直接用 hand_back 交回。分派出去以后就等它的结果，同一件事你这边不再另行分派任务，免得两边撞车。`,
+      );
+    }
+    lines.push(assistant.primary ? ADMIN_LINE : memberAdminLine(primaryName));
     if (others.length) lines.push(OWNER_PICK_LINE);
     // 群和话题现在什么样：不列话题，不列归档的群（归档的已经不在数据里）
     const groups = store.groups().filter((group) => !group.parentId);

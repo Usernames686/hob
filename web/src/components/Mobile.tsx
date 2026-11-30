@@ -30,7 +30,7 @@ export const MobileList = memo(function MobileList() {
   const updateVersion = availableVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
-  const drag = usePinDrag(pins, false, (row) => row.kind === "group" || !row.a.primary);
+  const drag = usePinDrag(pins, false, () => true);
   const layout = pinLayout(pins.length);
 
   return (

@@ -175,7 +175,7 @@ export class GroupManager {
   /** gid → 停止代数：按了停止以后，排队里的回合和回复里的 @ 都不再继续 */
   private epochs = new Map<string, number>();
   private activeWaves = new Map<string, Set<Wave>>();
-  private pausedQueues = new Map<string, { triggerId: string; targets: string[]; participated: string[]; allReply: boolean }[]>();
+  private pausedQueues = new Map<string, { entries: Wave["routeQueue"]; allReply?: { triggerId: string; participated: string[] } }[]>();
   private pausing = new Map<string, Promise<void>>();
   private rewinding = new Map<string, Promise<RewindResult | undefined>>();
   /** 正在往主助手的对话送结论的话题 */
@@ -231,8 +231,18 @@ export class GroupManager {
   private queueOf(group: Group): GroupSummary["queue"] {
     const paused = this.pausedQueues.get(group.id);
     if (paused) {
-      const pending = [...new Set(paused.flatMap((q) => q.targets.filter((id) => !q.participated.includes(id) && group.members.includes(id))))];
-      return { pending, paused: true };
+      const pending = new Set<string>();
+      for (const q of paused) {
+        for (const entry of q.entries) {
+          if (group.members.includes(entry.assistantId)) pending.add(entry.assistantId);
+        }
+        if (q.allReply) {
+          for (const id of group.members) {
+            if (!q.allReply.participated.includes(id)) pending.add(id);
+          }
+        }
+      }
+      return { pending: [...pending], paused: true };
     }
     const pending = new Set<string>();
     for (const wave of this.activeWaves.get(group.id) ?? []) {
@@ -808,9 +818,17 @@ export class GroupManager {
     this.publish(gid);
     if (control === "pause" && (this.activeWaves.has(gid) || this.pausedQueues.has(gid))) {
       const active = this.activeWaves.get(gid);
-      const queued = [...(this.pausedQueues.get(gid) ?? []), ...[...(active ?? [])].flatMap((wave) => wave.pending > 0 && wave.routeTargets?.length
-        ? [{ triggerId: wave.allReply?.triggerId ?? item.id, targets: wave.routeTargets, participated: [...wave.started], allReply: Boolean(wave.allReply) }]
-        : [])];
+      const snapshot = [...(active ?? [])].flatMap((wave) => {
+        if (wave.stopped) return [];
+        const entries = wave.routeQueue.map((entry) => ({ ...entry }));
+        const allReply = wave.allReply
+          ? { triggerId: wave.allReply.triggerId, participated: [...new Set([...wave.allReply.participated, ...wave.started])] }
+          : undefined;
+        const hasAllRemaining = Boolean(allReply && group.members.some((id) => !allReply.participated.includes(id)));
+        if (!entries.length && !hasAllRemaining) return [];
+        return [{ entries, ...(hasAllRemaining ? { allReply } : {}) }];
+      });
+      const queued = [...(this.pausedQueues.get(gid) ?? []), ...snapshot];
       const pausing = (async () => {
         await this.stop(gid, group);
         if (queued.length) this.pausedQueues.set(gid, queued);
@@ -898,6 +916,15 @@ export class GroupManager {
     this.pausedQueues.delete(gid);
     const epoch = this.epochs.get(gid) ?? 0;
     for (const queue of queues) {
+      const entries = queue.entries.filter((entry) => group.members.includes(entry.assistantId)).map((entry) => ({ ...entry }));
+      const allReply = queue.allReply ? { triggerId: queue.allReply.triggerId, epoch, participated: new Set(queue.allReply.participated) } : undefined;
+      const routeTargets = [
+        ...new Set([
+          ...entries.map((entry) => entry.assistantId),
+          ...(allReply ? group.members.filter((id) => !allReply.participated.has(id)) : []),
+        ]),
+      ];
+      if (!routeTargets.length) continue;
       const wave: Wave = {
         turns: 0,
         stopped: false,
@@ -905,10 +932,10 @@ export class GroupManager {
         epoch,
         userInitiated: true,
         bypassBusy: true,
-        routeTargets: queue.targets,
-        started: new Set(queue.participated),
-        routeQueue: queue.allReply ? [] : queue.targets.filter((target) => !queue.participated.includes(target)).map((assistantId) => ({ assistantId, triggerId: queue.triggerId })),
-        ...(queue.allReply ? { allReply: { triggerId: queue.triggerId, epoch, participated: new Set(queue.participated) } } : {}),
+        routeTargets,
+        started: new Set(queue.allReply?.participated ?? []),
+        routeQueue: entries,
+        ...(allReply ? { allReply } : {}),
       };
       this.trackWave(gid, wave);
       this.advanceWave(gid, wave);
@@ -989,10 +1016,11 @@ export class GroupManager {
       const reactions = Object.fromEntries(Object.entries(state.reactions ?? {}).filter(([id]) => keptIds.has(id)));
       const last = kept.at(-1);
       this.runtime.router.forgetGroup(gid);
+      const readAt = state.readAt && last ? (state.readAt > last.at ? last.at : state.readAt) : undefined;
       writeRewindFiles(changes, () => this.store.saveGroupState(gid, {
         seen,
         reactions,
-        ...(state.readAt && (!last || state.readAt > last.at) ? { readAt: last?.at } : {}),
+        ...(readAt ? { readAt } : {}),
       }));
       const removedQuestions = new Set(all.slice(cut).flatMap((item) => item.kind === "question" ? [item.approvalId] : []));
       for (const approval of this.store.approvals()) {
@@ -1104,7 +1132,10 @@ export class GroupManager {
       const next = wave.routeQueue.shift();
       if (group && next) {
         wave.pending = 1;
-        void this.callTurn(gid, group, next, wave, true);
+        void this.callTurn(gid, group, next, wave, true).catch(() => {
+          wave.pending = Math.max(0, wave.pending - 1);
+          this.advanceWave(gid, wave);
+        });
         this.publish(gid);
         return;
       }

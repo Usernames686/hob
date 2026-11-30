@@ -20,9 +20,9 @@ function openItem(item: AwayDigestItem) {
   if (item.jobId) openJob(item.jobId);
 }
 
-export function AwayDigest({ compact = false }: { compact?: boolean }) {
+export function AwayDigest({ compact = false, items: providedItems }: { compact?: boolean; items?: AwayDigestItem[] }) {
   const s = useAppSelect(pickDigest, shallow);
-  const items = collectAwayDigest(s, s.awayDismissedAt);
+  const items = providedItems ?? collectAwayDigest(s, s.awayDismissedAt);
   if (!items.length) return null;
   const title = t("你离开时办完的事");
   return (

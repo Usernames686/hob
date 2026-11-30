@@ -1,5 +1,6 @@
 // 从消息或系统分享一键沉淀到「长期记忆」或「知识库」的轻弹窗。
 import { useEffect, useState } from "react";
+import { suggestArtifactTitleAndName } from "../../../shared/export-markdown.ts";
 import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
 import {
@@ -13,16 +14,6 @@ import {
 import { DialogShell } from "./DialogShell.tsx";
 
 const MAX_MEMORY_CHARS = 20_000;
-
-function suggestNoteFilename(markdownText: string, fallbackTitle: string): { title: string; name: string } {
-  const fallback = fallbackTitle.trim() || "note";
-  const lead = markdownText.split(/\r?\n/)
-    .map((line) => line.replace(/^[\s#>*\-+\d.)\]]+/, "").trim())
-    .find(Boolean) ?? fallback;
-  const title = [...lead].slice(0, 32).join("").trim() || fallback;
-  const base = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").replace(/\s+/g, "-").replace(/^-+|-+$/g, "");
-  return { title, name: `${base || "note"}.md` };
-}
 
 export function SaveMemoryDialog({ initialText, onClose }: { initialText: string; onClose: () => void }) {
   const [text, setText] = useState(() => initialText.trim());
@@ -50,6 +41,7 @@ export function SaveMemoryDialog({ initialText, onClose }: { initialText: string
     <DialogShell
       label={title}
       title={title}
+      dismissible={!busy}
       onClose={() => { if (!busy) onClose(); }}
       onSubmit={(event) => { event.preventDefault(); void submit(); }}
       actions={
@@ -101,7 +93,7 @@ export function SaveKnowledgeDialog({
   const collections = s.knowledge.collections;
   const loaded = s.knowledge.collectionsLoaded;
   const hasText = Boolean(initialText?.trim());
-  const suggestion = hasText ? suggestNoteFilename(initialText ?? "", fallbackName || t("笔记")) : null;
+  const suggestion = hasText ? suggestArtifactTitleAndName(initialText ?? "", fallbackName || t("笔记"), 32) : null;
   const [filename, setFilename] = useState(() => suggestion?.name ?? "");
   const [content, setContent] = useState(() => (initialText ?? "").trim());
   const [collectionId, setCollectionId] = useState<string>(() => collections[0]?.id ?? "");
@@ -166,6 +158,7 @@ export function SaveKnowledgeDialog({
     <DialogShell
       label={title}
       title={title}
+      dismissible={!busy}
       onClose={() => { if (!busy) onClose(); }}
       onSubmit={(event) => { event.preventDefault(); void submit(); }}
       actions={

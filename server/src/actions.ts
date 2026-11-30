@@ -1,8 +1,7 @@
 import { assistantAbilities, assistantDetails, assistantGreeting, assistantNameError, assistantNameTaken, manualAssistantSprite } from "../../shared/assistant-create.ts";
 import { t } from "../../shared/i18n.ts";
-import { parsePetDirect } from "../../shared/pet.ts";
+import { distinctPetSprite, parsePetDirect } from "../../shared/pet.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
-import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, CreateAssistantBody, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -723,9 +722,7 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     if (body.knowledge.some((item) => !collections.some((collection) => collection.id === item))) return { status: 400, body: { error: "知识库不存在。" } };
   }
   if (typeof body.sprite === "string" && body.sprite !== assistant.sprite && !parsePetDirect(body.sprite)) {
-    const parsed = parseSprite(body.sprite);
-    // custom 要有画法数据才收（画法在 prop 字段上，这里不改它）；否则渲染成空手火苗，不如拒绝
-    if (!parsed || (parsed.prop === "custom" && !assistant.prop)) return { status: 400, body: { error: "头像无效。" } };
+    return { status: 400, body: { error: "头像无效。" } };
   }
   let models;
   let abilities;
@@ -758,6 +755,9 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     ...(Array.isArray(body.knowledge) ? { knowledge: [...new Set(body.knowledge as string[])] } : {}),
   };
   // topics 只允许通过 /topic-mode 单向开启，PATCH 忽略该字段以保留原值
+  if (typeof body.sprite === "string" && body.sprite !== assistant.sprite && "prop" in next) {
+    delete (next as Assistant & { prop?: unknown }).prop;
+  }
   store.saveAssistant(next);
   // 工具说明和注册取决于模型及助手能力，变化后重开会话
   if (models || abilities) router.releaseSessions();
@@ -876,9 +876,8 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
     ...(typeof draft.instructions === "string" && draft.instructions.trim() ? { instructions: draft.instructions.trim() } : {}),
     ...(cwd ? { cwd } : {}),
     ...(topicsEnabled ? { topics: { enabledAt: now } } : {}),
-    // 和已有助手撞了头像就换个颜色（自画的图案各不相同，不算撞）
-    sprite: distinctSprite(draft.sprite, store.assistants().map((a) => a.sprite)),
-    ...(draft.prop ? { prop: draft.prop } : {}),
+    // 和已有助手撞了头像就换个颜色
+    sprite: distinctPetSprite(draft.sprite, store.assistants().map((a) => a.sprite)),
     primary: false,
     pinned: false,
     hidden: false,

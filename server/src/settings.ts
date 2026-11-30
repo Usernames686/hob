@@ -2,7 +2,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
-  ClaudeCodeSettings,
   MemoryConfig,
   MemoryProvider,
   ModelPick,
@@ -97,7 +96,6 @@ export function defaultSettings(timezone = systemTimezone(), models: ModelSettin
     image: { source: "off" },
     search: defaultSearch(),
     desktop: { url: "", enabled: false },
-    claude: { enabled: false, plan: "pro", executable: "" },
     work: { maxJobs: 2, jobStallMinutes: 15, routerStallMinutes: 6 },
     push: { email: "" },
   };
@@ -252,11 +250,6 @@ function normalize(raw: unknown, base: Settings): Settings {
     desktop: {
       url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
       enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
-    },
-    claude: {
-      enabled: input.claude?.enabled === true,
-      plan: input.claude?.plan === "max" ? "max" : "pro",
-      executable: typeof input.claude?.executable === "string" ? input.claude.executable.trim() : "",
     },
     skills: { disabled: Array.isArray(input.skills?.disabled) ? input.skills.disabled.filter((v): v is string => typeof v === "string") : (base.skills?.disabled ?? []) },
     work: {
@@ -421,7 +414,6 @@ export class SettingsStore {
         knowledge: current.knowledge,
         search: current.search,
         desktop: current.desktop,
-        claude: current.claude,
         skills: patch.skills ?? current.skills,
         providers: current.providers,
         work: { ...current.work, ...(patch.work ?? {}) },
@@ -450,14 +442,6 @@ export class SettingsStore {
     if (revision !== this.file.revision) return undefined;
     const next = checkEmbeddingSettings(embedding);
     this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, knowledge: { embedding: next } } };
-    this.write();
-    return this.get();
-  }
-
-  setClaude(revision: number, claude: ClaudeCodeSettings): SettingsFile | undefined {
-    if (revision !== this.file.revision) return undefined;
-    if (typeof claude.enabled !== "boolean" || (claude.plan !== "pro" && claude.plan !== "max") || typeof claude.executable !== "string") throw new Error("Claude Code 设置无效。");
-    this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, claude: { ...claude, executable: claude.executable.trim() } } };
     this.write();
     return this.get();
   }

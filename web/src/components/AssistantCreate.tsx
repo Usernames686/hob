@@ -6,12 +6,14 @@ import { Avatar } from "../sprites.tsx";
 import { createAssistant, newAssistant, useApp } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { PetPicker } from "./PetPicker.tsx";
+import { DirectoryField } from "./DirectoryField.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 
 export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
   const { assistants } = useApp();
   const [sprite, setSprite] = useState(() => distinctPetSprite(undefined, assistants.map((assistant) => assistant.sprite)));
   const [picking, setPicking] = useState(false);
+  const [cwd, setCwd] = useState("");
   const [more, setMore] = useState(false);
   const [abilities, setAbilities] = useState(() => assistantAbilities(undefined));
   const [topics, setTopics] = useState(false);
@@ -62,6 +64,7 @@ export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
       label={t("新建助手")}
       title={t("新建助手")}
       className="assistant-create"
+      dismissible={!busy}
       onSubmit={submit}
       onClose={() => { if (!busy) onClose(); }}
       actions={
@@ -115,10 +118,12 @@ export function NewAssistantDialog({ onClose }: { onClose: () => void }) {
 
         <Disclosure label={t("更多选项")} open={more} onToggle={() => setMore(!more)}>
           <div className="assistant-create-options">
-            <label className="gcreate-field">
-              <span>{t("工作目录（可选）")}</span>
-              <input name="cwd" spellCheck={false} placeholder={t("如 /workspace/app，创建后不可修改")} />
-            </label>
+            <div className="gcreate-field">
+              <label htmlFor="assistant-create-cwd">{t("工作目录（可选）")}</label>
+              <DirectoryField onPick={setCwd}>
+                <input id="assistant-create-cwd" name="cwd" spellCheck={false} value={cwd} onChange={e => setCwd(e.target.value)} placeholder={t("如 /workspace/app，创建后不可修改")} />
+              </DirectoryField>
+            </div>
             <label className="gcreate-field">
               <span>{t("多话题模式")}</span>
               <input

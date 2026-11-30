@@ -72,6 +72,17 @@ function checkBaseUrl(raw: string): string {
   return baseUrl;
 }
 
+function checkHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const headers: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim();
+    if (!name || typeof value !== "string") continue;
+    headers[name] = value.trim();
+  }
+  return Object.keys(headers).length ? headers : undefined;
+}
+
 function checkModelList(raw: unknown): ProviderModelSetting[] {
   if (!Array.isArray(raw) || !raw.length) throw new Error("兼容接口至少需要一个模型。");
   const models: ProviderModelSetting[] = [];
@@ -83,6 +94,12 @@ function checkModelList(raw: unknown): ProviderModelSetting[] {
     if (seen.has(id)) throw new Error(`模型重复：${id}。`);
     seen.add(id);
     const name = trim(item.name);
+    const api = typeof item.api === "string" && item.api.trim() ? (item.api.trim() as ProviderApi) : undefined;
+    if (api && !PROVIDER_APIS.includes(api)) {
+      throw new Error(`模型 ${id} 的协议无效：可选值为 OpenAI 兼容、OpenAI Responses 兼容、Anthropic 兼容或 Google 兼容。`);
+    }
+    const baseUrlRaw = trim(item.baseUrl);
+    const baseUrl = baseUrlRaw ? checkBaseUrl(baseUrlRaw) : undefined;
     const input = Array.isArray(item.input)
       ? item.input.filter((kind): kind is "text" | "image" => kind === "text" || kind === "image")
       : [];
@@ -91,6 +108,8 @@ function checkModelList(raw: unknown): ProviderModelSetting[] {
     models.push({
       id,
       ...(name ? { name } : {}),
+      ...(api ? { api } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       ...(input.length ? { input } : {}),
       ...(typeof item.reasoning === "boolean" ? { reasoning: item.reasoning } : {}),
       ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow: Math.round(contextWindow) } : {}),
@@ -106,7 +125,10 @@ export function checkProvider(id: string, raw: unknown): ProviderSettings {
   const slug = trim(id).toLowerCase();
   if (!SLUG.test(slug)) throw new Error("服务商标识无效：只能包含小写字母、数字、点和短横线，如 my-proxy。");
   const input = (raw ?? {}) as Record<string, unknown>;
-  if (input.kind === "builtin") return { kind: "builtin", id: slug };
+  if (input.kind === "builtin") {
+    const baseUrlRaw = trim(input.baseUrl);
+    return { kind: "builtin", id: slug, ...(baseUrlRaw ? { baseUrl: checkBaseUrl(baseUrlRaw) } : {}) };
+  }
   if (input.kind !== "custom") throw new Error("服务商类型无效：可选值为内置服务商或兼容接口。");
   const name = trim(input.name);
   if (!name) throw new Error("请填写兼容接口名称，如「我的代理」。");
@@ -115,6 +137,11 @@ export function checkProvider(id: string, raw: unknown): ProviderSettings {
     throw new Error("协议无效：可选值为 OpenAI 兼容、Anthropic 兼容或 Google 兼容。");
   }
   const extra = isRecord(input.extra) ? { ...input.extra } : {};
+  if ("headers" in extra) {
+    const cleanHeaders = checkHeaders(extra.headers);
+    if (cleanHeaders) extra.headers = cleanHeaders;
+    else delete extra.headers;
+  }
   const custom: CustomProviderSettings = {
     kind: "custom",
     id: slug,
@@ -134,11 +161,14 @@ export function engineModels(
 ): ProviderModelConfig[] {
   return provider.models.map((model) => {
     const reasoning = model.reasoning === true;
-    const plan = thinkingPlan(model.id, reasoning, thinking?.[`${provider.id}/${model.id}`], provider.api);
+    const effectiveApi = model.api ?? provider.api;
+    const plan = thinkingPlan(model.id, reasoning, thinking?.[`${provider.id}/${model.id}`], effectiveApi);
     return {
       ...(model.extra ?? {}),
       id: model.id,
       name: model.name?.trim() || model.id,
+      ...(model.api ? { api: model.api } : {}),
+      ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
       input: model.input?.length ? model.input : ["text"],
       reasoning,
       contextWindow: model.contextWindow ?? DEFAULT_CONTEXT,
@@ -268,7 +298,7 @@ export class ProviderService {
         reasoning: model.reasoning === true,
         input: model.input ?? ["text"],
         contextWindow: model.contextWindow ?? DEFAULT_CONTEXT,
-        api: provider.api,
+        api: model.api ?? provider.api,
       }));
     }
     return (runtime.getProvider(provider.id)?.getModels() ?? []).map((model) => ({
@@ -310,7 +340,7 @@ export class ProviderService {
     const pluginIds = this.providerPlugins?.registeredHobProviderIds() ?? new Set<string>();
     const builtin = runtime
       .getProviders()
-      .filter((provider) => provider.id !== "claude-bridge" && !customIds.has(provider.id) && !pluginIds.has(provider.id))
+      .filter((provider) => !customIds.has(provider.id) && !pluginIds.has(provider.id))
       .map((provider) => ({ id: provider.id, name: provider.name }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const models: Record<string, ModelThinkingView[]> = {};
@@ -366,17 +396,16 @@ export class ProviderService {
       } as ProviderConfig;
       runtime.registerProvider(provider.id, config);
     }
-    await this.applyBuiltinThinking(runtime);
-    await this.options.pi.configureClaude(runtime, this.options.home, this.settings.settings.claude);
+    await this.applyBuiltinOverrides(runtime);
     await this.providerPlugins?.applyTo(runtime);
   }
 
   /**
-   * 内置服务商的思考档只能走引擎的 models.json（modelOverrides），写完刷新一次引擎配置。
+   * 内置服务商的思考档和自定义中转地址走引擎的 models.json，写完刷新一次引擎配置。
    * 文件在 Hob 自己的引擎目录里（HOB_HOME/engine/models.json），不读也不写别的工具的配置。
    */
-  private async applyBuiltinThinking(runtime: ModelRuntime): Promise<void> {
-    const providers: Record<string, { modelOverrides: Record<string, { thinkingLevelMap: unknown }> }> = {};
+  private async applyBuiltinOverrides(runtime: ModelRuntime): Promise<void> {
+    const providers: Record<string, { baseUrl?: string; modelOverrides?: Record<string, { thinkingLevelMap: unknown }> }> = {};
     for (const provider of this.settings.settings.providers) {
       if (provider.kind !== "builtin") continue;
       const modelOverrides: Record<string, { thinkingLevelMap: unknown }> = {};
@@ -390,7 +419,13 @@ export class ProviderService {
         );
         modelOverrides[model.id] = { thinkingLevelMap: plan.map };
       }
-      if (Object.keys(modelOverrides).length) providers[provider.id] = { modelOverrides };
+      const hasModels = Object.keys(modelOverrides).length > 0;
+      if (hasModels || provider.baseUrl) {
+        providers[provider.id] = {
+          ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+          ...(hasModels ? { modelOverrides } : {}),
+        };
+      }
     }
     const text = `${JSON.stringify({ providers }, null, 2)}\n`;
     if (text === this.appliedOverrides) return;
@@ -428,7 +463,7 @@ export class ProviderService {
     const builtin = new Map(
       runtime
         .getProviders()
-        .filter((provider) => provider.id !== "claude-bridge" && !customIds.has(provider.id))
+        .filter((provider) => !customIds.has(provider.id))
         .map((provider) => [provider.id, provider] as const),
     );
     const source = localPiDir();
@@ -481,7 +516,7 @@ export class ProviderService {
   }
 
   /** 测试内置服务商使用实际模型请求；兼容接口使用认证后的模型列表。 */
-  async testConnection(input: { kind?: unknown; id?: unknown; api?: unknown; baseUrl?: unknown; apiKey?: unknown }): Promise<void> {
+  async testConnection(input: { kind?: unknown; id?: unknown; api?: unknown; baseUrl?: unknown; apiKey?: unknown; headers?: unknown }): Promise<void> {
     const id = trim(input.id);
     if (input.kind === "custom") {
       const key = trim(input.apiKey) || (id ? providerKey(this.options.home, id) : "");
@@ -498,8 +533,15 @@ export class ProviderService {
     if (!key) throw new Error("请填写 API Key。");
     const runtime = await this.options.pi.runtime();
     const provider = runtime.getProvider(id);
-    const model = provider?.getModels().find((item) => item.id && item.baseUrl && !item.baseUrl.includes("{"));
-    if (!model) throw new Error("该服务商没有可用的测试模型或需要额外配置。");
+    const saved = this.settings.settings.providers.find((item) => item.kind === "builtin" && item.id === id);
+    const overrideBaseUrl = trim(input.baseUrl)
+      ? checkBaseUrl(trim(input.baseUrl))
+      : saved?.kind === "builtin"
+        ? saved.baseUrl
+        : undefined;
+    const rawModel = provider?.getModels().find((item) => item.id && (overrideBaseUrl || (item.baseUrl && !item.baseUrl.includes("{"))));
+    if (!rawModel) throw new Error("该服务商没有可用的测试模型或需要额外配置。");
+    const model = overrideBaseUrl ? { ...rawModel, baseUrl: overrideBaseUrl } : rawModel;
     try {
       const result = await runtime.completeSimple(model, { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] }, { apiKey: key, maxTokens: 8, signal: AbortSignal.timeout(DISCOVER_TIMEOUT_MS) });
       if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result.errorMessage || "请求未完成。");
@@ -510,7 +552,7 @@ export class ProviderService {
   }
 
   /** 从兼容接口拉模型列表：OpenAI、Google 为 /models，Anthropic 为 /v1/models。 */
-  async discover(input: { api?: unknown; baseUrl?: unknown; apiKey?: unknown; id?: unknown }): Promise<DiscoveredModels> {
+  async discover(input: { api?: unknown; baseUrl?: unknown; apiKey?: unknown; id?: unknown; headers?: unknown }): Promise<DiscoveredModels> {
     const api = input.api as ProviderApi;
     if (!PROVIDER_APIS.includes(api)) {
       throw new Error("请先选择协议：OpenAI 兼容、Anthropic 兼容或 Google 兼容。");
@@ -519,15 +561,20 @@ export class ProviderService {
     if (!LISTABLE.includes(api)) {
       throw new Error("该协议不支持获取模型列表，请手动填写模型 ID。");
     }
-    const key = trim(input.apiKey) || (trim(input.id) ? providerKey(this.options.home, trim(input.id).toLowerCase()) : "");
+    const id = trim(input.id).toLowerCase();
+    const key = trim(input.apiKey) || (id ? providerKey(this.options.home, id) : "");
     if (!key) throw new Error("尚未填写 API Key：填写后重试获取模型列表。");
     const url = api === "anthropic-messages" ? `${baseUrl}/v1/models` : `${baseUrl}/models`;
-    const headers: Record<string, string> =
-      api === "anthropic-messages"
+    const savedProvider = id ? this.settings.settings.providers.find((item) => item.kind === "custom" && item.id === id) : undefined;
+    const extraHeaders = checkHeaders(input.headers) ?? (savedProvider?.kind === "custom" ? checkHeaders(savedProvider.extra?.headers) : undefined);
+    const headers: Record<string, string> = {
+      ...(extraHeaders ?? {}),
+      ...(api === "anthropic-messages"
         ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
         : api === "google-generative-ai"
           ? { "x-goog-api-key": key }
-          : { authorization: `Bearer ${key}` };
+          : { authorization: `Bearer ${key}` }),
+    };
     const fetchImpl = this.options.fetchImpl ?? fetch;
     let response: Response;
     try {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DesktopScreen, DesktopScreenUser } from "../../shared/types.ts";
-import { desktopMockScene } from "./mock.ts";
+import { desktopMockScene } from "./mock-scene.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";

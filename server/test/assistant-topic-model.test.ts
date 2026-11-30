@@ -436,7 +436,7 @@ describe("助手多话题：create_assistant、Draft.topics 与 createFromDraft"
         name: "规划搭子",
         duty: "计划安排",
         dutyLong: "负责行程和日常规划。",
-        sprite: "page",
+        sprite: "square",
         topics: true,
       });
       expect(resMulti.isError).toBeUndefined();
@@ -452,7 +452,7 @@ describe("助手多话题：create_assistant、Draft.topics 与 createFromDraft"
         name: "单聊搭子",
         duty: "日常记录",
         dutyLong: "负责记录琐事。",
-        sprite: "notes",
+        sprite: "tablet",
       });
       const draftDefault = hob.runtime.store.drafts().find((d) => d.name === "单聊搭子")!;
       expect(draftDefault.topics).toBeUndefined();
@@ -463,7 +463,7 @@ describe("助手多话题：create_assistant、Draft.topics 与 createFromDraft"
         name: "明确单聊",
         duty: "单聊记录",
         dutyLong: "明确选单会话。",
-        sprite: "notes",
+        sprite: "cloud",
         topics: false,
       });
       const draftFalse = hob.runtime.store.drafts().find((d) => d.name === "明确单聊")!;

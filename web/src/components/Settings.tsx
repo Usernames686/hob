@@ -5,12 +5,8 @@ import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { copyText } from "../clipboard.ts";
 import { Avatar } from "../sprites.tsx";
 import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { useMenu } from "./use-menu.ts";
 import type {
   AboutInfo,
-  ClaudeCodeSettings,
-  ClaudeCodeView,
   DesktopView,
   EmbeddingSettings,
   ImageKeyView,
@@ -19,13 +15,7 @@ import type {
   MemoryConfig,
   MemoryProvider,
   ModelInfo,
-  ModelThinkingView,
   ModelsView,
-  PluginProviderSummary,
-  ProviderApi,
-  ProviderImportItem,
-  ProviderImportView,
-  ProviderModelSetting,
   ProviderSettings,
   ProviderView,
   ProvidersView,
@@ -48,14 +38,13 @@ import type { Palette } from "../palette.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
-import { ModelParamsEditor, ThinkingLevels } from "./ModelParams.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })) );
 import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary } from "../../../shared/model-note.ts";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { BrandIcon, brandForRef, modelBrand, providerBrand } from "../brand-icons.tsx";
-import { filterModels, fitThinking, groupByProvider, thinkingLevels } from "../model-list.ts";
+import { BrandIcon, brandForRef } from "../brand-icons.tsx";
+import { fitThinking, thinkingLevels } from "../model-list.ts";
 import { currentSubscription, pushSupportIssue } from "../push.ts";
 import { fmtWhen } from "../util.ts";
 import { skillOriginText } from "../skill-origin.ts";
@@ -63,13 +52,10 @@ import {
   changePassword,
   closeSettings,
   connectPush,
-  discoverModels,
   disconnectPush,
   fileUrl,
   getState,
   loadAbout,
-  loadClaude,
-  saveClaude,
   loadImageKey,
   loadEmbeddingKey,
   saveEmbedding,
@@ -87,18 +73,12 @@ import {
   testDesktop,
   saveSearch,
   testSearch,
-  loadModels,
   loadMemory,
   loadProviders,
   loadLoreImport,
-  loadProviderImports,
   loadPush,
   importLore,
-  importProviders,
-  MOCK,
   openJobs,
-  openPlugins,
-  removeProvider,
   removePushDevice,
   saveImage,
   saveMemoryLore,
@@ -115,14 +95,16 @@ import {
   closeSub,
   testImage,
   testMemoryLore,
-  testProviderConnection,
   useApp,
   type SettingsSection,
   type Theme,
 } from "../store.ts";
+import { DialogShell } from "./DialogShell.tsx";
 import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { MemoryInspector } from "./MemoryInspector.tsx";
+import { ModelConfigDialog } from "./providers/ModelConfigDialog.tsx";
+import { ModelServicesWorkbench, type DefaultModelsRenderProps } from "./providers/ProvidersWorkbench.tsx";
 
 /** 保存行的提示：成功和失败跟按钮同一行，各页一个样子。 */
 /** 保存行。lead 放在最左边（测试连接这类），和保存按钮同一行。 */
@@ -183,7 +165,7 @@ function AutoField({ value, placeholder, multiline, onSave }: { value: string; p
 
 const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
   { id: "basics", items: ["general", "rules", "push"] },
-  { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
+  { id: "capabilities", items: ["providers", "memory", "image", "knowledge", "search"] },
   { id: "workspace", items: ["skills", "desktop", "work"] },
   { id: "usage", items: ["usage", "about"] },
 ];
@@ -201,8 +183,8 @@ function sectionLabel(id: SettingsSection): string {
   switch (id) {
     case "general": return t("通用设置");
     case "rules": return t("规则");
-    case "providers": return t("服务商");
-    case "models": return t("模型");
+    case "providers":
+    case "models": return t("模型服务");
     case "memory": return t("记忆");
     case "image": return t("图像生成");
     case "knowledge": return t("知识库");
@@ -221,7 +203,7 @@ function sectionIcon(id: SettingsSection): IconName {
     case "general": return "gear";
     case "rules": return "rule";
     case "push": return "bell";
-    case "providers": return "server";
+    case "providers":
     case "models": return "layers";
     case "memory": return "mem";
     case "image": return "image";
@@ -287,7 +269,6 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const s = useApp();
   const [navQuery, setNavQuery] = useState("");
   const groups = sectionGroups();
-  const sections = groups.flatMap((group) => group.items);
   const current = s.section ?? (narrow ? null : "general");
   const updateVersion = availableVersion(s.update, s.updateMuted);
   // 换分栏、进出子页都从顶上看起
@@ -362,6 +343,10 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
     );
   }
 
+  const isNavSelected = (id: SettingsSection) =>
+    current === id || (id === "providers" && current === "models");
+  const isModelServices = current === "providers" || current === "models";
+
   return (
     <div className={`setpage settings-page${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
       {narrow ? (
@@ -369,7 +354,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <button type="button" className="hob-icon-btn" title={t("返回")} onClick={s.sub ? closeSub : () => setSection(null)}>
             <Icon name="left" size={17} />
           </button>
-          <span className="t">{s.sub?.title ?? sections.find((item) => item.id === current)?.label ?? t("设置")}</span>
+          <span className="t">{s.sub?.title ?? (current ? sectionLabel(current) : t("设置"))}</span>
         </div>
       ) : (
         <nav className="setnav" aria-label={t("设置")}>
@@ -380,22 +365,25 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
               <div className="setnav-group" key={group.id}>
                 <div className="setnav-group-title">{group.label}</div>
                 <div className="setnav-group-list">
-                  {group.items.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`navrow${current === item.id ? " sel" : ""}`}
-                      aria-current={current === item.id ? "page" : undefined}
-                      onClick={() => setSection(item.id)}
-                    >
-                      {current === item.id ? <span className="setnav-pill" aria-hidden="true" /> : null}
-                      <Icon name={item.icon} size={16} className="navrow-ic" />
-                      <span className="navrow-label">
-                        {item.label}
-                        {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
-                      </span>
-                    </button>
-                  ))}
+                  {group.items.map((item) => {
+                    const selected = isNavSelected(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`navrow${selected ? " sel" : ""}`}
+                        aria-current={selected ? "page" : undefined}
+                        onClick={() => setSection(item.id)}
+                      >
+                        {selected ? <span className="setnav-pill" aria-hidden="true" /> : null}
+                        <Icon name={item.icon} size={16} className="navrow-ic" />
+                        <span className="navrow-label">
+                          {item.label}
+                          {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )) : <div className="setnav-empty">{t("没有匹配的设置项")}</div>}
@@ -403,13 +391,11 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
         </nav>
       )}
       <div className="setmain" ref={main}>
-        <div className="setmain-view" key={`${current}:${s.sub?.kind ?? ""}`}>
+        <div className={`setmain-view${isModelServices ? " wide" : ""}`} key={isModelServices ? "model-services" : `${current}:${s.sub?.kind ?? ""}`}>
           {current === "rules" ? (
             <RulesSection />
-          ) : current === "providers" ? (
-            <ProvidersSection />
-          ) : current === "models" ? (
-            <ModelsSection />
+          ) : isModelServices ? (
+            <ModelServicesSection initialTab={current === "models" ? "defaults" : "providers"} narrow={narrow} />
           ) : current === "memory" ? (
             <MemorySection />
           ) : current === "image" ? (
@@ -834,24 +820,26 @@ function PasswordSection({ onDone }: { onDone: (text: string) => void }) {
   );
 }
 
-/** 行内选择：显示当前值和上下箭头，透明的原生下拉盖在上面（手机上弹系统选择器）。 */
+/** 行内选择：显示当前值和上下箭头。 */
 function ValuePick<V extends string>({
   value,
   options,
   label,
   icon,
+  align = "right",
   onChange,
 }: {
   value: V;
   options: { value: V; text: string; meta?: string; icon?: ReactNode }[];
   label: string;
   icon?: IconName;
+  align?: "left" | "right";
   onChange: (next: V) => void;
 }) {
   return (
     <span className="ctl">
       {icon ? <Icon name={icon} size={14} /> : null}
-      <Select aria-label={label} value={value} onChange={(next) => onChange(next as V)} options={options.map((item) => ({ value: item.value, label: item.text, meta: item.meta, icon: item.icon }))} />
+      <Select align={align} aria-label={label} value={value} onChange={(next) => onChange(next as V)} options={options.map((item) => ({ value: item.value, label: item.text, meta: item.meta, icon: item.icon }))} />
     </span>
   );
 }
@@ -901,1101 +889,20 @@ function CapIcons({ info }: { info: ModelInfo }) {
   );
 }
 
-const PROVIDER_APIS: { key: ProviderApi }[] = [
-  { key: "openai-completions" },
-  { key: "openai-responses" },
-  { key: "anthropic-messages" },
-  { key: "google-generative-ai" },
-];
-
-function providerApiLabel(api: ProviderApi): string {
-  switch (api) {
-    case "openai-completions": return t("OpenAI 兼容");
-    case "openai-responses": return t("OpenAI Responses 兼容");
-    case "anthropic-messages": return t("Anthropic 兼容");
-    case "google-generative-ai": return t("Google 兼容");
-  }
-}
-
-
-/** 一个正在编辑的服务商（API Key 始终为空：留空则沿用已保存的 Key）。 */
-type ProviderDraft =
-  | { kind: "builtin"; isNew: boolean; id: string; key: string }
-  | {
-      kind: "custom";
-      isNew: boolean;
-      id: string;
-      name: string;
-      api: ProviderApi;
-      baseUrl: string;
-      key: string;
-      models: ProviderModelSetting[];
-    };
-
-const slugOf = (value: string) =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-
-function importKeyLabel(key: ProviderImportItem["key"]): string {
-  if (key === "literal" || key === "env") return t("包含 Key");
-  if (key === "command") return t("需手动填写");
-  return t("无 Key");
-}
-
-type ProviderConn = {
-  status: "connected" | "failed" | "testing";
-  ms?: number;
-  fingerprint: string;
-};
-
-const PROVIDER_CHECK_CONCURRENCY = 3;
-let cachedProviderConns: Record<string, ProviderConn> = {};
-
-function providerFingerprint(provider: ProviderView): string {
-  if (provider.kind === "builtin") return `builtin:${provider.id}:${provider.keyConfigured ? "1" : "0"}`;
-  return `custom:${provider.id}:${provider.api}:${provider.baseUrl}:${provider.keyConfigured ? "1" : "0"}`;
-}
-
-function reconcileProviderConns(
-  current: Record<string, ProviderConn>,
-  providers: readonly ProviderView[],
-  invalidatedIds: readonly string[] = [],
-): Record<string, ProviderConn> {
-  const byId = new Map(providers.map((provider) => [provider.id, provider]));
-  const invalidated = new Set(invalidatedIds);
-  const next: Record<string, ProviderConn> = {};
-  for (const [id, entry] of Object.entries(current)) {
-    const provider = byId.get(id);
-    if (invalidated.has(id) || !provider || entry.fingerprint !== providerFingerprint(provider)) continue;
-    next[id] = entry;
-  }
-  return next;
-}
-
-/** 设置 → 服务商：三层。服务商列表 → 服务商详情 / 添加服务商 / 从本机导入。 */
-function ProvidersSection() {
-  const s = useApp();
-  const sub = s.sub;
-  const [view, setView] = useState<ProvidersView | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [connectionStatus, setConnectionStatus] = useState<Record<string, ProviderConn>>(() => cachedProviderConns);
-  const [testingAll, setTestingAll] = useState(false);
-  const latestProvidersRef = useRef<ProviderView[]>([]);
-
-  const setConn = (updater: (current: Record<string, ProviderConn>) => Record<string, ProviderConn>) => {
-    setConnectionStatus((current) => {
-      const next = updater(current);
-      cachedProviderConns = next;
-      return next;
-    });
-  };
-  const connectionSaved = (id: string, status: "connected" | "failed", ms?: number, providerOverride?: ProviderView) => {
-    const target = providerOverride ?? latestProvidersRef.current.find((provider) => provider.id === id);
-    if (!target) return;
-    setConn((current) => ({
-      ...current,
-      [id]: { status, ...(ms !== undefined ? { ms } : {}), fingerprint: providerFingerprint(target) },
-    }));
-  };
-
-  useEffect(() => {
-    void loadProviders().then((result) => (result.ok ? setView(result.view) : setLoadError(result.error)));
-  }, []);
-  // 进子页时清掉列表上的提示；保存成功回来时重新给
-  useEffect(() => {
-    if (sub) setNotice(null);
-  }, [sub]);
-  useEffect(() => {
-    if (!view) return;
-    latestProvidersRef.current = view.providers;
-    setConn((current) => reconcileProviderConns(current, view.providers));
-  }, [view]);
-
-  if (loadError) return <div className="note">{loadError}</div>;
-  if (!view) return <Empty>{t("正在读取服务商…")}</Empty>;
-
-  /** 改完回到列表，并给一行提示；凭据或配置变动时清除旧连接状态。 */
-  const done = (next: ProvidersView, message: string, verifiedId?: string) => {
-    latestProvidersRef.current = next.providers;
-    if (message.startsWith(t("已导入"))) {
-      setConn(() => ({}));
-    } else {
-      const savedProvider = verifiedId ? next.providers.find((provider) => provider.id === verifiedId) : undefined;
-      setConn((current) => {
-        const reconciled = reconcileProviderConns(current, next.providers, verifiedId ? [verifiedId] : []);
-        if (savedProvider) reconciled[savedProvider.id] = { status: "connected", fingerprint: providerFingerprint(savedProvider) };
-        return reconciled;
-      });
-    }
-    setView(next);
-    setNotice(message);
-    closeSub();
-  };
-
-  const testAll = async () => {
-    const targets = view.providers.filter((provider) => provider.keyConfigured);
-    if (testingAll || !targets.length) return;
-    setTestingAll(true);
-    setConn((current) => ({
-      ...current,
-      ...Object.fromEntries(targets.map((provider) => [provider.id, { status: "testing", fingerprint: providerFingerprint(provider) }])),
-    }));
-    let cursor = 0;
-    try {
-      await Promise.all(Array.from({ length: Math.min(PROVIDER_CHECK_CONCURRENCY, targets.length) }, async () => {
-        while (cursor < targets.length) {
-          const provider = targets[cursor++]!;
-          const fingerprint = providerFingerprint(provider);
-          const started = performance.now();
-          const body = provider.kind === "builtin"
-            ? { kind: "builtin" as const, id: provider.id }
-            : { kind: "custom" as const, id: provider.id, api: provider.api, baseUrl: provider.baseUrl };
-          const error = await testProviderConnection(body);
-          const ms = Math.max(1, Math.round(performance.now() - started));
-          const latest = latestProvidersRef.current.find((item) => item.id === provider.id);
-          if (latest && providerFingerprint(latest) === fingerprint) {
-            connectionSaved(provider.id, error ? "failed" : "connected", error ? undefined : ms, latest);
-          }
-        }
-      }));
-    } finally {
-      setTestingAll(false);
-    }
-  };
-
-  /** 改了一个模型的思考档：整份设置换新的（新 revision），这个模型的思考档就地更新。 */
-  const thinkingSaved = (providerId: string, thinking: ModelThinkingView, settings: SettingsFile) => {
-    setView((current) =>
-      current
-        ? {
-            ...current,
-            settings,
-            models: {
-              ...current.models,
-              [providerId]: (current.models[providerId] ?? []).map((item) =>
-                item.ref === thinking.ref ? thinking : item,
-              ),
-            },
-          }
-        : current,
-    );
-  };
-
-  const detailStatus = sub?.kind === "provider" ? connectionStatus[sub.id]?.status : undefined;
-  if (sub?.kind === "provider")
-    return (
-      <ProviderDetail id={sub.id} view={view} onView={setView} onSaved={done} onThinking={thinkingSaved} onConnection={connectionSaved} connectionStatus={detailStatus === "connected" || detailStatus === "failed" ? detailStatus : undefined} />
-    );
-  if (sub?.kind === "addProvider") return <AddProvider view={view} onSaved={done} onConnection={connectionSaved} />;
-  if (sub?.kind === "importProviders") return <ImportProviders onSaved={done} />;
-  return <ProvidersHome view={view} notice={notice} connectionStatus={connectionStatus} testingAll={testingAll} onTestAll={() => void testAll()} />;
-}
-
-function PluginProviderIcon({ provider, models, size = 32 }: { provider: PluginProviderSummary; models?: readonly { id: string; name?: string }[]; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const lower = `${provider.pluginId} ${provider.name}`.toLowerCase();
-  if (!MOCK && !failed) {
-    return (
-      <span className="brand-icon" style={{ width: size, height: size }}>
-        <img alt="" src={`/api/plugins/${encodeURIComponent(provider.pluginId)}/icon`} onError={() => setFailed(true)} />
-      </span>
-    );
-  }
-  if (lower.includes("copilot") || lower.includes("github")) {
-    return <span className="brand-icon" style={{ width: size, height: size }}><Icon name="github" size={Math.round(size * 0.58)} /></span>;
-  }
-  return <BrandIcon size={size} brand={providerBrand(provider.id, provider.name, models)} />;
-}
-
-function pluginProviderStatus(provider: PluginProviderSummary): { cls: string; text: string } {
-  if (!provider.enabled) return { cls: "status-pill provider-status-muted", text: t("已停用") };
-  if (provider.error && !provider.loggedIn) {
-    return /过期|重新登录|失效|expired|relogin/i.test(provider.error)
-      ? { cls: "status-pill provider-status-warn", text: t("需要重新登录") }
-      : { cls: "status-pill provider-status-bad", text: t("出错") };
-  }
-  if (provider.loggedIn) {
-    const isKeyless = provider.pluginId === "zen-free" || provider.activeAccount?.toLowerCase() === "public";
-    return { cls: "status-pill provider-status-ok", text: isKeyless ? t("已启用") : t("已登录") };
-  }
-  return { cls: "status-pill provider-status-warn", text: t("需要登录") };
-}
-
-/** 服务商页：已配置的服务商（整行点进详情）、来自插件的服务商（点进插件页）、添加服务商、从本机导入。 */
-function ProvidersHome({
-  view,
-  notice,
-  connectionStatus,
-  testingAll,
-  onTestAll,
-}: {
-  view: ProvidersView;
-  notice: string | null;
-  connectionStatus: Record<string, ProviderConn>;
-  testingAll: boolean;
-  onTestAll: () => void;
-}) {
-  const builtinName = (id: string) => view.builtin.find((item) => item.id === id)?.name ?? id;
-  const label = (provider: ProviderView) => (provider.kind === "builtin" ? builtinName(provider.id) : provider.name);
-  const pluginProviders = view.pluginProviders ?? [];
-  const testableProviders = view.providers.filter((provider) => provider.keyConfigured);
-  const hasBuiltinTestable = testableProviders.some((provider) => provider.kind === "builtin");
+/** 设置 → 模型服务：统一入口，顶部切换「服务商与模型」和「默认模型与分派」。 */
+function ModelServicesSection({ initialTab, narrow }: { initialTab: "providers" | "defaults"; narrow: boolean }) {
+  const { update } = useModelSettings();
 
   return (
-    <>
-      <PageHead
-        title={t("服务商")}
-        desc={t("模型服务商与 API Key。内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。API Key 只保存在本机，保存后不再显示。")}
-      />
-
-      <ClaudeProviderCard />
-      <Group>
-        <div className="lbl-row">
-          <div className="lbl">{t("已配置的服务商")}</div>
-          {testableProviders.length ? <button type="button" className="more" disabled={testingAll} title={t("逐个检测已配置 Key 的服务商连通性（内置服务商将发送一次轻量测试请求，可能产生少量费用）")} onClick={onTestAll}>{testingAll ? t("检测中…") : t("全部检测")}</button> : null}
-        </div>
-        <div className="group-card settings-card providers-list">
-          {view.providers.map((provider) => {
-            const conn = connectionStatus[provider.id];
-            const statusClass = !provider.keyConfigured || conn?.status === "failed"
-              ? "status-pill provider-status-bad"
-              : conn?.status === "connected"
-                ? "status-pill provider-status-ok"
-                : "status-pill provider-status-muted";
-            const statusText = !provider.keyConfigured
-              ? t("未填 Key")
-              : conn?.status === "testing"
-                ? t("检测中…")
-                : conn?.status === "connected"
-                  ? conn.ms !== undefined ? `${t("已连接")} · ${conn.ms}ms` : t("已连接")
-                  : conn?.status === "failed"
-                    ? t("连接失败")
-                    : t("未验证");
-            return (
-              <button className="list-row setting-row" key={provider.id} onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}>
-                <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
-                <div className="rmain">
-                  <div className="rname">{label(provider)}</div>
-                  <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
-                </div>
-                <span className={statusClass}>{statusText}</span>
-                <Icon name="chev" size={15} className="rgo" />
-              </button>
-            );
-          })}
-          {pluginProviders.map((provider) => {
-            const st = pluginProviderStatus(provider);
-            return (
-              <button
-                className="list-row setting-row"
-                key={provider.id}
-                onClick={() => openPlugins(provider.pluginId)}
-              >
-                <PluginProviderIcon provider={provider} models={view.models[provider.id]} />
-                <div className="rmain">
-                  <div className="rname">{provider.name}</div>
-                  <div className="rprov">
-                    {t("来自插件 {plugin}", { plugin: provider.pluginName })} · {t("{n} 个模型", { n: provider.modelCount })}
-                  </div>
-                </div>
-                <span className={st.cls}>{st.text}</span>
-                <Icon name="chev" size={15} className="rgo" />
-              </button>
-            );
-          })}
-          <button className="maddrow" onClick={() => openSub({ kind: "addProvider", title: t("添加服务商") })}>
-            <Icon name="plus" size={16} />
-            {t("添加服务商")}
-          </button>
-          <button className="maddrow" onClick={() => openSub({ kind: "importProviders", title: t("从本机导入") })}>
-            <Icon name="doc" size={16} />
-            {t("从本机导入")}
-          </button>
-        </div>
-        {view.providers.length || pluginProviders.length ? null : (
-          <Empty>{t("尚未添加其他服务商。")}</Empty>
-        )}
-        <div className="note">
-          {pluginProviders.length
-            ? t("来自插件的服务商点击后前往对应插件页管理账号与模型；从本机导入会只读本机配置并一次性复制到 Hob。")
-            : t("从本机导入会只读本机配置并一次性复制到 Hob，不会修改来源。")}
-        </div>
-        {hasBuiltinTestable ? <div className="note">{t("点击「全部检测」会向已配置 Key 的内置服务商发送一次轻量测试请求，可能产生少量费用。")}</div> : null}
-        {notice ? <div className="okline">{notice}</div> : null}
-      </Group>
-    </>
-  );
-}
-
-function claudeStatusText(status: ClaudeCodeView["status"] | undefined): string {
-  if (!status) return t("正在检测…");
-  if (!status.found) return t("未找到 Claude Code，当前不可用。");
-  if (status.error) return status.error;
-  const details = [status.version, status.plan, status.email].filter(Boolean).join(" · ");
-  return status.loggedIn ? t("已登录{details}", { details: details ? ` · ${details}` : "" }) : t("未登录{details}，当前不可用。", { details });
-}
-
-function ClaudeProviderCard() {
-  const [view, setView] = useState<ClaudeCodeView | null>(null);
-  const [draft, setDraft] = useState<ClaudeCodeSettings>({ enabled: false, plan: "pro", executable: "" });
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-
-  async function detect(reset = false) {
-    setBusy(true);
-    setMessage("");
-    try {
-      const next = await loadClaude();
-      setView(next);
-      if (reset) setDraft(next.settings.settings.claude ?? { enabled: false, plan: "pro", executable: "" });
-    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
-  }
-  useEffect(() => { void detect(true); }, []);
-
-  async function save() {
-    setBusy(true);
-    setMessage("");
-    try { setView(await saveClaude(draft)); setMessage(t("已保存")); }
-    catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
-  }
-
-  const status = view?.status;
-  return <Group>
-    <div className="lbl">{t("Claude 订阅（经本机 Claude Code）")}</div>
-    <div className="formcard">
-      <div className="ctl">
-        <button className={`tog${draft.enabled ? "" : " off"}`} aria-label={t("启用 Claude 订阅")} aria-pressed={draft.enabled} disabled={!view || busy} onClick={() => setDraft({ ...draft, enabled: !draft.enabled })} />
-        <span className="note">{draft.enabled ? t("已启用") : t("未启用")}{view && draft.enabled !== (view.settings.settings.claude?.enabled ?? false) ? t("（保存后生效）") : ""}</span>
-      </div>
-      <div className="lbl sub">{t("状态")}</div>
-      <div className={status?.loggedIn ? "okline" : "badline"} role="status">
-        {claudeStatusText(status)}
-      </div>
-      {status?.found && !status.loggedIn ? <div className="note">{t("请在终端执行")} <code>claude auth login</code>{t("，然后重新检测。")}</div> : null}
-      <div className="lbl sub">{t("套餐")}</div>
-      <Select value={draft.plan} disabled={busy || !view} onChange={(value) => setDraft({ ...draft, plan: value as "pro" | "max" })} options={[{ value: "pro", label: "Pro" }, { value: "max", label: "Max" }]} />
-      <div className="lbl sub">{t("Claude Code 程序路径")}</div>
-      <div className="field"><input value={draft.executable} disabled={busy || !view} onChange={(e) => setDraft({ ...draft, executable: e.target.value })} placeholder={status?.executable || t("留空时自动查找")} /></div>
-      <div className="note">{t("用量计入你的 Claude 订阅额度，与 Claude Code 共用。Docker 镜像不支持此功能。")}</div>
-      <div className="sfoot">
-        <button className="hob-btn" disabled={busy} onClick={() => void detect()}>{t("重新检测")}</button>
-        {message ? <span className="note" role="status">{message}</span> : null}
-        <span className="sp" />
-        <button className="hob-btn hob-btn-primary" disabled={busy || !view} onClick={() => void save()}>{t("保存")}</button>
-      </div>
-    </div>
-  </Group>;
-}
-
-/** 服务商详情：改字段、从接口获取模型列表、保存；页底删除。 */
-function ProviderDetail({
-  id,
-  view,
-  onView,
-  onSaved,
-  onThinking,
-  onConnection,
-  connectionStatus,
-}: {
-  id: string;
-  view: ProvidersView;
-  onView: (view: ProvidersView) => void;
-  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
-  onThinking: (providerId: string, thinking: ModelThinkingView, settings: SettingsFile) => void;
-  onConnection: (id: string, status: "connected" | "failed") => void;
-  connectionStatus?: "connected" | "failed";
-}) {
-  const provider = view.providers.find((item) => item.id === id);
-  useEffect(() => {
-    if (!provider) closeSub();
-  }, [provider]);
-  if (!provider) return null;
-
-  const initial: ProviderDraft =
-    provider.kind === "builtin"
-      ? { kind: "builtin", isNew: false, id: provider.id, key: "" }
-      : {
-          kind: "custom",
-          isNew: false,
-          id: provider.id,
-          name: provider.name,
-          api: provider.api,
-          baseUrl: provider.baseUrl,
-          key: "",
-          models: provider.models,
-        };
-
-  return (
-    <ProviderForm
-      view={view}
-      initial={initial}
-      onSaved={onSaved}
-      onView={onView}
-      onConnection={onConnection}
-      connectionStatus={connectionStatus}
-      onThinking={(thinking, settings) => onThinking(id, thinking, settings)}
-      extra={
-        <DeleteProvider
-          view={view}
-          provider={provider}
-          onDeleted={(next) => {
-            onView(next);
-            closeSub();
-          }}
-        />
-      }
+    <ModelServicesWorkbench
+      initialTab={initialTab}
+      narrow={narrow}
+      renderUseEditor={(entry, info) => (
+        <ModelUseEditor entry={entry} info={info} collapsible update={(patch) => update(entry.ref, patch)} />
+      )}
+      renderDefaultsTab={(props) => <DefaultModelsTab {...props} />}
     />
   );
-}
-
-/** 添加服务商：先选内置服务商或兼容接口，再填表。 */
-function AddProvider({
-  view,
-  onSaved,
-  onConnection,
-}: {
-  view: ProvidersView;
-  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
-  onConnection: (id: string, status: "connected" | "failed") => void;
-}) {
-  const [kind, setKind] = useState<"builtin" | "custom" | null>(null);
-  const [builtinId, setBuiltinId] = useState<string | null>(null);
-  const available = view.builtin.filter((item) => !view.providers.some((provider) => provider.id === item.id));
-
-  if (kind === null) {
-    return (
-      <>
-        <SubBack label={t("服务商")} />
-        <PageHead title={t("添加服务商")} desc={t("内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。")} />
-        <Group>
-          <div className="group-card settings-card">
-            <button className="list-row model-row" onClick={() => setKind("builtin")}>
-              <span className="mtop">
-                <span className="mname">{t("内置服务商")}</span>
-                <span className="sp" />
-                <Icon name="chev" size={14} />
-              </span>
-              <span className="mprev">{t("提供完整的模型目录，填写 API Key 即可。")}</span>
-            </button>
-            <button className="list-row model-row" onClick={() => setKind("custom")}>
-              <span className="mtop">
-                <span className="mname">{t("兼容接口")}</span>
-                <span className="sp" />
-                <Icon name="chev" size={14} />
-              </span>
-              <span className="mprev">{t("填写服务地址、协议与模型；模型列表可从接口获取。")}</span>
-            </button>
-          </div>
-        </Group>
-      </>
-    );
-  }
-
-  if (kind === "builtin" && builtinId === null) {
-    return <><button className="subback" onClick={() => setKind(null)}><Icon name="left" size={15} />{t("添加服务商")}</button>
-      <PageHead title={t("选择内置服务商")} desc={t("选择服务商后填写 API Key。")} />
-      <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="list-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
-    </>;
-  }
-
-  const initial: ProviderDraft =
-    kind === "builtin"
-      ? { kind: "builtin", isNew: true, id: builtinId ?? "", key: "" }
-      : { kind: "custom", isNew: true, id: "", name: "", api: "openai-completions", baseUrl: "", key: "", models: [] };
-
-  return <ProviderForm view={view} initial={initial} onSaved={onSaved} onConnection={onConnection} onThinking={() => undefined} />;
-}
-
-/** 从本机导入：读本机配置，列出能导入的服务商（不显示 Key）。 */
-function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: string) => void }) {
-  const [view, setView] = useState<ProviderImportView | null>(null);
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void loadProviderImports().then((result) => {
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      setView(result.view);
-      // 默认选中所有能导入、且还没有配过的
-      setChosen(new Set(result.view.items.filter((item) => item.selectable && !item.exists).map((item) => item.id)));
-    });
-  }, []);
-
-  const toggle = (id: string) =>
-    setChosen((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const commit = async () => {
-    if (busy || !chosen.size) return;
-    setBusy(true);
-    setError(null);
-    const ids = [...chosen];
-    const result = await importProviders(ids);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    onSaved(result.view, t("已导入 {n} 个服务商", { n: ids.length }));
-  };
-
-  return (
-    <>
-      <SubBack label={t("服务商")} />
-      <PageHead
-        title={t("从本机导入")}
-        desc={t("读取本机其他客户端保存的服务商配置。来源文件只读，导入后 Key 存入 Hob，不再显示。")}
-      />
-      {view === null ? (
-        error ? null : <Empty>{t("正在读取…")}</Empty>
-      ) : (
-        <Group>
-          <div className="sline">{t("来源：{source}", { source: view.source })}</div>
-          {view.items.length ? (
-            <div className="group-card settings-card" style={{ marginTop: 8 }}>
-              {view.items.map((item) => (
-                <label className={`list-row setting-row${item.selectable ? "" : " gone"}`} key={item.id}>
-                  <input
-                    type="checkbox"
-                    className="rcheck"
-                    checked={chosen.has(item.id)}
-                    disabled={!item.selectable || busy}
-                    onChange={() => toggle(item.id)}
-                  />
-                  <div className="rmain">
-                    <div className="rname">
-                      {item.id}
-                      <span className="rtags">
-                        <span className="rtag">
-                          {item.kind === "builtin"
-                            ? t("内置服务商")
-                            : t("兼容接口{api}", { api: item.api ? ` · ${providerApiLabel(item.api)}` : "" })}
-                        </span>
-                        {item.models ? <span className="rtag">{t("{n} 个模型", { n: item.models })}</span> : null}
-                        {item.exists ? <span className="rtag">{t("将覆盖")}</span> : null}
-                      </span>
-                    </div>
-                    {item.baseUrl ? <div className="rprov">{item.baseUrl}</div> : null}
-                    <div className="rfoot">
-                      <span className={item.key === "none" && !item.note ? "rtag bad" : "rtag"}>
-                        {importKeyLabel(item.key)}
-                      </span>
-                    </div>
-                    {item.note ? <div className="note">{item.note}</div> : null}
-                  </div>
-                </label>
-              ))}
-            </div>
-          ) : (
-            <Empty>{t("未找到可导入的配置。")}</Empty>
-          )}
-          <div className="ctl" style={{ gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-            <button className="hob-btn hob-btn-primary" onClick={() => void commit()} disabled={busy || !chosen.size}>
-              {busy ? t("正在导入…") : t("导入所选")}
-            </button>
-            <button className="hob-btn" onClick={closeSub} disabled={busy}>
-              {t("取消")}
-            </button>
-          </div>
-        </Group>
-      )}
-      {error ? <div className="badline">{error}</div> : null}
-    </>
-  );
-}
-
-/** 删除服务商（详情页页底，删除前二次确认）。 */
-function DeleteProvider({
-  view,
-  provider,
-  onDeleted,
-}: {
-  view: ProvidersView;
-  provider: ProviderView;
-  onDeleted: (view: ProvidersView) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const menu = useMenu();
-  const affected = (["conversation", "work"] as const).filter((role) =>
-    view.settings.settings.models[role].ref.startsWith(`${provider.id}/`),
-  );
-  const label =
-    provider.kind === "builtin"
-      ? (view.builtin.find((item) => item.id === provider.id)?.name ?? provider.id)
-      : provider.name;
-
-  const drop = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    const result = await removeProvider(provider.id);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    onDeleted(result.view);
-  };
-
-  return <>
-    <button className="hob-icon-btn" aria-label={t("更多")} onClick={(event) => menu.toggle("provider", event.currentTarget)}><Icon name="more" size={18} /></button>
-    {menu.menu ? createPortal(<div className="amenu" ref={menu.box}><button className="danger" onClick={() => { menu.close(); setConfirming(true); }}>{t("删除服务商")}</button></div>, document.body) : null}
-    {confirming ? <div className="group-card sidebar-card-group">
-      <div>{t("删除「{name}」后，该服务商的模型将不可用。{affected}", { name: label, affected: affected.length ? t("受影响的默认模型：{roles}。", { roles: affected.map((role) => role === "conversation" ? t("对话") : t("任务执行")).join(t("、")) }) : t("当前默认模型不受影响。") })}</div>
-      <div className="ctl"><button className="hob-btn" onClick={() => setConfirming(false)} disabled={busy}>{t("取消")}</button><button className="hob-btn hob-btn-danger" onClick={() => void drop()} disabled={busy}>{t("确认删除")}</button></div>
-    </div> : null}
-    {error ? <div className="badline">{error}</div> : null}
-  </>;
-}
-
-/** 服务商表单：内置服务商只填 Key；兼容接口还要名称、协议、服务地址与模型。 */
-function ProviderForm({
-  view,
-  initial,
-  onSaved,
-  onView,
-  onConnection,
-  onThinking,
-  extra,
-  connectionStatus,
-}: {
-  view: ProvidersView;
-  initial: ProviderDraft;
-  onSaved: (view: ProvidersView, message: string, verifiedId?: string) => void;
-  onView?: (view: ProvidersView) => void;
-  onConnection: (id: string, status: "connected" | "failed") => void;
-  onThinking: (thinking: ModelThinkingView, settings: SettingsFile) => void;
-  extra?: ReactNode;
-  connectionStatus?: "connected" | "failed";
-}) {
-  const s = useApp();
-  const [expandedModel, setExpandedModel] = useState<string | null>(null);
-  const [confirmModel, setConfirmModel] = useState<string | null>(null);
-  const [manualModel, setManualModel] = useState(false);
-  const [draft, setDraft] = useState<ProviderDraft>(initial);
-  const [rosterBusy, setRosterBusy] = useState(false);
-  const [rosterNotice, setRosterNotice] = useState<string | null>(null);
-  useEffect(() => {
-    if (!rosterNotice || rosterNotice !== t("已保存")) return;
-    const timer = setTimeout(() => setRosterNotice(null), 3000);
-    return () => clearTimeout(timer);
-  }, [rosterNotice]);
-  const [found, setFound] = useState<{ id: string; name?: string }[]>([]);
-  const [changingKey, setChangingKey] = useState(initial.isNew || !view.providers.find((provider) => provider.id === initial.id)?.keyConfigured);
-  const [tested, setTested] = useState<string | null>(null);
-  const [testStatus, setTestStatus] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const configured = new Set(view.providers.map((provider) => provider.id));
-  const builtinName = (id: string) => view.builtin.find((item) => item.id === id)?.name ?? id;
-  /** 这个服务商的每个模型现在的思考档（服务端算好的：自定义或默认规则）。 */
-  const thinkingOf = (modelId: string) => view.models[draft.id]?.find((item) => item.id === modelId);
-
-  const patch = (next: Record<string, unknown>) => setDraft((current) => ({ ...current, ...next }) as ProviderDraft);
-  const dirty = draft.isNew || JSON.stringify(draft) !== JSON.stringify(initial);
-  const connection = draft.kind === "builtin"
-    ? { kind: "builtin" as const, id: draft.id, ...(draft.key.trim() ? { apiKey: draft.key.trim() } : {}) }
-    : { kind: "custom" as const, ...(draft.id ? { id: draft.id } : {}), api: draft.api, baseUrl: draft.baseUrl.trim(), ...(draft.key.trim() ? { apiKey: draft.key.trim() } : {}) };
-  const fingerprint = JSON.stringify(connection);
-  const runConnectionTest = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    setTestStatus(null);
-    const result = await testProviderConnection(connection);
-    setBusy(false);
-    if (!dirty && draft.id) onConnection(draft.id, result ? "failed" : "connected");
-    if (result) { setTested(null); setError(result); return; }
-    setTested(fingerprint);
-    setTestStatus(t("连接成功"));
-  };
-
-  const rosterControl = (model: { id: string; name?: string; reasoning?: boolean }) => {
-    const ref = `${draft.id}/${model.id}`;
-    const settings = s.settings.settings.models;
-    const selected = settings.roster.some((entry) => entry.ref === ref);
-    const isDefault = settings.conversation.ref === ref || settings.work.ref === ref;
-    if (isDefault) return <span className="note" title={t("这是默认模型。要移除，请先在「默认模型」中更换。")}>{t("默认模型")}</span>;
-    return (
-      <span className="ctl">
-        <button
-          type="button"
-          className={`tog${selected ? "" : " off"}`}
-          title={t("加入可用模型")}
-          aria-label={t("加入可用模型")}
-          aria-pressed={selected}
-          disabled={draft.isNew || !thinkingOf(model.id) || rosterBusy || busy}
-          onClick={() => {
-            const roster = selected
-              ? settings.roster.filter((entry) => entry.ref !== ref)
-              : [...settings.roster, { ref, note: "", scores: guessModelScores({ id: model.id, name: model.name ?? model.id, reasoning: Boolean(model.reasoning) }), scoresConfirmed: false }];
-            setRosterBusy(true);
-            setRosterNotice(null);
-            void saveSettings({ models: { roster } }).then((ok) => {
-              setRosterBusy(false);
-              setRosterNotice(ok ? t("已保存") : t("保存失败，请重试。"));
-            });
-          }}
-        />
-      </span>
-    );
-  };
-
-  const runDiscover = async () => {
-    if (draft.kind !== "custom" || busy) return;
-    setBusy(true);
-    setError(null);
-    const result = await discoverModels({
-      api: draft.api,
-      baseUrl: draft.baseUrl.trim(),
-      ...(draft.key.trim() ? { apiKey: draft.key.trim() } : {}),
-      ...(draft.id ? { id: draft.id } : {}),
-    });
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      setFound([]);
-      return;
-    }
-    setFound(result.models);
-  };
-
-  const saveModels = async (models: ProviderModelSetting[]) => {
-    if (draft.kind !== "custom") return;
-    if (draft.isNew) { patch({ models }); return; }
-    const existing = view.providers.find((provider) => provider.id === draft.id);
-    if (!existing || existing.kind !== "custom") return;
-    setBusy(true);
-    setError(null);
-    const { id, keyConfigured, ...body } = existing;
-    const result = await saveProvider(id, { ...body, models });
-    setBusy(false);
-    if (!result.ok) { setError(result.error); return; }
-    patch({ models });
-    onView?.(result.view);
-    setRosterNotice(t("已保存"));
-  };
-
-  const toggleFound = (model: { id: string; name?: string }) => {
-    if (draft.kind !== "custom") return;
-    const exists = draft.models.some((item) => item.id === model.id);
-    void saveModels(exists
-      ? draft.models.filter((item) => item.id !== model.id)
-      : [...draft.models, { id: model.id, ...(model.name ? { name: model.name } : {}) }]);
-  };
-
-  const addModel = (id: string) => {
-    if (draft.kind !== "custom") return;
-    const clean = id.trim();
-    if (!clean || draft.models.some((item) => item.id === clean)) return;
-    void saveModels([...draft.models, { id: clean }]);
-  };
-
-  const editModel = (id: string, next: Partial<ProviderModelSetting>) => {
-    if (draft.kind !== "custom") return;
-    void saveModels(draft.models.map((item) => (item.id === id ? { ...item, ...next } : item)) );
-  };
-
-  /** 模型行和思考档在内置及兼容接口中共用；只有兼容接口允许编辑能力。 */
-  const modelRow = (model: ProviderModelSetting | ModelThinkingView, editable: boolean) => {
-    const info = thinkingOf(model.id);
-    const open = expandedModel === model.id;
-    const summary = [model.contextWindow ? t("上下文 {size}", { size: contextText(model.contextWindow) }) : "", model.input?.includes("image") ? t("能看图") : "", model.reasoning ? t("会推理") : "", model.reasoning && info ? t("{n} 档思考", { n: info.levels.length }) : ""].filter(Boolean).join(" · ");
-    const ref = `${draft.id}/${model.id}`;
-    const isDefault = s.settings.settings.models.conversation.ref === ref || s.settings.settings.models.work.ref === ref || s.settings.settings.models.suggest?.ref === ref;
-    return <div className={`provider-model${open ? " open" : ""}`} key={model.id}>
-      {/* 一整行：点名字那块就地展开；右边是加不加入可用模型的开关（默认模型写「默认模型」） */}
-      <div className="provider-model-head">
-        <button type="button" className="provider-model-label" aria-expanded={open} onClick={() => setExpandedModel(open ? null : model.id)}>
-          <BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.kind === "custom" ? draft.name : builtinName(draft.id))} />
-          <span className="rmain"><span className="rname">{model.name || model.id}</span><span className="rprov">{summary}</span></span>
-        </button>
-        {rosterControl(model)}
-      </div>
-      {open ? <div className="provider-model-content">
-        {editable ? <ModelParamsEditor id={model.id} params={model} busy={busy} onEdit={(patch) => editModel(model.id, patch)} /> : <div className="note">{summary || t("暂无能力信息")}</div>}
-        {model.reasoning ? info ? <ThinkingLevels modelRef={ref} info={info} disabled={busy} onSaved={onThinking} /> : <div className="note">{t("保存服务商后可以设置思考档。")}</div> : null}
-        {isDefault ? <div className="note">{t("这是默认模型。要移除，请先在「默认模型」中更换。")}</div> : editable && draft.kind === "custom" ? confirmModel === model.id ? <div className="mline"><span>{t("确定从这个服务商移除这个模型？")}</span><span className="ctl"><button className="hob-btn" disabled={busy} onClick={() => setConfirmModel(null)}>{t("取消")}</button><button className="hob-btn hob-btn-danger" disabled={busy} onClick={() => { void saveModels(draft.models.filter((item) => item.id !== model.id)); setConfirmModel(null); }}>{t("确认移除")}</button></span></div> : <button className="provider-model-remove" disabled={busy} onClick={() => setConfirmModel(model.id)}>{t("从这个服务商移除这个模型")}</button> : null}
-      </div> : null}
-    </div>;
-  };
-
-  const builtinModelList = (id: string) => {
-    const models = view.models[id] ?? [];
-    if (!models.length) return null;
-    return <><div className="lbl">{t("模型")}</div><div className="group-card provider-models">{models.map((model) => modelRow(model, false))}</div><div className="note">{t("模型由服务商提供。会推理的模型可以改每个思考档发给服务商的字符。")}</div></>;
-  };
-
-  const commit = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    const existing = view.providers.find((provider) => provider.id === draft.id);
-    const body =
-      draft.kind === "builtin"
-        ? { kind: "builtin", ...(draft.key.trim() ? { key: draft.key.trim() } : {}) }
-        : {
-            kind: "custom",
-            name: draft.name.trim(),
-            api: draft.api,
-            baseUrl: draft.baseUrl.trim(),
-            models: draft.models,
-            ...(existing?.kind === "custom" && existing.extra ? { extra: existing.extra } : {}),
-            ...(draft.key.trim() ? { key: draft.key.trim() } : {}),
-          };
-    const id = draft.kind === "custom" && draft.isNew ? draft.id.trim() || slugOf(draft.name) : draft.id;
-    if (!id) {
-      setBusy(false);
-      setError(t("保存失败：请填写标识。模型引用使用该标识，只能包含小写字母、数字、点和短横线，例如 my-proxy。"));
-      return;
-    }
-    if (draft.isNew && configured.has(id)) {
-      setBusy(false);
-      setError(t("该服务商标识已存在，请使用其他标识。"));
-      return;
-    }
-    if (tested !== fingerprint) {
-      setTestStatus(t("正在验证连接…"));
-      const testError = await testProviderConnection(connection);
-      setTestStatus(null);
-      if (testError) { setBusy(false); setError(t("测试连接失败：{error}", { error: testError })); return; }
-    }
-    const result = await saveProvider(id, body);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    onSaved(result.view, t("已保存"), id);
-  };
-
-  const title =
-    draft.kind === "builtin"
-      ? draft.isNew
-        ? t("添加内置服务商")
-        : builtinName(draft.id)
-      : draft.isNew
-        ? t("添加兼容接口")
-        : draft.name || t("兼容接口");
-  // 新兼容接口未填名称时还没有标识，不显示占位字
-  const idText = draft.kind === "builtin" ? draft.id : draft.id || slugOf(draft.name);
-
-  return (
-    <>
-      <SubBack label={t("服务商")} />
-      <div className="provider-heading">
-        <BrandIcon size={48} brand={providerBrand(draft.id, title, view.models[draft.id])} />
-        <div className="rmain"><div className="rname">{title}</div><div className="rprov">{draft.kind === "builtin" ? t("内置服务商") : <>{t("兼容接口")} · {providerApiLabel(draft.api)}{idText ? ` · ${t("标识 {id}", { id: idText })}` : ""}</>}</div></div>
-        {!draft.isNew ? <span className={connectionStatus === "failed" || !view.providers.find((provider) => provider.id === draft.id)?.keyConfigured ? "badline" : "note"}>{connectionStatus === "connected" ? t("已连接") : connectionStatus === "failed" ? t("连接失败") : view.providers.find((provider) => provider.id === draft.id)?.keyConfigured ? t("未验证") : t("未填 Key")}</span> : null}
-        {extra}
-      </div>
-
-      {draft.kind === "builtin" ? (
-        <Group>
-          <div className="lbl">{t("连接")}</div><div className="formcard">
-          <div className="lbl sub">{t("服务商")}</div>
-          <div className="ctl">
-            <Select className="grow" value={draft.id} onChange={(value) => patch({ id: value })} disabled options={view.builtin.filter((item) => !draft.isNew || !configured.has(item.id)).map((item) => ({ value: item.id, label: `${item.name}${configured.has(item.id) ? t("（已配置）") : ""}` }))} />
-          </div>
-          <div className="lbl sub">API Key</div>
-          {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
-            <input
-              type="password"
-              value={draft.key}
-              placeholder={
-                view.providers.find((provider) => provider.id === draft.id)?.keyConfigured
-                  ? t("已保存，留空不变")
-                  : "sk-…"
-              }
-              onChange={(e) => patch({ key: e.target.value })}
-              disabled={busy}
-            />
-          </div>}
-          <div className="ctl"><button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button><span className="note">{t("测试会请求模型，可能产生费用。")}</span>{testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}{error ? <span className="badline" role="status">{error}</span> : null}</div>
-          <ProviderFoot busy={busy} error={error} dirty={dirty} onCancel={closeSub} onSave={() => void commit()} />
-          </div>
-        </Group>
-      ) : (
-        <>
-          <Group>
-            <div className="lbl">{t("连接")}</div><div className="formcard">
-            <div className="lbl sub">{t("名称")}</div>
-            <div className="field">
-              <input
-                value={draft.name}
-                placeholder={t("如「我的代理」")}
-                onChange={(e) => patch({ name: e.target.value })}
-                disabled={busy}
-              />
-            </div>
-            {draft.isNew ? (
-              <>
-                <div className="lbl sub">{t("标识")}</div>
-                <div className="field">
-                  <input
-                    value={draft.id}
-                    placeholder={slugOf(draft.name) || "my-proxy"}
-                    onChange={(e) => patch({ id: e.target.value })}
-                    disabled={busy}
-                  />
-                </div>
-                <div className="note">{t("模型引用使用该标识，例如 my-proxy/gpt-x。留空则按名称自动生成。")}</div>
-              </>
-            ) : null}
-            <div className="lbl sub">{t("协议")}</div>
-            <div className="ctl">
-              <Select className="grow" value={draft.api} onChange={(value) => patch({ api: value as ProviderApi })} disabled={busy} options={PROVIDER_APIS.map((item) => ({ value: item.key, label: providerApiLabel(item.key) }))} />
-            </div>
-            <div className="lbl sub">{t("服务地址")}</div>
-            <div className="field">
-              <input
-                value={draft.baseUrl}
-                placeholder="http://127.0.0.1:8080/v1"
-                onChange={(e) => patch({ baseUrl: e.target.value })}
-                disabled={busy}
-              />
-            </div>
-            <div className="lbl sub">API Key</div>
-            {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
-              <input
-                type="password"
-                value={draft.key}
-                placeholder={
-                  view.providers.find((provider) => provider.id === draft.id)?.keyConfigured
-                    ? t("已保存，留空不变")
-                    : "sk-…"
-                }
-                onChange={(e) => patch({ key: e.target.value })}
-                disabled={busy}
-              />
-            </div>}
-            <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button className="hob-btn" disabled={busy || !draft.baseUrl.trim()} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
-              {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
-              {error ? <span className="badline" role="status">{error}</span> : null}
-            </div>
-            <ProviderFoot busy={busy} error={error} dirty={dirty} onCancel={closeSub} onSave={() => void commit()} />
-            </div>
-          </Group>
-
-          {found.length ? (
-            <Group>
-              <div className="lbl">{t("接口上的模型")}</div>
-              <div className="group-card providers-list settings-card">
-                {found.map((model) => {
-                  const on = draft.models.some((item) => item.id === model.id);
-                  return <div className="list-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
-                })}
-              </div>
-            </Group>
-          ) : null}
-
-          <Group>
-            <div className="provider-model-title"><div className="lbl">{t("模型")}</div><span className="sp" /><button className="hob-btn" onClick={() => void runDiscover()} disabled={busy || !draft.baseUrl.trim()}>{busy ? t("正在获取…") : t("获取模型列表")}</button><button className="hob-btn" onClick={() => setManualModel(!manualModel)}>{t("手动添加")}</button></div>
-            {draft.models.length ? <><div className="group-card provider-models">{draft.models.map((model) => modelRow(model, true))}</div><div className="note">{t("开关打开的模型加入可用模型，助手和输入框里都能选。")}</div></> : <Empty>{t("尚未添加模型。可获取模型列表后勾选，或手动填写模型 ID。")}</Empty>}
-            {manualModel ? <ManualModel disabled={busy} onAdd={addModel} /> : null}
-          </Group>
-
-        </>
-      )}
-      {draft.kind === "builtin" && !draft.isNew ? <Group>{builtinModelList(draft.id)}</Group> : null}
-      {rosterNotice ? <div className={rosterNotice === t("已保存") ? "okline" : "badline"} role="status">{rosterNotice}</div> : null}
-    </>
-  );
-}
-
-/** 手动填写模型 ID（接口不支持获取模型列表，或需要使用列表外的模型）。 */
-function ManualModel({ disabled, onAdd }: { disabled: boolean; onAdd: (id: string) => void }) {
-  const [text, setText] = useState("");
-  const submit = () => {
-    if (!text.trim()) return;
-    onAdd(text);
-    setText("");
-  };
-  return (
-    <div className="ctl" style={{ gap: 8, marginTop: 10 }}>
-      <div className="field" style={{ flex: 1 }}>
-        <input
-          value={text}
-          placeholder={t("手动填写模型 ID，如 gpt-4o-mini")}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") submit();
-          }}
-          disabled={disabled}
-        />
-      </div>
-      <button className="hob-btn" onClick={submit} disabled={disabled || !text.trim()}>
-        {t("添加")}
-      </button>
-    </div>
-  );
-}
-
-function ProviderFoot({
-  busy,
-  error,
-  dirty,
-  onCancel,
-  onSave,
-}: {
-  busy: boolean;
-  error: string | null;
-  dirty: boolean;
-  onCancel: () => void;
-  onSave: () => void;
-}) {
-  if (!dirty) return null;
-  return (
-    <SaveRow saved={false} error={null}>
-      {!error && dirty ? <span className="note">{t("未保存的修改")}</span> : null}
-      <button className="hob-btn" onClick={onCancel} disabled={busy}>
-        {t("取消")}
-      </button>
-      <button className="hob-btn hob-btn-primary" onClick={onSave} disabled={busy || !dirty}>
-        {busy ? t("正在验证…") : t("保存")}
-      </button>
-    </SaveRow>
-  );
-}
-
-/** 设置 → 模型：三层。模型页（默认模型、可用模型）→ 模型详情 / 添加模型。 */
-function ModelsSection() {
-  const s = useApp();
-  const [view, setView] = useState<ModelsView | null>(null);
-  const [providerNames, setProviderNames] = useState<Record<string, string>>({});
-  useEffect(() => {
-    void loadModels().then(setView);
-    void loadProviders().then((res) => {
-      if (!res.ok) return;
-      const pv = res.view;
-      const names: Record<string, string> = {};
-      for (const b of pv.builtin) names[b.id] = b.name;
-      for (const p of pv.providers) if (p.kind === "custom" && p.name) names[p.id] = p.name;
-      for (const pp of pv.pluginProviders ?? []) names[pp.id] = pp.name;
-      setProviderNames(names);
-    });
-  }, []);
-
-  if (!view) return <Empty>{t("正在读取模型列表…")}</Empty>;
-  if (s.sub?.kind === "model") return <ModelDetail view={view} modelRef={s.sub.ref} />;
-  if (s.sub?.kind === "addModels") return <AddModels view={view} providerNames={providerNames} />;
-  return <ModelsHome view={view} providerNames={providerNames} />;
 }
 
 function modelUseState(entry: RosterEntry, info?: ModelInfo) {
@@ -2010,7 +917,6 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
   const [expanded, setExpanded] = useState(!collapsible);
   const [scores, setScores] = useState(initial.scores);
   const [note, setNote] = useState(entry.note);
-  // 拖动中只改本地，松手才保存；拖动时不让服务端回来的旧值把滑块拽回去（否则会来回闪）
   const dragging = useRef(false);
   const latest = useRef(scores);
   latest.current = scores;
@@ -2028,7 +934,14 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
   const names = { smart: t("智能程度"), cost: t("成本"), speed: t("速度") } as const;
   const content = (
     <div className="group">
-      <div className="note">{t("Hob 按用途选择分派任务的模型。")} {initial.unconfirmed ? t("数值按模型名称推测，请确认。") : ""}</div>
+      <div className="ms-use-head">
+        <span className="note">{t("Hob 按用途选择分派任务的模型。")} {initial.unconfirmed ? t("数值按模型名称推测，请确认。") : ""}</span>
+        {initial.unconfirmed ? (
+          <button type="button" className="hob-btn ms-confirm-score-btn" onClick={() => save(latest.current)}>
+            {t("确认当前评分")}
+          </button>
+        ) : null}
+      </div>
       {(Object.keys(names) as (keyof typeof names)[]).map((kind) => (
         <div className="score-row" key={kind}>
           <div className="score-head">
@@ -2040,7 +953,7 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
             onPointerUp={release} onTouchEnd={release} onKeyUp={release} onBlur={release} />
           <div className="score-ticks">
             {SCORE_STAGES[kind].map((stage) => (
-              <button key={stage.value} style={{ left: `${stage.value}%` }} className={stage.value === 0 ? "first" : stage.value === 100 ? "last" : undefined}
+              <button type="button" key={stage.value} style={{ left: `${stage.value}%` }} className={stage.value === 0 ? "first" : stage.value === 100 ? "last" : undefined}
                 aria-pressed={t(stage.label) === scoreLabel(kind, scores[kind])}
                 onClick={() => { const next = { ...latest.current, [kind]: stage.value }; setScores(next); save(next); }}>{stage.label}</button>
             ))}
@@ -2053,7 +966,7 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
   return collapsible ? <Disclosure className="model-use-disclosure" label={t("用途说明")} count={scoreSummary(entry.scores ?? scores)} open onToggle={() => setExpanded(false)}>{content}</Disclosure> : content;
 }
 
-/** 模型设置的读写：名单（可用模型）和两个默认角色。 */
+/** 模型设置的读写：名单（可用模型）和默认角色。 */
 function useModelSettings() {
   const s = useApp();
   const models = s.settings.settings.models;
@@ -2062,7 +975,6 @@ function useModelSettings() {
   const setRoster = (roster: RosterEntry[]) => save({ roster });
   const update = (ref: string, patch: Partial<RosterEntry>) =>
     void feedback.save((current) => ({ models: { roster: current.models.roster.map((entry) => entry.ref === ref ? { ...entry, ...patch } : entry) } }));
-  /** 这个模型当前担任的默认角色。 */
   const roles = (ref: string) =>
     [models.conversation.ref === ref ? t("对话") : null, models.work.ref === ref ? t("任务执行") : null, models.suggest?.ref === ref ? t("推荐提问") : null].filter(
       (role): role is string => role !== null,
@@ -2075,19 +987,32 @@ function roleLabel(key: "conversation" | "work" | "suggest"): string {
 }
 
 function SubBack({ label }: { label?: string }) {
-  const title = label ?? t("模型");
+  const title = label ?? t("返回");
   return (
-    <button className="subback" onClick={closeSub}>
+    <button type="button" className="subback" onClick={closeSub}>
       <Icon name="left" size={15} />
       {title}
     </button>
   );
 }
 
-function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {
+function DefaultModelsTab({
+  providersView,
+  modelsView,
+  providerNames,
+  onProvidersView,
+  onThinkingSaved,
+  onJumpToProviders,
+}: DefaultModelsRenderProps) {
   const providers = useApp().settings.settings.providers;
-  const { models, save, roles, feedback } = useModelSettings();
-  const byRef = new Map(view.models.map((model) => [model.ref, model]));
+  const { models, save, setRoster, update, roles, feedback } = useModelSettings();
+  const [activeRef, setActiveRef] = useState<string | null>(null);
+  const [editingSpecRef, setEditingSpecRef] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  if (!modelsView) return <Empty>{t("正在读取模型列表…")}</Empty>;
+
+  const byRef = new Map(modelsView.models.map((model) => [model.ref, model]));
   const providerLabel = (providerId?: string) => (providerId ? providerNames[providerId] ?? providerId : "");
   const suggestOff = "__suggest_off__";
   const pickOptions = (current: string) => [
@@ -2100,7 +1025,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
           value: entry.ref,
           text: info?.name ?? entry.ref,
           meta: info ? providerLabel(info.provider) : undefined,
-          icon: <BrandIcon size={20} brand={brandForRef(entry.ref, view.models, providers)} />,
+          icon: <BrandIcon size={20} brand={brandForRef(entry.ref, modelsView.models, providers)} />,
         };
       }),
   ];
@@ -2129,9 +1054,35 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
     ...pickOptions(models.suggest?.ref ?? ""),
   ];
 
+  const unavailableEntries = models.roster.filter((entry) => !byRef.has(entry.ref) && roles(entry.ref).length === 0);
+  const q = query.trim().toLowerCase();
+  const visibleRoster = q
+    ? models.roster.filter((entry) => {
+        const info = byRef.get(entry.ref);
+        const hay = `${entry.ref} ${info?.name ?? ""} ${providerLabel(info?.provider)}`.toLowerCase();
+        return hay.includes(q);
+      })
+    : models.roster;
+
+  const activeEntry = activeRef ? models.roster.find((e) => e.ref === activeRef) ?? null : null;
+  const activeInfo = activeEntry ? byRef.get(activeEntry.ref) : undefined;
+
+  const specTarget = (() => {
+    if (!editingSpecRef) return null;
+    const slash = editingSpecRef.indexOf("/");
+    if (slash < 0) return null;
+    const pid = editingSpecRef.slice(0, slash);
+    const mid = editingSpecRef.slice(slash + 1);
+    const prov = providersView.providers.find((p) => p.id === pid);
+    if (!prov) return null;
+    const thinking = (providersView.models[pid] ?? []).find((m) => m.id === mid);
+    const model = prov.kind === "custom" ? prov.models.find((m) => m.id === mid) : thinking;
+    if (!model) return null;
+    return { prov, model, thinking, entry: models.roster.find((e) => e.ref === editingSpecRef), info: byRef.get(editingSpecRef) };
+  })();
+
   return (
     <>
-      <PageHead title={t("模型")} desc={t("可用模型来自「服务商」，默认模型从可用模型中选择。")} />
       <SaveFeedback message={feedback.message} toast />
 
       <Group>
@@ -2151,233 +1102,319 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
             </span>
           </div>
         </div>
-        <div className="note">{t("助手每轮做完后，用这个模型在输入框上方推荐你接下来可能说的话。选便宜的模型就行。")}</div>
-        <div className="note">{t("助手分派任务时未指定模型，使用任务执行的模型。")}</div>
+        <div className="note">{t("助手每轮做完后，用推荐提问模型在输入框上方推荐你接下来可能说的话；任务分派未指定模型时使用任务执行模型。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
         <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} disabled={feedback.busy} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("按任务选择时，助手会给简单的活用低档、复杂的活用高档；固定时一律使用上面设置的默认档。")}</div>
       </Group>
 
       <Group>
-        <div className="lbl">{t("可用模型")}</div>
+        <div className="lbl-row">
+          <div className="lbl">{t("已启用模型与分派权重 ({n})", { n: models.roster.length })}</div>
+          <button type="button" className="more" onClick={() => onJumpToProviders()}>{t("去服务商管理模型 →")}</button>
+        </div>
+
+        {unavailableEntries.length ? (
+          <div className="ms-stale-banner">
+            <span>{t("有 {n} 个已失效模型（所属服务商已移除或未配置 Key）", { n: unavailableEntries.length })}</span>
+            <button
+              type="button"
+              className="hob-btn"
+              disabled={feedback.busy}
+              onClick={() => setRoster(models.roster.filter((e) => !unavailableEntries.some((u) => u.ref === e.ref)))}
+            >
+              {t("一键清理")}
+            </button>
+          </div>
+        ) : null}
+
+        {models.roster.length > 5 ? (
+          <div className="ms-search">
+            <Icon name="search" size={14} className="ms-search-ic" />
+            <input value={query} placeholder={t("搜索已启用模型…")} onChange={(e) => setQuery(e.target.value)} />
+            {query ? (
+              <button type="button" className="ms-search-clear" onClick={() => setQuery("")} aria-label={t("清除搜索")}>
+                <Icon name="close" size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="group-card settings-card">
-          {models.roster.map((entry) => {
+          {visibleRoster.length ? visibleRoster.map((entry) => {
             const info = byRef.get(entry.ref);
             const name = info?.name ?? entry.ref;
             const usage = modelUseState(entry, info);
+            const entryRoles = roles(entry.ref);
+            const canQuickRemove = !info && entryRoles.length === 0;
             return (
-              <button
-                className={`list-row model-row${info ? "" : " gone"}`}
-                key={entry.ref}
-                onClick={() => openSub({ kind: "model", ref: entry.ref, title: name })}
-              >
-                <span className="mtop">
-                  <BrandIcon size={28} brand={brandForRef(entry.ref, view.models, providers)} />
-                  <span className="mname">{name}</span>
-                  <span className="sp" />
-                  {info ? <CapIcons info={info} /> : <span className="mbad">{t("不可用")}</span>}
-                  <Icon name="chev" size={14} />
-                </span>
-                <span className="mprev">
-                  {roles(entry.ref).map((label) => (
-                    <span className="mrole" key={label}>
-                      {roleLabel(label === t("对话") ? "conversation" : label === t("任务执行") ? "work" : "suggest")}
-                    </span>
-                  ))}
-                  {info?.provider.startsWith("plugin-") ? `${providerLabel(info.provider)} · ` : ""}
-                  {scoreSummary(usage.scores)}
-                  {usage.unconfirmed ? <span className="model-use-warning">{t("请确认用途")}</span> : null}
-                  {!info ? ` · ${t("该模型的服务商已删除或未配置 Key")}` : null}
-                </span>
-              </button>
+              <div className={`ms-roster-row${info ? "" : " gone"}`} key={entry.ref}>
+                <button
+                  type="button"
+                  className="list-row model-row ms-roster-btn"
+                  onClick={() => setActiveRef(entry.ref)}
+                >
+                  <span className="mtop">
+                    <BrandIcon size={28} brand={brandForRef(entry.ref, modelsView.models, providers)} />
+                    <span className="mname">{name}</span>
+                    <span className="sp" />
+                    {info ? <CapIcons info={info} /> : <span className="mbad">{t("不可用")}</span>}
+                    <Icon name="chev" size={14} />
+                  </span>
+                  <span className="mprev">
+                    {entryRoles.map((label) => (
+                      <span className="mrole" key={label}>
+                        {roleLabel(label === t("对话") ? "conversation" : label === t("任务执行") ? "work" : "suggest")}
+                      </span>
+                    ))}
+                    {info ? `${providerLabel(info.provider)} · ` : ""}
+                    {scoreSummary(usage.scores)}
+                    {usage.unconfirmed && info ? <span className="model-use-warning">{t("请确认用途")}</span> : null}
+                    {!info ? ` · ${t("该模型的服务商已删除或未配置 Key")}` : null}
+                  </span>
+                </button>
+                {canQuickRemove ? (
+                  <button
+                    type="button"
+                    className="hob-btn ms-quick-remove"
+                    disabled={feedback.busy}
+                    onClick={() => setRoster(models.roster.filter((item) => item.ref !== entry.ref))}
+                  >
+                    {t("移除")}
+                  </button>
+                ) : null}
+              </div>
             );
-          })}
-          <button className="maddrow" onClick={() => openSub({ kind: "addModels", title: t("添加模型") })}>
+          }) : (
+            <Empty>{models.roster.length ? t("没有匹配的模型。") : t("还没有已启用的模型，点击右上角「去服务商管理模型」开启需要的模型。")}</Empty>
+          )}
+          <button type="button" className="maddrow" onClick={() => onJumpToProviders()}>
             <Icon name="plus" size={16} />
-            {t("添加模型")}
+            {t("管理服务商与启用模型")}
           </button>
         </div>
-        <div className="note">{t("助手分派任务时，按用途说明在可用模型中选择。")}</div>
-      </Group>
-    </>
-  );
-}
-
-function ModelDetail({ view, modelRef }: { view: ModelsView; modelRef: string }) {
-  const { models, setRoster, update, roles, feedback } = useModelSettings();
-  const [confirming, setConfirming] = useState(false);
-  const entry = models.roster.find((item) => item.ref === modelRef);
-  useEffect(() => {
-    if (!entry) closeSub();
-  }, [entry]);
-  if (!entry) return null;
-  const info = view.models.find((model) => model.ref === modelRef);
-  const used = roles(modelRef);
-
-  return (
-    <>
-      <SubBack />
-      <PageHead title={info?.name ?? modelRef} desc={<span className="mono">{modelRef}</span>} />
-      <SaveFeedback message={feedback.message} toast />
-
-      <Group>
-        <div className="lbl">{t("用途说明")}</div>
-        <ModelUseEditor entry={entry} info={info} update={(patch) => update(modelRef, patch)} />
+        <div className="note">{t("点击任意模型可快速设为默认角色、调整分派权重与思考强度，或直达模型参数配置。")}</div>
       </Group>
 
-      {info?.reasoning ? (
-        <Group>
-          <div className="group-card settings-card">
-            <div className="mline">
-              <span className="k">{t("分派时的思考强度")}</span>
-              <ThinkingPicker
-                value={fitThinking(info, entry.thinking ?? models.work.thinking)}
-                model={info}
-                onChange={(thinking) => update(modelRef, { thinking })}
-              />
-            </div>
-          </div>
-          <div className="note">{t("助手把任务分派给这个模型时使用。作为默认模型时，以「默认模型」中的设置为准。")}</div>
-        </Group>
+      {activeEntry ? (
+        <RosterModelDialog
+          entry={activeEntry}
+          info={activeInfo}
+          models={models}
+          providerName={providerLabel(activeInfo?.provider)}
+          hasProviderConfig={Boolean(activeInfo && providersView.providers.some((p) => p.id === activeInfo.provider))}
+          usedRoles={roles(activeEntry.ref)}
+          busy={feedback.busy}
+          onClose={() => setActiveRef(null)}
+          onSetDefault={(kind) => {
+            if (!activeInfo) return;
+            if (kind === "suggest") {
+              save({ suggest: models.suggest?.ref === activeEntry.ref ? { ref: "", thinking: "off" } : { ref: activeEntry.ref, thinking: "off" } });
+            } else {
+              save({ [kind]: { ref: activeEntry.ref, thinking: fitThinking(activeInfo, models[kind].thinking) } });
+            }
+          }}
+          onUpdate={(patch) => update(activeEntry.ref, patch)}
+          onRemove={() => {
+            setRoster(models.roster.filter((item) => item.ref !== activeEntry.ref));
+            setActiveRef(null);
+          }}
+          onEditSpecs={() => {
+            const target = activeEntry.ref;
+            setActiveRef(null);
+            setEditingSpecRef(target);
+          }}
+          onJumpProvider={() => {
+            const pid = activeInfo?.provider;
+            setActiveRef(null);
+            onJumpToProviders(pid);
+          }}
+        />
       ) : null}
 
-      <Group>
-        <div className="lbl">{t("信息")}</div>
-        <div className="kvcard">
-          <div className="kvrow">
-            <span className="k">{t("服务商")}</span>
-            <span className="v">{info?.provider ?? t("不可用")}</span>
-          </div>
-          {info ? (
-            <>
-              <div className="kvrow">
-                <span className="k kicon">
-                  <Icon name="image" size={14} />
-                  {t("图片输入")}
-                </span>
-                <span className="v">{info.input.includes("image") ? t("支持") : t("不支持")}</span>
-              </div>
-              <div className="kvrow">
-                <span className="k kicon">
-                  <Icon name="bulb" size={14} />
-                  {t("推理")}
-                </span>
-                <span className="v">{info.reasoning ? t("支持") : t("不支持")}</span>
-              </div>
-              <div className="kvrow">
-                <span className="k">{t("上下文")}</span>
-                <span className="v">{contextText(info.contextWindow)}</span>
-              </div>
-            </>
-          ) : null}
-        </div>
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("危险操作")}</div>
-        <div className="group-card settings-card">
-          {confirming ? <div className="ctl" style={{ flexWrap: "wrap", padding: 12 }}><span>{t("确定从可用模型中移除？")}</span><button className="hob-btn" onClick={() => setConfirming(false)}>{t("取消")}</button><button className="hob-btn hob-btn-danger" onClick={() => setRoster(models.roster.filter((item) => item.ref !== modelRef))}>{t("确认移除")}</button></div> : <button className="mline danger" disabled={used.length > 0} onClick={() => setConfirming(true)}>{t("从可用模型中移除")}</button>}
-        </div>
-        {used.length ? (
-          <div className="note">{t("这是 {roles} 的默认模型。要移除，请先在「默认模型」中更换。", { roles: used.join(t("和")) })}</div>
-        ) : null}
-      </Group>
+      {specTarget ? (
+        <ModelConfigDialog
+          providerId={specTarget.prov.id}
+          providerName={providerLabel(specTarget.prov.id) || specTarget.prov.id}
+          providerKind={specTarget.prov.kind}
+          providerApi={specTarget.prov.kind === "custom" ? specTarget.prov.api : undefined}
+          model={specTarget.model}
+          thinkingInfo={specTarget.thinking}
+          rosterEntry={specTarget.entry}
+          modelInfo={specTarget.info}
+          defaultRoles={roles(`${specTarget.prov.id}/${specTarget.model.id}`)}
+          onClose={() => setEditingSpecRef(null)}
+          onSaveModel={specTarget.prov.kind === "custom"
+            ? async (patch) => {
+                const { id, keyConfigured: _, ...body } = specTarget.prov as Extract<ProviderView, { kind: "custom" }>;
+                const nextModels = body.models.map((m) => (m.id === specTarget.model.id ? { ...m, ...patch } : m));
+                const res = await saveProvider(id, { ...body, models: nextModels });
+                if (!res.ok) return false;
+                onProvidersView(res.view);
+                return true;
+              }
+            : undefined}
+          onThinkingSaved={(thinking, settings) => onThinkingSaved(specTarget.prov.id, thinking, settings)}
+          renderUseEditor={(entry, info) => (
+            <ModelUseEditor entry={entry} info={info} collapsible update={(patch) => update(entry.ref, patch)} />
+          )}
+        />
+      ) : null}
     </>
   );
 }
 
-function AddModels({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {
-  const providers = useApp().settings.settings.providers;
-  const providerName = (id: string) => {
-    if (providerNames[id]) return providerNames[id];
-    const provider = providers.find((item) => item.id === id);
-    return provider?.kind === "custom" ? provider.name : undefined;
-  };
-  const { models, setRoster, roles, update, feedback } = useModelSettings();
-  const [query, setQuery] = useState("");
-  const chosen = new Set(models.roster.map((entry) => entry.ref));
-  // 服务商不多时默认展开，省一次点击
-  const [openGroups, setOpenGroups] = useState<string[]>(() => {
-    const all = groupByProvider(view.models).map((group) => group.provider);
-    return all.length <= 3 ? all : all.slice(0, 1);
-  });
-  const groups = groupByProvider(filterModels(view.models, query));
-  const searching = query.trim().length > 0;
-  const toggleGroup = (provider: string) =>
-    setOpenGroups((list) => (list.includes(provider) ? list.filter((item) => item !== provider) : [...list, provider]));
-  const toggle = (model: ModelInfo) =>
-    setRoster(
-      chosen.has(model.ref)
-        ? models.roster.filter((entry) => entry.ref !== model.ref)
-        : [
-            ...models.roster,
-            { ref: model.ref, scores: guessModelScores(model), note: "", scoresConfirmed: false, ...(model.reasoning ? { thinking: fitThinking(model, "medium") } : {}) },
-          ],
-    );
+function RosterModelDialog({
+  entry,
+  info,
+  models,
+  providerName,
+  hasProviderConfig,
+  usedRoles,
+  busy,
+  onClose,
+  onSetDefault,
+  onUpdate,
+  onRemove,
+  onEditSpecs,
+  onJumpProvider,
+}: {
+  entry: RosterEntry;
+  info?: ModelInfo;
+  models: SettingsFile["settings"]["models"];
+  providerName: string;
+  hasProviderConfig: boolean;
+  usedRoles: string[];
+  busy: boolean;
+  onClose: () => void;
+  onSetDefault: (kind: "conversation" | "work" | "suggest") => void;
+  onUpdate: (patch: Partial<RosterEntry>) => void;
+  onRemove: () => void;
+  onEditSpecs: () => void;
+  onJumpProvider: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const isConv = models.conversation.ref === entry.ref;
+  const isWork = models.work.ref === entry.ref;
+  const isSuggest = models.suggest?.ref === entry.ref;
 
   return (
-    <>
-      <SubBack />
-      <PageHead title={t("添加模型")} desc={t("「服务商」提供的全部模型，已勾选的已在可用模型中。")} />
-      <SaveFeedback message={feedback.message} toast />
-      {view.models.length === 0 ? (
-        <Group>
-          <Empty>{t("尚无可用模型。请先在「服务商」中配置服务商并填写 API Key。")}</Empty>
-          <div className="ctl">
-            <button className="hob-btn" onClick={() => setSection("providers")}>
-              {t("配置服务商")}
+    <DialogShell
+      label={t("模型分派与默认设置")}
+      title={info?.name ?? entry.ref}
+      className="ms-dialog"
+      dismissible={!busy}
+      onClose={onClose}
+      onSubmit={(e) => { e.preventDefault(); onClose(); }}
+      actions={
+        <>
+          {usedRoles.length === 0 ? (
+            confirming ? (
+              <div className="ms-inline-confirm">
+                <span>{t("确定停用？")}</span>
+                <button type="button" className="hob-btn" disabled={busy} onClick={() => setConfirming(false)}>{t("取消")}</button>
+                <button type="button" className="hob-btn hob-btn-danger" disabled={busy} onClick={onRemove}>{t("确认移除")}</button>
+              </div>
+            ) : (
+              <button type="button" className="hob-btn ms-btn-ghost-danger" disabled={busy} onClick={() => setConfirming(true)}>
+                {t("从可用模型中移除")}
+              </button>
+            )
+          ) : null}
+          <span className="sp" />
+          {hasProviderConfig ? (
+            <button type="button" className="hob-btn" disabled={busy} onClick={onEditSpecs}>
+              {t("编辑参数与思考档")}
             </button>
-          </div>
-        </Group>
-      ) : (
-        <div className="madd-list">
-          <label className="mfind group-card">
-            <Icon name="search" size={15} />
-            <input value={query} placeholder={t("搜索名称或引用，如 claude")} onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          {groups.length === 0 ? (
-            <div className="group-card"><Empty>{t("没有匹配的模型。")} </Empty></div>
-          ) : (
-            groups.map((group) => {
-              const open = searching || openGroups.includes(group.provider);
-              const picked = group.models.filter((model) => chosen.has(model.ref)).length;
-              return (
-                <Disclosure
-                  key={group.provider}
-                  className="mgroup-disclosure"
-                  label={<span className="provider-model-label"><BrandIcon size={28} brand={providerBrand(group.provider, providerName(group.provider), group.models)} /><span className="n">{providerName(group.provider) ?? group.provider}</span></span>}
-                  count={picked ? t("已加入 {picked} / {total}", { picked, total: group.models.length }) : t("{n} 个模型", { n: group.models.length })}
-                  open={open}
-                  onToggle={() => toggleGroup(group.provider)}
-                >
-                  {group.models.map((model) => {
-                    const on = chosen.has(model.ref);
-                    const locked = roles(model.ref).length > 0;
-                    const entry = models.roster.find((item) => item.ref === model.ref);
-                    return (
-                      <div key={model.ref}>
-                        <button
-                          className={`madd${on ? " on" : ""}`}
-                          disabled={locked}
-                          title={locked ? t("默认模型不能在这里移除") : on ? t("从可用模型中移除") : t("加入可用模型")}
-                          onClick={() => toggle(model)}
-                        >
-                          <BrandIcon size={22} brand={modelBrand(model.id, model.name, model.provider, providerName(model.provider))} />
-                          <span className="mname">{model.name}</span>
-                          <CapIcons info={model} />
-                          <Icon name={on ? "check" : "plus"} size={16} className="mtog" />
-                        </button>
-                        {entry ? <div className="model-use-inline"><ModelUseEditor entry={entry} info={model} collapsible update={(patch) => update(model.ref, patch)} /></div> : null}
-                      </div>
-                    );
-                  })}
-                </Disclosure>
-              );
-            })
-          )}
+          ) : null}
+          <button type="submit" className="hob-btn hob-btn-primary">{t("完成")}</button>
+        </>
+      }
+    >
+      <div className="ms-mcfg-body">
+        <div className="ms-mcfg-ref mono" style={{ marginTop: -4 }}>
+          {entry.ref}{providerName ? ` · ${providerName}` : ""}
         </div>
-      )}
-    </>
+
+        {info ? (
+          <>
+            <div className="ms-mcfg-section">
+              <div className="lbl">{t("设为默认角色")}</div>
+              <div className="ms-role-btns">
+                <button type="button" className={`ms-role-btn${isConv ? " on" : ""}`} disabled={busy || isConv} onClick={() => onSetDefault("conversation")}>
+                  <Icon name={isConv ? "check" : "plus"} size={13} />
+                  {isConv ? t("当前对话默认") : t("设为对话默认")}
+                </button>
+                <button type="button" className={`ms-role-btn${isWork ? " on" : ""}`} disabled={busy || isWork} onClick={() => onSetDefault("work")}>
+                  <Icon name={isWork ? "check" : "plus"} size={13} />
+                  {isWork ? t("当前任务默认") : t("设为任务默认")}
+                </button>
+                <button type="button" className={`ms-role-btn${isSuggest ? " on" : ""}`} disabled={busy} onClick={() => onSetDefault("suggest")}>
+                  <Icon name={isSuggest ? "check" : "plus"} size={13} />
+                  {isSuggest ? t("取消推荐提问默认") : t("设为推荐提问")}
+                </button>
+              </div>
+            </div>
+
+            {info.reasoning ? (
+              <div className="ms-mcfg-section">
+                <div className="ms-mcfg-card">
+                  <div className="mline">
+                    <span className="k">{t("分派时的思考强度")}</span>
+                    <ThinkingPicker
+                      value={fitThinking(info, entry.thinking ?? models.work.thinking)}
+                      model={info}
+                      onChange={(thinking) => onUpdate({ thinking })}
+                    />
+                  </div>
+                </div>
+                <div className="note">{t("助手把任务分派给这个模型时使用。作为默认模型时，以「默认模型」中的设置为准。")}</div>
+              </div>
+            ) : null}
+
+            <div className="ms-mcfg-section">
+              <div className="lbl">{t("用途说明")}</div>
+              <ModelUseEditor entry={entry} info={info} update={onUpdate} />
+            </div>
+
+            <div className="ms-mcfg-section">
+              <div className="lbl-row">
+                <div className="lbl">{t("信息")}</div>
+                {hasProviderConfig ? (
+                  <button type="button" className="more" onClick={onJumpProvider}>{t("前往所属服务商 →")}</button>
+                ) : null}
+              </div>
+              <div className="kvcard">
+                <div className="kvrow">
+                  <span className="k">{t("服务商")}</span>
+                  <span className="v">{providerName || info.provider}</span>
+                </div>
+                <div className="kvrow">
+                  <span className="k kicon"><Icon name="image" size={14} />{t("图片输入")}</span>
+                  <span className="v">{info.input.includes("image") ? t("支持") : t("不支持")}</span>
+                </div>
+                <div className="kvrow">
+                  <span className="k kicon"><Icon name="bulb" size={14} />{t("推理")}</span>
+                  <span className="v">{info.reasoning ? t("支持") : t("不支持")}</span>
+                </div>
+                <div className="kvrow">
+                  <span className="k">{t("上下文")}</span>
+                  <span className="v">{contextText(info.contextWindow)}</span>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="ms-mcfg-section">
+            <div className="badline">{t("该模型的服务商已删除或未配置 Key，当前不可用，可直接从可用模型中移除。")}</div>
+          </div>
+        )}
+
+        {usedRoles.length ? (
+          <div className="note">{t("这是 {roles} 的默认模型。要移除，请先在「默认模型」中更换。", { roles: usedRoles.join(t("和")) })}</div>
+        ) : null}
+      </div>
+    </DialogShell>
   );
 }
 
@@ -3711,13 +2748,15 @@ export function AboutView({
   onToggleUpdateMuted?: (muted: boolean) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copyTimer.current !== null) window.clearTimeout(copyTimer.current); }, []);
   if (!about) return <Empty>{t("正在读取版本信息…")}</Empty>;
   const update = about.update;
   return (
     <>
       <PageHead title={t("关于")} desc={t("Hob 的版本与数据目录。")} />
       <div className="about-hero">
-        <Avatar sprite="hob" size={72} free live interactive follow ambient />
+        <Avatar sprite="sphere" size={72} free live interactive follow ambient />
         <div className="about-hero-meta">
           <div className="about-hero-title">
             <span>Hob</span>
@@ -3773,7 +2812,11 @@ export function AboutView({
                 void copyText(about.home).then((ok) => {
                   if (!ok) return;
                   setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1800);
+                  if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+                  copyTimer.current = window.setTimeout(() => {
+                    copyTimer.current = null;
+                    setCopied(false);
+                  }, 1800);
                 });
               }}
             >

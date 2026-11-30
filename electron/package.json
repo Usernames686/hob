@@ -1,0 +1,25 @@
+{
+  "name": "hob-desktop",
+  "productName": "Hob",
+  "version": "1.20.0",
+  "description": "Hob for macOS",
+  "author": "Hob contributors",
+  "private": true,
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "compile": "npm run typecheck && esbuild src/main.ts src/preload.ts --bundle --platform=node --target=node22 --external:electron --out-extension:.js=.cjs --outdir=dist && esbuild src/backend.ts --format=esm --platform=node --target=node22 --outfile=dist/backend.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "icons": "node scripts/make-icns.mjs",
+    "dev": "npm run icons && npm run compile && electron .",
+    "build": "npm run icons && npm run compile && electron-builder --mac dmg --arm64 --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "39.8.10",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "pngjs": "7.0.0",
+    "typescript": "~5.9.3"
+  }
+}

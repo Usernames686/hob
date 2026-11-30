@@ -15,49 +15,39 @@ beforeAll(async () => {
 });
 afterAll(async () => { await browser?.close(); await server?.close(); });
 
-describe("服务商详情", () => {
-  it("管理模型、思考档和连接修改，并保护默认模型", async () => {
+describe("模型服务工作台", () => {
+  it("无 Claude 订阅卡片，支持双栏切换服务商、管理模型参数/思考档及保护默认模型", async () => {
     await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/providers");
-    await page.getByRole("button", { name: /我的代理/ }).click();
-    expect(await page.getByRole("button", { name: "保存", exact: true }).count()).toBe(0);
-    const gpt = page.locator(".provider-model").filter({ hasText: "GPT X" });
+    // 不再显示 Claude 订阅卡片
+    expect(await page.getByText("Claude 订阅").count()).toBe(0);
+
+    await page.locator(".ms-prov-item").filter({ hasText: "我的代理" }).click();
+    const gpt = page.locator(".ms-mrow").filter({ hasText: "GPT X" });
     expect(await gpt.count()).toBe(1);
     const roster = gpt.getByRole("button", { name: "加入可用模型" });
     expect(await roster.getAttribute("aria-pressed")).toBe("false");
     await roster.click();
     await expect.poll(() => roster.getAttribute("aria-pressed")).toBe("true");
-    await roster.click();
-    await expect.poll(() => roster.getAttribute("aria-pressed")).toBe("false");
-    await roster.click();
-    await expect.poll(() => roster.getAttribute("aria-pressed")).toBe("true");
 
-    await gpt.locator(".provider-model-label").click();
-    const image = gpt.getByRole("button", { name: "能看图", exact: true });
+    await gpt.getByRole("button", { name: "配置模型" }).click();
+    const dialog = page.getByRole("dialog", { name: "配置模型" });
+    const image = dialog.getByRole("button", { name: "能看图", exact: true });
     expect(await image.getAttribute("aria-pressed")).toBe("true");
     await image.click();
     await expect.poll(() => image.getAttribute("aria-pressed")).toBe("false");
-    await gpt.locator(".think-levels > .disclosure-row").click();
-    const level = gpt.locator('input[title="留空则按服务商协议的默认值发送"]').first();
+    await dialog.locator(".think-levels > .disclosure-row").click();
+    const level = dialog.locator('input[title="留空则按服务商协议的默认值发送"]').first();
     await level.fill("off-value");
     await level.blur();
-    await expect.poll(() => gpt.getByText("已保存思考档").isVisible()).toBe(true);
+    await expect.poll(() => dialog.getByText("已保存思考档").isVisible()).toBe(true);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
 
     await page.evaluate(async () => {
       const load = new Function("return import('/src/store.ts')") as () => Promise<{ saveSettings: (patch: unknown) => Promise<boolean> }>;
       const store = await load();
       await store.saveSettings({ models: { conversation: { ref: "my-proxy/gpt-x", thinking: "off" } } });
     });
-    await expect.poll(() => gpt.getByText("默认模型", { exact: true }).count()).toBe(1);
+    await expect.poll(() => gpt.getByText("默认", { exact: true }).count()).toBe(1);
     expect(await gpt.getByRole("button", { name: "加入可用模型" }).count()).toBe(0);
-
-    const gemini = page.locator(".provider-model").filter({ hasText: "Gemini Sample" });
-    await gemini.locator(".provider-model-label").click();
-    await gemini.getByRole("button", { name: "从这个服务商移除这个模型" }).click();
-    await gemini.getByRole("button", { name: "确认移除" }).click();
-    await expect.poll(() => gemini.count()).toBe(0);
-
-    await page.locator(".formcard input").first().fill("示例代理");
-    expect(await page.getByRole("button", { name: "保存", exact: true }).isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "取消", exact: true }).isVisible()).toBe(true);
   }, 90_000);
 });

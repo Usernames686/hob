@@ -1,0 +1,27 @@
+appId: com.hob.desktop
+productName: Hob
+directories:
+  output: out
+  buildResources: build
+files:
+  - dist/main.cjs
+  - dist/preload.cjs
+electronDist: node_modules/electron/dist
+asar: true
+npmRebuild: false
+extraResources:
+  - from: build
+    to: .
+    filter:
+      - trayTemplate.png
+      - trayTemplate@2x.png
+afterPack: scripts/stage-runtime.mjs
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  identity: null
+dmg:
+  sign: false

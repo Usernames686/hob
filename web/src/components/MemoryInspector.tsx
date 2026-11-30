@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { LocalMemoryEntry, LocalMemoryView, MemoryProvider } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { isImeCompositionEvent } from "../mention.ts";
 import {
   addLocalMemory,
   clearDoneLocalScratchpad,
@@ -33,11 +34,23 @@ export function MemoryInspector({ provider, loreUrl }: { provider: MemoryProvide
   const [editingText, setEditingText] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loreDisclosureOpen, setLoreDisclosureOpen] = useState(false);
+  const refreshSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+    };
+  }, []);
 
   const refresh = async (date?: string) => {
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     setError(null);
     const result = await loadLocalMemory(date);
+    if (!mountedRef.current || seq !== refreshSeqRef.current) return;
     setLoading(false);
     if (result.ok) setView(result.view);
     else setError(result.error);
@@ -79,26 +92,30 @@ export function MemoryInspector({ provider, loreUrl }: { provider: MemoryProvide
     setBusy(true);
     setError(null);
     const result = await fn();
+    if (!mountedRef.current) return false;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
       return false;
     }
+    refreshSeqRef.current += 1;
     setView(result.view);
     return true;
   };
 
+  const dailyDate = view?.dailyDate;
+
   const handleAddLongTerm = async () => {
     const text = draftLongTerm.trim();
     if (!text) return;
-    const ok = await runMutation(() => addLocalMemory({ target: "long_term", text }));
+    const ok = await runMutation(() => addLocalMemory({ target: "long_term", text, dailyDate }));
     if (ok) setDraftLongTerm("");
   };
 
   const handleSaveEdit = async (id: string) => {
     const text = editingText.trim();
     if (!text) return;
-    const ok = await runMutation(() => updateLocalMemory(id, { target: "long_term", text }));
+    const ok = await runMutation(() => updateLocalMemory(id, { target: "long_term", text, dailyDate }));
     if (ok) {
       setEditingId(null);
       setEditingText("");
@@ -106,25 +123,25 @@ export function MemoryInspector({ provider, loreUrl }: { provider: MemoryProvide
   };
 
   const handleDeleteLongTerm = async (id: string) => {
-    const ok = await runMutation(() => deleteLocalMemory(id, "long_term"));
+    const ok = await runMutation(() => deleteLocalMemory(id, "long_term", dailyDate));
     if (ok) setConfirmDeleteId(null);
   };
 
   const handleAddScratchpad = async () => {
     const text = draftScratchpad.trim();
     if (!text) return;
-    const ok = await runMutation(() => addLocalMemory({ target: "scratchpad", text }));
+    const ok = await runMutation(() => addLocalMemory({ target: "scratchpad", text, dailyDate }));
     if (ok) setDraftScratchpad("");
   };
 
   const handleToggleScratchpad = async (id: string, done: boolean) => {
-    await runMutation(() => updateLocalMemory(id, { target: "scratchpad", done }));
+    await runMutation(() => updateLocalMemory(id, { target: "scratchpad", done, dailyDate }));
   };
 
   const handleSaveScratchpadEdit = async (id: string) => {
     const text = editingText.trim();
     if (!text) return;
-    const ok = await runMutation(() => updateLocalMemory(id, { target: "scratchpad", text }));
+    const ok = await runMutation(() => updateLocalMemory(id, { target: "scratchpad", text, dailyDate }));
     if (ok) {
       setEditingId(null);
       setEditingText("");
@@ -132,12 +149,12 @@ export function MemoryInspector({ provider, loreUrl }: { provider: MemoryProvide
   };
 
   const handleDeleteScratchpad = async (id: string) => {
-    const ok = await runMutation(() => deleteLocalMemory(id, "scratchpad"));
+    const ok = await runMutation(() => deleteLocalMemory(id, "scratchpad", dailyDate));
     if (ok) setConfirmDeleteId(null);
   };
 
   const handleClearDone = async () => {
-    await runMutation(() => clearDoneLocalScratchpad());
+    await runMutation(() => clearDoneLocalScratchpad(dailyDate));
   };
 
   const handleSelectDailyDate = async (date: string) => {
@@ -450,7 +467,7 @@ export function MemoryInspector({ provider, loreUrl }: { provider: MemoryProvide
                             disabled={busy}
                             onChange={(event) => setEditingText(event.target.value)}
                             onKeyDown={(event) => {
-                              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              if (event.key === "Enter" && !isImeCompositionEvent(event.nativeEvent)) {
                                 event.preventDefault();
                                 void handleSaveScratchpadEdit(item.id);
                               } else if (event.key === "Escape") {

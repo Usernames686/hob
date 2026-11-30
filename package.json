@@ -25,6 +25,8 @@
   "scripts": {
     "dev:server": "tsx watch server/src/boot.ts",
     "dev:web": "vite",
+    "desktop:dev": "npm run build && npm --prefix electron run dev --",
+    "desktop:build": "npm run build && npm --prefix electron run build",
     "build": "vite build && tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "tsx server/src/boot.ts",

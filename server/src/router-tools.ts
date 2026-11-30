@@ -1,6 +1,5 @@
 import { t } from "../../shared/i18n.ts";
 import { Type } from "typebox";
-import { propArtSchema } from "./prop-art-schema.ts";
 import { createReadToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -11,18 +10,18 @@ import { checkSensitivePath, lookupFile, isInPagesDir, OUTSIDE_HOB } from "./fil
 import { resolveMovedPath } from "./layout.ts";
 import { assistantFilesDir, assistantTopicDir, assistantWorkDir } from "./config.ts";
 import {
-  COLORS,
-  COLOR_IDS,
-  customSprite,
-  parseSprite,
-  PROP_IDS,
-  PROPS,
-  spriteId,
-  validateCustomProp,
-} from "../../shared/sprites.ts";
-import type { ColorId } from "../../shared/sprites.ts";
+  isPetColorId,
+  normalizePetColor,
+  parsePetDirect,
+  PET_COLOR_IDS,
+  PET_COLORS,
+  PET_SHAPE_IDS,
+  PET_SHAPES,
+  petSpriteId,
+  resolvePet,
+} from "../../shared/pet.ts";
 import { buildAdminTools } from "./admin-tools.ts";
-import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, GroupArtifactMeta, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
+import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, GroupArtifactMeta, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
@@ -1059,55 +1058,49 @@ export function buildRouterTools(
     {
       name: "set_avatar",
       label: "更换头像",
-      description: "给自己更换头像：更换内置道具、更换颜色，或用 prop_art 自画一件像素道具。主助手还可以传 assistant 给其他助手更换。",
+      description: "给自己更换果冻宠物头像：直接从 20 种内置造型与 11 种官方色（或 #rrggbb）中选择，一次调用即生效；不支持自绘像素或图片头像，也无需翻源码或手动改配置文件。主助手还可以传 assistant 给其他助手更换。",
       parameters: Type.Object({
-        sprite: Type.String({
-          description: `内置道具 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}），或 custom（自画的，同时填 prop_art；已画过时不填 prop_art 就是换回那件）`,
-        }),
-        color: Type.Optional(
-          Type.String({ description: `可选：火苗颜色，${COLOR_IDS.join(" ")} 之一；不填用道具的默认色` }),
+        sprite: Type.Optional(
+          Type.String({
+            description: `果冻宠物造型 id（可附带 :颜色，如 hex:red 或 cat:#ff88aa；只改颜色时可省略）。严格按用户要的形状对应选择：${PET_SHAPE_IDS.map((id) => `${id}=${PET_SHAPES[id].label}`).join(" | ")}`,
+          }),
         ),
-        prop_art: propArtSchema,
+        color: Type.Optional(
+          Type.String({
+            description: `可选：颜色，${PET_COLOR_IDS.map((id) => `${id}=${PET_COLORS[id].name}`).join(" | ")} 或 #rrggbb 十六进制色；不填则沿用 sprite 里的颜色或该造型的默认色`,
+          }),
+        ),
         assistant: Type.Optional(Type.String({ description: "仅主助手：要更换头像的助手 id；不填是自己" })),
       }),
       execute: async (_id, params: any) => {
         const target = store.assistant(String(params.assistant ?? assistantId));
         if (!target) return fail(`没有这个助手：${params.assistant}`);
         if (target.id !== assistantId && !assistant().primary) return fail("只有主助手能给其他助手更换头像。");
-        const parsed = parseSprite(String(params.sprite ?? ""));
-        if (!parsed) {
-          return fail(
-            `sprite 要是内置道具 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}）或 custom，收到「${params.sprite}」。`,
-          );
+        const rawSprite = typeof params.sprite === "string" && params.sprite.trim() ? params.sprite.trim() : undefined;
+        const rawColor = typeof params.color === "string" && params.color.trim() ? params.color.trim() : undefined;
+        if (!rawSprite && !rawColor) {
+          return fail(`请至少提供 sprite（${PET_SHAPE_IDS.join(" ")} 之一）或 color（${PET_COLOR_IDS.join(" ")} 或 #rrggbb）。`);
         }
-        const color = typeof params.color === "string" ? params.color : undefined;
-        if (color !== undefined && !Object.hasOwn(COLORS, color)) {
-          return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
+        const parsed = rawSprite ? parsePetDirect(rawSprite) : undefined;
+        if (rawSprite && !parsed) {
+          return fail(`sprite 要是果冻造型 id 之一（${PET_SHAPE_IDS.map((id) => `${id}=${PET_SHAPES[id].label}`).join("、")}），可带 :颜色（如 hex:red），收到「${rawSprite}」。`);
         }
-        let sprite: string;
-        let prop: CustomProp | undefined;
-        if (parsed.prop === "custom") {
-          if (params.prop_art !== undefined) {
-            const checked = validateCustomProp(params.prop_art);
-            if (!checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
-            prop = checked.prop;
-          } else if (!target.prop) {
-            return fail("sprite 是 custom 但还没有画过的道具：要给 prop_art（art、pal、dx）画一件。");
-          }
-          sprite = customSprite((color ?? parsed.color) as ColorId);
-        } else {
-          if (params.prop_art !== undefined) return fail("sprite 是内置道具时不要传 prop_art；要自画一件就把 sprite 填 custom。");
-          sprite = spriteId(parsed.prop, (color ?? parsed.color) as ColorId);
+        const normalizedColor = rawColor ? normalizePetColor(rawColor) : undefined;
+        if (rawColor && !normalizedColor) {
+          return fail(`color 要是 ${PET_COLOR_IDS.join(" ")} 之一或 #rrggbb 颜色，收到「${rawColor}」。`);
         }
-        const next = { ...target, sprite, ...(prop ? { prop } : {}) };
+        const current = resolvePet(target.sprite);
+        const shape = parsed?.shape ?? current.shape;
+        const finalColor = normalizedColor ?? parsed?.color ?? current.color;
+        const sprite = petSpriteId(shape, finalColor);
+        const next = { ...target, sprite };
+        if ("prop" in next) delete (next as { prop?: unknown }).prop;
         store.saveAssistant(next);
         bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
-        const desc =
-          parsed.prop === "custom"
-            ? `自画道具 · ${COLORS[(color ?? parsed.color) as ColorId].name}`
-            : `${PROPS[parsed.prop].label} · ${COLORS[(color ?? parsed.color) as ColorId].name}`;
+        const colorName = isPetColorId(finalColor) ? PET_COLORS[finalColor].name : finalColor;
+        const desc = `${PET_SHAPES[shape].label} · ${colorName}`;
         await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: desc }));
-        return ok(t("已更换头像。"));
+        return ok(`${t("已更换头像。")}（${PET_SHAPES[shape].label} ${shape} · ${colorName} ${finalColor}）`);
       },
     },
   ];
@@ -1163,13 +1156,16 @@ export function buildRouterTools(
   if (runtime.settings.settings.general.showPage !== false) tools.push(pageTool(runtime, assistantId, place));
 
   {
+    const primaryName = store.assistants().find((item) => item.primary)?.name ?? "Hob";
     tools.push(
       overviewTool(runtime),
       ...buildAdminTools(runtime, assistantId, place, { primary: assistant().primary }),
       {
         name: "message_assistant",
         label: "转交其他助手",
-        description: "把一件事转给另一个助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。",
+        description: assistant().primary
+          ? "把一件事转给另一个助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。"
+          : `把一件事转给另一位普通助手（见「助手」一节），由它负责到底。对方只看得到你写的 note 和 files 里的文件；它的回复和结果会回到这里。注意：要交给主助手「${primaryName}」时不要用这个工具，改用 hand_back。`,
         parameters: Type.Object({
           assistantId: Type.String({ description: "目标助手 id" }),
           note: Type.String({ description: HANDOFF_NOTE_DESCRIPTION }),
@@ -1299,10 +1295,11 @@ export function buildRouterTools(
     );
   }
   if (!assistant().primary) {
+    const primaryName = store.assistants().find((item) => item.primary)?.name ?? "Hob";
     tools.push({
       name: "hand_back",
       label: "交回",
-      description: "把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的，交回 Hob，由它转给合适的助手。",
+      description: `把不归你管的事交回：别人转给你的，交回转来的那位；用户直接找你的（或需要主助手协调/修改其他助手时），交回主助手「${primaryName}」，由它接手或转给合适的助手。`,
       parameters: Type.Object({ text: Type.String({ description: "用户要什么" }), reason: Type.String({ description: "为什么不归你，一句话" }) }),
       execute: async (_id, params: any, signal) => {
         const text = String(params.text ?? "").trim();

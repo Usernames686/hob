@@ -216,4 +216,35 @@ describe("对话回退", () => {
       hob.close();
     }
   });
+
+  it("回退保留未超出最后保留条目的 readAt，超过时钳位到最后保留条目", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const { groups, router, store } = hob.runtime;
+    try {
+      const group = groups.create({ name: "已读保留", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const gid = group.id;
+      const g1 = groups.appendItem(gid, "user", { kind: "user", text: "第一条" });
+      const g2 = groups.appendItem(gid, "hob", { kind: "assistant", text: "第二条" });
+      const g3 = groups.appendItem(gid, "user", { kind: "user", text: "第三条" });
+      store.saveGroupState(gid, { readAt: g1.at });
+      await groups.rewind(gid, g3.id);
+      expect(store.groupState(gid).readAt).toBe(g1.at);
+
+      const g4 = groups.appendItem(gid, "user", { kind: "user", text: "第四条" });
+      store.saveGroupState(gid, { readAt: g4.at });
+      await groups.rewind(gid, g4.id);
+      expect(store.groupState(gid).readAt).toBe(g2.at);
+
+      hob.faux.setResponses([text("答1"), text("答2")]);
+      const a1 = await router.send("hob", { text: "问1" });
+      await waitFor(() => !router.isBusy("hob") && router.items("hob").items.some((item) => item.kind === "assistant" && item.text === "答1"));
+      const a2 = await router.send("hob", { text: "问2" });
+      await waitFor(() => !router.isBusy("hob") && router.items("hob").items.some((item) => item.kind === "assistant" && item.text === "答2"));
+      store.saveState("hob", { readAt: a1.at });
+      await router.rewind("hob", a2.id);
+      expect(store.state("hob").readAt).toBe(a1.at);
+    } finally {
+      hob.close();
+    }
+  });
 });

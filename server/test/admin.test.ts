@@ -103,6 +103,7 @@ describe("只有主助手有管理工具", () => {
       const member = await hob.runtime.router.ensure("ops", { groupId: group.id });
       const memberNames = member.session!.getActiveToolNames();
       expect(memberNames).toContain("set_rule");
+      expect(memberNames).toContain("set_avatar");
       expect(memberNames).toContain("remove_rule");
       expect(memberNames).toContain("create_routine");
       expect(memberNames).toContain("save_skill");
@@ -347,7 +348,7 @@ describe("助手说明", () => {
     const { hob } = setup();
     try {
       const instructions = `第一行\n${"格式要求与写作方法。".repeat(4000)}\n末行`;
-      await run(hob, "hob", "create_assistant", { name: "插画顾问", duty: "插画", dutyLong: "审阅插画", sprite: "page", instructions: `  ${instructions}  ` });
+      await run(hob, "hob", "create_assistant", { name: "插画顾问", duty: "插画", dutyLong: "审阅插画", sprite: "starFlower", instructions: `  ${instructions}  ` });
       const draft = hob.runtime.store.drafts().find((item) => item.name === "插画顾问")!;
       const id = draft.createdAssistantId!;
       expect(draft.instructions).toBe(instructions);
@@ -384,7 +385,7 @@ ${instructions}
       const topic = hob.runtime.groups.createTopic(group.id, "资料整理", "user");
       expect(buildSystemPrompt(store, "ops", { ...settings, group: topic })).toContain(section);
       expect(buildSystemPrompt(store, "hob", settings)).not.toContain(instructions);
-      expect(MEMBER_ADMIN_LINE).toContain("你自己的名字、职责和补充提示词，用户要你修改就修改。");
+      expect(MEMBER_ADMIN_LINE).toContain("你自己的名字、职责、补充提示词和头像，用户要你修改就修改。");
       store.saveJob({ id: "t-instructions", assistantId: "ops", title: "测试", instruction: "", status: "done", createdAt: "", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
       const worker = buildWorkerPrompt(store, "t-instructions", settings);
       expect(worker).toContain(`## 「服务器」的补充提示词\n用户给「服务器」写了下面这份补充提示词。里面关于怎么做事、做出来的东西什么样的要求，你执行任务时照着做；关于怎么跟用户说话的部分归「服务器」自己，你的结果是交给它的。\n\n${instructions}`);
@@ -399,7 +400,7 @@ describe("create_assistant", () => {
     const { hob } = setup();
     try {
       const result = await run(hob, "hob", "create_assistant", {
-        name: "记账管家", duty: "账单和预算", dutyLong: "记流水，月底出报表。", sprite: "coin", conversations: 0,
+        name: "记账管家", duty: "账单和预算", dutyLong: "记流水，月底出报表。", sprite: "gem", conversations: 0,
       });
       const draft = hob.runtime.store.drafts().find((item) => item.name === "记账管家")!;
       expect(draft.status).toBe("created");
@@ -407,7 +408,7 @@ describe("create_assistant", () => {
       expect(said(result)).toBe(`已创建助手「记账管家」（${draft.createdAssistantId}）。`);
       expect(hob.runtime.store.assistant(draft.createdAssistantId!)?.dutyLong).toBe("记流水，月底出报表。");
       // 同名的已经有了（id 撞上）：把原因返回，草稿留着让用户在卡上点
-      const dup = await run(hob, "hob", "create_assistant", { name: "ops", duty: "周报", dutyLong: "写周报。", sprite: "page" });
+      const dup = await run(hob, "hob", "create_assistant", { name: "ops", duty: "周报", dutyLong: "写周报。", sprite: "tablet" });
       expect(dup.isError).toBe(true);
       expect(said(dup)).toBe("创建失败：已存在名称为「ops」的助手。草稿卡还在，可以在卡上点「创建」。");
       expect(hob.runtime.store.drafts().find((item) => item.name === "ops")).toMatchObject({ status: "pending" });
@@ -442,9 +443,18 @@ describe("update_assistant", () => {
       const release = vi.spyOn(hob.runtime.router, "releaseSessions");
       expect(said(await run(hob, "hob", "update_assistant", { assistantId: "write", conversationModel: "hob-faux/faux-1" }))).toBe("已修改助手「写作」：对话模型。");
       expect(hob.runtime.store.assistant("write")?.models?.conversation).toEqual({ ref: "hob-faux/faux-1", thinking: "off" });
+      expect(said(await run(hob, "hob", "update_assistant", { assistantId: "write", conversationThinking: "high" }))).toBe("已修改助手「写作」：对话思考档。");
+      expect(hob.runtime.store.assistant("write")?.models?.conversation).toEqual({ ref: "hob-faux/faux-1", thinking: "high" });
+      expect(said(await run(hob, "hob", "update_assistant", { assistantId: "write", workModel: "hob-faux/faux-1", workThinking: "low" }))).toBe("已修改助手「写作」：任务模型、任务思考档。");
+      expect(hob.runtime.store.assistant("write")?.models?.work).toEqual({ ref: "hob-faux/faux-1", thinking: "low" });
       expect(release).toHaveBeenCalled();
       expect(said(await run(hob, "hob", "update_assistant", { assistantId: "write", conversationModel: "default" }))).toBe("已修改助手「写作」：对话模型。");
       expect(hob.runtime.store.assistant("write")?.models?.conversation).toBeUndefined();
+      // show_assistant 展示当前果冻头像
+      const detail = said(await run(hob, "hob", "show_assistant", { assistantId: "write" }));
+      expect(detail).toContain("头像：");
+      const badThinking = await run(hob, "hob", "update_assistant", { assistantId: "write", conversationThinking: "ultra" });
+      expect(badThinking.isError).toBe(true);
       const bad = await run(hob, "hob", "update_assistant", { assistantId: "write", workModel: "nope/nope" });
       expect(bad.isError).toBe(true);
       expect(said(bad)).toBe("模型 nope/nope 不在模型列表中。能填的模型：hob-faux/faux-1");

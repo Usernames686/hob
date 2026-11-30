@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon } from "../icons.tsx";
-import { desktopMockScene } from "../mock.ts";
+import { desktopMockScene } from "../mock-scene.ts";
 import { MOCK, subscribeConnection, subscribeEvents, useApp } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";

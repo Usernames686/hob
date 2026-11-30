@@ -1,24 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { PROP_IDS, spriteArt, spriteEyes } from "../../shared/sprites.ts";
-import type { CustomProp, HobEvent } from "../../shared/types.ts";
+import type { HobEvent } from "../../shared/types.ts";
 import { activityLabel, thinkingLine } from "../src/router-activity.ts";
 import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 
-const custom: CustomProp = { dx: 2, pal: { p: "#ff00ff" }, art: ["....pppppp......"] };
-
-describe("火苗动画", () => {
-  it("每个头像都能把眼睛拆出来单独动，拆完拼回去和静态图一样", () => {
-    for (const id of [...PROP_IDS, "custom", "unknown"]) {
-      const art = spriteArt(id, id === "custom" ? custom : undefined);
-      const { body, eyes } = spriteEyes(art);
-      expect(eyes).toHaveLength(4);
-      expect(body.join("")).not.toContain("e");
-      const back = body.map((row, y) => [...row].map((ch, x) => (eyes.some(([ex, ey]) => ex === x && ey === y) ? "e" : ch)).join(""));
-      expect(back).toEqual(art.rows);
-    }
-  });
-
+describe("头像与活动状态", () => {
   it("工具标签有中文、参数和长度限制", () => {
     const names = ["start_job", "reply_job", "stop_job", "ask_user", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "send_file", "set_avatar", "create_assistant", "message_assistant", "hand_back", "show_page", "web_search", "web_fetch", "memory_read", "memory_write", "lore_get_node", "lore_create_node", "read_skill", "generate_image", "overview"];
     for (const name of names) expect(activityLabel(name)).not.toBe("调用工具");

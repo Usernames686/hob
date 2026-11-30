@@ -16,8 +16,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ClaudeCodeSettings, MemoryProvider } from "../../shared/types.ts";
-import { claudeStatus } from "./claude-status.ts";
+import type { MemoryProvider } from "../../shared/types.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { MEMORY_TOOL_PATTERNS } from "./memory.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
@@ -340,7 +339,6 @@ export class PiHost {
   /** 服务商套进引擎（设 Key、注册兼容接口）；引擎建好、返回之前调一次。 */
   configure?: (runtime: ModelRuntime) => Promise<void>;
   private runtimePromise?: Promise<ModelRuntime>;
-  private claudeFactory?: ExtensionFactory;
   /** Lore 插件在 resources_discover 中注册的目录。 */
   loreSkillPaths: string[] = [];
 
@@ -363,35 +361,6 @@ export class PiHost {
       return runtime;
     })();
     return this.runtimePromise;
-  }
-
-  /** 会话尚未打开时先注册桥的模型目录，之后会话复用同一扩展模块。 */
-  async configureClaude(runtime: ModelRuntime, home: string, config: ClaudeCodeSettings | undefined): Promise<void> {
-    const status = config?.enabled ? await claudeStatus(home, config.executable || undefined) : undefined;
-    if (!config?.enabled || !status?.found || !status.loggedIn || !status.executable) {
-      this.claudeFactory = undefined;
-      runtime.unregisterProvider("claude-bridge");
-      return;
-    }
-    mkdirSync(this.engineDir, { recursive: true });
-    writeFileSync(join(this.engineDir, "claude-bridge.json"), JSON.stringify({
-      provider: { plan: config.plan, strictMcpConfig: true, autoMemoryEnabled: false, pathToClaudeCodeExecutable: status.executable },
-      askClaude: { enabled: false },
-    }, null, 2) + "\n", { mode: 0o600 });
-    const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
-    const factory = (await import(path)).default as ExtensionFactory;
-    const loader = new DefaultResourceLoader({
-      cwd: home, agentDir: this.engineDir, settingsManager: SettingsManager.inMemory(),
-      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      extensionFactories: [factory],
-    });
-    await loader.reload();
-    const loaded = loader.getExtensions();
-    if (loaded.errors.length) throw new Error(`Claude Code 扩展加载失败：${loaded.errors[0].error}`);
-    const registration = loaded.runtime.pendingProviderRegistrations.find((entry) => entry.name === "claude-bridge");
-    if (!registration) throw new Error("Claude Code 扩展未注册模型。");
-    runtime.registerProvider(registration.name, registration.config);
-    this.claudeFactory = factory;
   }
 
   /** 设置页先于任何会话打开时，也通过插件自己的发现流程取得目录。 */
@@ -444,7 +413,6 @@ export class PiHost {
       additionalExtensionPaths: pluginPath ? [pluginPath] : [],
       // 按需工具通过 tool_search 加载，连接由 Hob 的插件宿主管理。
       extensionFactories: [
-        ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
         ...(options.spillDir ? [((pi) => {
           pi.on("tool_result", async (event) => {
@@ -551,7 +519,7 @@ export class PiHost {
     if (options.memory === "lore") {
       this.loreSkillPaths = [];
       await session.bindExtensions({ mode: "print" });
-    } else if (options.toolSearch || this.claudeFactory) {
+    } else if (options.toolSearch) {
       await session.bindExtensions({ mode: "print" });
     }
     // SDK 的 tools 同时决定注册白名单和初始激活集；deferred 工具要留在注册表里，

@@ -69,13 +69,14 @@ function extractLeadLine(markdownText: string): string {
 export function suggestArtifactTitleAndName(
   markdownText: string,
   fallbackTitle: string,
+  maxChars = MAX_SUGGESTED_TITLE_CHARS,
 ): { title: string; name: string } {
   const fallback = fallbackTitle.trim() || "document";
   const lead = extractLeadLine(markdownText) || fallback;
-  const title = Array.from(lead).slice(0, MAX_SUGGESTED_TITLE_CHARS).join("").trim() || fallback;
-  let base = sanitizeBaseName(title, MAX_SUGGESTED_TITLE_CHARS);
+  const title = Array.from(lead).slice(0, maxChars).join("").trim() || fallback;
+  let base = sanitizeBaseName(title, maxChars);
   if (!base || base.toLowerCase() === "artifacts") {
-    base = sanitizeBaseName(fallback, MAX_SUGGESTED_TITLE_CHARS) || "document";
+    base = sanitizeBaseName(fallback, maxChars) || "document";
   }
   return { title, name: `${base}.md` };
 }

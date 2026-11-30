@@ -55,7 +55,7 @@ export function AssistantMenu() {
     fn();
   };
   // 贴着窗口边弹的时候往里收，菜单不出界
-  const items = a ? (a.primary ? 1 : 3) : 2;
+  const items = a ? (a.primary ? 2 : 3) : 2;
   const left = Math.max(8, Math.min(shown.x, window.innerWidth - 172));
   const top = Math.max(8, Math.min(shown.y, window.innerHeight - (items * 34 + 16)));
 
@@ -82,11 +82,9 @@ export function AssistantMenu() {
 
   return (
     <div className={`amenu${leave.leaving ? " leaving" : ""}`} ref={box} style={{ left, top, transformOrigin: `${shown.x - left}px ${shown.y - top}px` }} onContextMenu={(e) => e.preventDefault()}>
-      {a!.primary ? null : (
-        <button onClick={() => run(() => void patchAssistant(a!.id, { pinned: !a!.pinned }))}>
-          {a!.pinned ? t("取消置顶") : t("放在顶部")}
-        </button>
-      )}
+      <button onClick={() => run(() => void patchAssistant(a!.id, { pinned: !a!.pinned }))}>
+        {a!.pinned ? t("取消置顶") : t("放在顶部")}
+      </button>
       {a!.primary ? null : (
         <button onClick={() => run(() => void patchAssistant(a!.id, { hidden: !a!.hidden }))}>
           {a!.hidden ? t("放回列表") : t("收起这个助手")}

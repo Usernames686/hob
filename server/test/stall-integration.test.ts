@@ -144,7 +144,7 @@ describe("工具限时和任务看门狗", () => {
       return addItem(...args);
     });
     try {
-      hob.faux.setResponses([call("create_assistant", { name: "资料助手", duty: "资料整理", dutyLong: "整理资料", sprite: "page" }), text("创建未完成。")]);
+      hob.faux.setResponses([call("create_assistant", { name: "资料助手", duty: "资料整理", dutyLong: "整理资料", sprite: "tablet" }), text("创建未完成。")]);
       await hob.runtime.router.send("hob", { text: "创建助手" });
       await started;
       await waitFor(() => !hob.runtime.router.isBusy("hob"), 5000);

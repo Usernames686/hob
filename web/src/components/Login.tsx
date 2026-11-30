@@ -35,7 +35,7 @@ export function Login() {
         }}
       >
         <Avatar
-          sprite="hob"
+          sprite="sphere"
           size={104}
           free
           live

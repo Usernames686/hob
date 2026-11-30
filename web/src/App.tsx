@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../shared/i18n.ts";
+import { desktopBridge } from "./desktop-bridge.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
 import { NewAssistantDialog } from "./components/AssistantCreate.tsx";
@@ -23,7 +24,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, savePanelWidth, saveSideWidth, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, jumpToApproval, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openAssistantTopic, openGroup, openSettings, saveDesktopWidth, savePanelWidth, saveSideWidth, selectGroup, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -98,6 +99,19 @@ export function App() {
   useEffect(() => {
     void start();
   }, []);
+
+  useEffect(() => {
+    const bridge = desktopBridge();
+    if (!bridge || s.phase !== "ready") return;
+    const offSettings = bridge.onOpenSettings(openSettings);
+    const offClick = bridge.onNotificationClick(target => {
+      if (target.kind === "approval") void jumpToApproval(target.id);
+      else if (target.kind === "group") void selectGroup(target.id);
+      else if (target.topicId) void openAssistantTopic(target.id, target.topicId);
+      else void openAssistantMain(target.id);
+    });
+    return () => { offSettings(); offClick(); };
+  }, [s.phase]);
 
   useEffect(() => {
     const login = s.desktopLogin;
@@ -225,33 +239,48 @@ export function App() {
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     },
   });
-  const startSideResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    const stack = sidestack.current;
-    const appEl = stack?.parentElement;
-    if (!stack || !appEl || event.button !== 0) return;
+  const startHorizontalResize = (
+    event: React.PointerEvent<HTMLDivElement>,
+    el: HTMLElement | null,
+    cssTarget: HTMLElement | null,
+    prop: string,
+    calc: (startWidth: number, deltaX: number) => number,
+    onDone: (finalWidth: number) => void,
+  ) => {
+    if (!el || !cssTarget || event.button !== 0) return;
     event.preventDefault();
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
     const startX = event.clientX;
-    const startWidth = stack.getBoundingClientRect().width;
-    stack.classList.add("resizing");
+    const startWidth = el.getBoundingClientRect().width;
+    el.classList.add("resizing");
     const move = (e: PointerEvent) => {
-      const next = clampSideWidth(startWidth + e.clientX - startX);
-      appEl.style.setProperty("--side-width", `${next}px`);
+      cssTarget.style.setProperty(prop, `${calc(startWidth, e.clientX - startX)}px`);
     };
     const up = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
-      stack.classList.remove("resizing");
-      const width = clampSideWidth(stack.getBoundingClientRect().width);
-      setSideWidth(width);
-      saveSideWidth(width);
+      el.classList.remove("resizing");
+      onDone(el.getBoundingClientRect().width);
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
   };
+  const startSideResize = (event: React.PointerEvent<HTMLDivElement>) =>
+    startHorizontalResize(
+      event,
+      sidestack.current,
+      sidestack.current?.parentElement ?? null,
+      "--side-width",
+      (start, dx) => clampSideWidth(start + dx),
+      (raw) => {
+        const width = clampSideWidth(raw);
+        setSideWidth(width);
+        saveSideWidth(width);
+      },
+    );
   const onSideResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const next = sideWidthForKey(sideWidth, event.key);
     if (next === undefined) return;
@@ -259,56 +288,32 @@ export function App() {
     setSideWidth(next ?? undefined);
     saveSideWidth(next);
   };
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    const wrap = panelwrap.current;
-    if (!wrap || event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    handle.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = wrap.getBoundingClientRect().width;
-    wrap.classList.add("resizing");
-    const move = (e: PointerEvent) => wrap.style.setProperty("--desk-w", `${Math.max(360, startWidth + startX - e.clientX)}px`);
-    const up = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-      wrap.classList.remove("resizing");
-      // 存实际显示出来的宽度：拖过了上限也只记上限
-      const width = wrap.getBoundingClientRect().width;
-      setDesktopWidth(width);
-      saveDesktopWidth(width);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
-  const startPanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    const wrap = panelwrap.current;
-    if (!wrap || event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    handle.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = wrap.getBoundingClientRect().width;
-    wrap.classList.add("resizing");
-    const move = (e: PointerEvent) => {
-      const next = Math.round(Math.min(460, Math.max(290, startWidth + startX - e.clientX)));
-      wrap.style.setProperty("--panel-w", `${next}px`);
-    };
-    const up = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-      wrap.classList.remove("resizing");
-      const width = Math.round(Math.min(460, Math.max(290, wrap.getBoundingClientRect().width)));
-      setPanelWidth(width);
-      savePanelWidth(width);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) =>
+    startHorizontalResize(
+      event,
+      panelwrap.current,
+      panelwrap.current,
+      "--desk-w",
+      (start, dx) => Math.max(360, start - dx),
+      (width) => {
+        // 存实际显示出来的宽度：拖过了上限也只记上限
+        setDesktopWidth(width);
+        saveDesktopWidth(width);
+      },
+    );
+  const startPanelResize = (event: React.PointerEvent<HTMLDivElement>) =>
+    startHorizontalResize(
+      event,
+      panelwrap.current,
+      panelwrap.current,
+      "--panel-w",
+      (start, dx) => Math.round(Math.min(460, Math.max(290, start - dx))),
+      (raw) => {
+        const width = Math.round(Math.min(460, Math.max(290, raw)));
+        setPanelWidth(width);
+        savePanelWidth(width);
+      },
+    );
   if (s.phase === "login") return <Login />;
 
   if (s.phase === "error") {
@@ -326,7 +331,7 @@ export function App() {
     );
   }
 
-  if (s.phase === "loading") return <div className="boot"><div className="boot-loading"><Avatar sprite="hob" size={92} motion="think" /><span className="activity-shimmer">{t("正在连接 Hob…")}</span></div></div>;
+  if (s.phase === "loading") return <div className="boot"><div className="boot-loading"><Avatar sprite="sphere" size={92} motion="think" /><span className="activity-shimmer">{t("正在连接 Hob…")}</span></div></div>;
 
   const toast = s.notice ? (
     <div className="toast">{s.notice}</div>
@@ -340,7 +345,7 @@ export function App() {
     <div className={`toast toast-offline${toast ? " stacked" : ""}`} role="status">{s.offline}</div>
   ) : null;
 
-  const pushPrompt = <PushPrompt />;
+  const pushPrompt = desktopBridge() ? null : <PushPrompt />;
   const dialogs = <>
     <CommandPalette />
     {s.sharedInbox && <ShareInboxDialog />}
@@ -508,14 +513,18 @@ export function App() {
       ) : null}
       {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件、文档）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
       <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={panelStyle}>
-        {!widePage && !fullPage && !home && !s.collapsed ? (
+        {!widePage && !fullPage && !home && !s.collapsed && (desktopFocus || !s.nowWide) ? (
           <div
             className="panel-resize"
             role="separator"
             aria-orientation="vertical"
             aria-label={desktopFocus ? t("拖动调整云桌面宽度") : t("拖动调整右栏宽度")}
             onPointerDown={desktopFocus ? startResize : startPanelResize}
-            onDoubleClick={desktopFocus ? undefined : () => {
+            onDoubleClick={desktopFocus ? () => {
+              panelwrap.current?.style.removeProperty("--desk-w");
+              setDesktopWidth(undefined);
+              saveDesktopWidth(null);
+            } : () => {
               panelwrap.current?.style.removeProperty("--panel-w");
               setPanelWidth(undefined);
               savePanelWidth(null);
