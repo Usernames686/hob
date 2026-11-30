@@ -62,25 +62,32 @@ export function Sidebar() {
         <HomeSections size={42} markSel />
       </div>
       <div className="side-foot">
-        <button className="frow" onClick={openStars}><Icon name="star" size={18} /><span className="sp">{t("收藏")}</span></button>
-        <button className="frow" onClick={() => openPlugins()}>
-          <Icon name="plugin" size={18} />
-          <span className="sp">
-            {t("插件")}
+        <div className="side-foot-dock">
+          <button className="frow frow-stars" aria-label={t("收藏")} data-tip={t("收藏")} onClick={openStars}>
+            <Icon name="star" size={18} />
+          </button>
+          <button
+            className="frow"
+            aria-label={t("插件")}
+            data-tip={pluginUpdateCount > 0 ? `${t("插件")} · ${t("{n} 个插件有新版本", { n: pluginUpdateCount })}` : t("插件")}
+            onClick={() => openPlugins()}
+          >
+            <Icon name="plugin" size={18} />
             {pluginUpdateCount > 0 ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}
-          </span>
-        </button>
-        <button className="frow" onClick={openKnowledge}>
-          <Icon name="archive" size={18} />
-          <span className="sp">{t("知识库")}</span>
-        </button>
-        <button className="frow" onClick={openSettings}>
-          <Icon name="gear" size={18} />
-          <span className="sp">
-            {t("设置")}
+          </button>
+          <button className="frow" aria-label={t("知识库")} data-tip={t("知识库")} onClick={openKnowledge}>
+            <Icon name="archive" size={18} />
+          </button>
+          <button
+            className="frow frow-settings"
+            aria-label={t("设置")}
+            data-tip={updateVersion ? `${t("设置")} · ${t("有新版本 {version}", { version: updateVersion })}` : t("设置")}
+            onClick={openSettings}
+          >
+            <Icon name="gear" size={18} />
             {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </span>
-        </button>
+          </button>
+        </div>
       </div>
     </aside>
   );

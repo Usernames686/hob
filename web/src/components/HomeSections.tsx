@@ -1,7 +1,7 @@
 // 首页各组：等你处理、助手、任务、定时任务。
 // 手机首页（Mobile）和桌面左栏（Sidebar）共用这一份，筛选规则在 ../home.ts，
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
-import { memo, useState, type ReactNode } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
@@ -152,6 +152,8 @@ export function pinLayout(count: number): { cls: string; size: number } {
   return { cls: "", size: 52 };
 }
 
+const ROW_DEFAULT_LOOK = [11, -7] as const;
+
 export function AssistantRow({
   a,
   sel,
@@ -167,16 +169,18 @@ export function AssistantRow({
   reorder?: boolean;
   allowPin?: boolean;
 }) {
+  const rowRef = useRef<HTMLButtonElement>(null);
   const menu = useAssistantMenu(a);
-  const { busy, slot } = useHomeBusy(a);
+  const { busy } = useHomeBusy(a);
   const mark = useMark(a, busy);
   // 没置顶的才能往上拖进置顶区（收起的助手也算日常这一组）
   const toPin = useRowToPin(a, reorder);
   const where = "lastTopic" in a && a.lastTopic ? t("「{topic}」", { topic: a.lastTopic }) : "";
   return (
     <button
+      ref={rowRef}
       className={`list-row home-row${sel ? " sel" : ""}${allowPin && !a.pinned ? " can-pin" : ""}${reorder && allowPin && !a.pinned ? " reorderable" : ""}`}
-      data-row={allowPin && !a.pinned ? a.id : undefined}
+      data-row={allowPin && !a.pinned && !a.hidden ? a.id : undefined}
       {...menu.handlers}
       onPointerDown={(e) => {
         menu.handlers.onPointerDown(e);
@@ -188,7 +192,19 @@ export function AssistantRow({
         else void openAssistant(a.id);
       }}
     >
-      <Avatar sprite={a.sprite} prop={a.prop} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
+      <Avatar
+        sprite={a.sprite}
+        prop={a.prop}
+        size={size}
+        live
+        interactive={false}
+        draggable={false}
+        follow
+        followZone={rowRef}
+        defaultLook={ROW_DEFAULT_LOOK}
+        motion={busy && !sel ? "think" : undefined}
+        mark={mark}
+      />
       <div className="main">
         <div className="l1">
           <span className="nm">{a.name}</span>
@@ -289,7 +305,8 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
           aria-selected={filter === option.value}
           onClick={() => setHomeFilter(option.value)}
         >
-          {option.label}
+          {filter === option.value ? <span className="home-filter-bg" aria-hidden="true" /> : null}
+          <span className="home-filter-label">{option.label}</span>
         </button>
       ))}
     </div>
@@ -318,9 +335,8 @@ function Section({ title, more, children }: { title: string; more?: ReactNode; c
 }
 
 function Face({ owner, size, moving }: { owner: AssistantSummary | undefined; size: number; moving?: boolean }) {
-  const { slot } = useHomeBusy(owner);
   if (!owner) return <span style={{ width: size, flex: "none" }} />;
-  return <Avatar sprite={owner.sprite} prop={owner.prop} size={size} motion={moving ? "peek" : undefined} slot={slot} />;
+  return <Avatar sprite={owner.sprite} prop={owner.prop} size={size} petState={moving ? "thinking" : undefined} />;
 }
 
 /** 空的那一组显示提示。 */

@@ -282,6 +282,7 @@ function maskProxy(value: string): string {
 
 export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: boolean }) {
   const s = useApp();
+  const [navQuery, setNavQuery] = useState("");
   const groups = sectionGroups();
   const sections = groups.flatMap((group) => group.items);
   const current = s.section ?? (narrow ? null : "general");
@@ -291,6 +292,39 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   useEffect(() => {
     main.current?.scrollTo(0, 0);
   }, [current, s.sub]);
+
+  const query = navQuery.trim().toLowerCase();
+  const visibleGroups = query
+    ? groups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => item.label.toLowerCase().includes(query) || item.id.toLowerCase().includes(query) || group.label.toLowerCase().includes(query)),
+        }))
+        .filter((group) => group.items.length > 0)
+    : groups;
+  const searchBox = (
+    <div className="setnav-search">
+      <Icon name="search" size={14} className="setnav-search-ic" />
+      <input
+        type="search"
+        value={navQuery}
+        placeholder={t("搜索设置…")}
+        aria-label={t("搜索设置…")}
+        onChange={(e) => setNavQuery(e.target.value)}
+      />
+      {navQuery ? (
+        <button
+          type="button"
+          className="setnav-search-clear"
+          title={t("清除搜索")}
+          aria-label={t("清除搜索")}
+          onClick={() => setNavQuery("")}
+        >
+          <Icon name="close" size={12} />
+        </button>
+      ) : null}
+    </div>
+  );
 
   if (narrow && current === null) {
     return (
@@ -302,7 +336,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <span className="t">{t("设置")}</span>
         </div>
         <div className="setbody">
-          {groups.map((group) => (
+          <div className="set-msearch">{searchBox}</div>
+          {visibleGroups.length ? visibleGroups.map((group) => (
             <section className="set-mgroup" key={group.id}>
               <div className="set-mgroup-title">{group.label}</div>
               <div className="set-mgroup-card">
@@ -318,7 +353,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                 ))}
               </div>
             </section>
-          ))}
+          )) : <div className="setnav-empty">{t("没有匹配的设置项")}</div>}
         </div>
       </div>
     );
@@ -336,8 +371,9 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
       ) : (
         <nav className="setnav" aria-label={t("设置")}>
           <SetNavHead title={t("设置")} onBack={closeSettings} />
+          <div className="setnav-search-wrap">{searchBox}</div>
           <div className="setnav-scroll">
-            {groups.map((group) => (
+            {visibleGroups.length ? visibleGroups.map((group) => (
               <div className="setnav-group" key={group.id}>
                 <div className="setnav-group-title">{group.label}</div>
                 <div className="setnav-group-list">
@@ -349,6 +385,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                       aria-current={current === item.id ? "page" : undefined}
                       onClick={() => setSection(item.id)}
                     >
+                      {current === item.id ? <span className="setnav-pill" aria-hidden="true" /> : null}
                       <Icon name={item.icon} size={16} className="navrow-ic" />
                       <span className="navrow-label">
                         {item.label}
@@ -358,40 +395,42 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                   ))}
                 </div>
               </div>
-            ))}
+            )) : <div className="setnav-empty">{t("没有匹配的设置项")}</div>}
           </div>
         </nav>
       )}
       <div className="setmain" ref={main}>
-        {current === "rules" ? (
-          <RulesSection />
-        ) : current === "providers" ? (
-          <ProvidersSection />
-        ) : current === "models" ? (
-          <ModelsSection />
-        ) : current === "memory" ? (
-          <MemorySection />
-        ) : current === "image" ? (
-          <ImageSection />
-        ) : current === "knowledge" ? (
-          <KnowledgeSection />
-        ) : current === "search" ? (
-          <SearchSection />
-        ) : current === "skills" ? (
-          <SkillsSection />
-        ) : current === "desktop" ? (
-          <DesktopSection />
-        ) : current === "work" ? (
-          <WorkSection />
-        ) : current === "usage" ? (
-          <UsageSection />
-        ) : current === "push" ? (
-          <PushSection />
-        ) : current === "about" ? (
-          <AboutSection />
-        ) : (
-          <GeneralSection />
-        )}
+        <div className="setmain-view" key={`${current}:${s.sub?.kind ?? ""}`}>
+          {current === "rules" ? (
+            <RulesSection />
+          ) : current === "providers" ? (
+            <ProvidersSection />
+          ) : current === "models" ? (
+            <ModelsSection />
+          ) : current === "memory" ? (
+            <MemorySection />
+          ) : current === "image" ? (
+            <ImageSection />
+          ) : current === "knowledge" ? (
+            <KnowledgeSection />
+          ) : current === "search" ? (
+            <SearchSection />
+          ) : current === "skills" ? (
+            <SkillsSection />
+          ) : current === "desktop" ? (
+            <DesktopSection />
+          ) : current === "work" ? (
+            <WorkSection />
+          ) : current === "usage" ? (
+            <UsageSection />
+          ) : current === "push" ? (
+            <PushSection />
+          ) : current === "about" ? (
+            <AboutSection />
+          ) : (
+            <GeneralSection />
+          )}
+        </div>
       </div>
     </div>
   );

@@ -75,7 +75,7 @@ describe("新版本小箭头提示", () => {
 
   it("左栏底部「设置」有新版本时带强调色小箭头和读屏说明，没有时不显示", () => {
     const plain = renderToStaticMarkup(<Sidebar />);
-    expect(plain).toContain(">设置</span>");
+    expect(plain).toContain('aria-label="设置"');
     expect(plain).not.toContain("update-dot");
     expect(plain).not.toContain("有新版本");
 
@@ -125,7 +125,7 @@ describe("新版本小箭头提示", () => {
 
   it("左栏与手机首页「插件」入口有可更新插件时带圆点与个数说明，没有时保持原样", () => {
     const desktopPlain = renderToStaticMarkup(<Sidebar />);
-    expect(desktopPlain).toContain(">插件</span>");
+    expect(desktopPlain).toContain('aria-label="插件"');
     expect(desktopPlain).not.toContain("update-dot");
 
     const mobilePlain = renderToStaticMarkup(<MobileList />);
@@ -137,7 +137,7 @@ describe("新版本小箭头提示", () => {
       { id: "email", source: "official", current: "1.0.0", latest: "1.1.0" },
     ];
     const desktopUpdate = renderToStaticMarkup(<Sidebar />);
-    expect(desktopUpdate).toMatch(/插件<span class="update-dot" title="2 个插件有新版本" role="img" aria-label="2 个插件有新版本"/);
+    expect(desktopUpdate).toMatch(/aria-label="插件"[\s\S]*?<span class="update-dot" title="2 个插件有新版本" role="img" aria-label="2 个插件有新版本"/);
 
     const mobileUpdate = renderToStaticMarkup(<MobileList />);
     expect(mobileUpdate).toContain('class="hob-icon-btn has-update"');

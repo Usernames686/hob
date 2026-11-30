@@ -3955,6 +3955,10 @@ export function clearNotice() {
   set({ notice: null });
 }
 
+export function clearError() {
+  set({ error: null });
+}
+
 /** 一次性提示（操作失败的原因等），由底部浮层显示。 */
 export function setNotice(text: string) {
   set({ notice: text });

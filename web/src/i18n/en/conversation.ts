@@ -611,6 +611,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "回应方式": "Response mode",
   "继续接力失败：{error}": "Couldn't resume the reply queue: {error}",
   "放弃排队失败：{error}": "Couldn't discard the queued replies: {error}",
+  "开": "On",
   "记进长期记忆": "Save to long-term memory",
   "存进知识库": "Save to knowledge base",
   "已记进长期记忆": "Saved to long-term memory",

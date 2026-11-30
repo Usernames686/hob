@@ -162,4 +162,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "点击「全部检测」会向已配置 Key 的内置服务商发送一次轻量测试请求，可能产生少量费用。": "Test all sends a lightweight request to each configured built-in provider and may incur a small charge.",
   "对话框显示模型选择": "Show model picker in composer",
   "开启后在聊天输入框中直接显示对话模型切换按钮；关闭时仍可在「+」菜单中切换。": "Show the conversation model switcher directly in the composer; when off, you can still switch models in the “+” menu.",
+  "搜索设置…": "Search settings…",
+  "清除搜索": "Clear search",
+  "没有匹配的设置项": "No matching settings",
 };
