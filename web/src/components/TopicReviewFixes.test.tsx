@@ -29,6 +29,7 @@ vi.mock("../store.ts", () => ({
   focusComposer: vi.fn(),
   setNotice: vi.fn(),
   goHome: vi.fn(),
+  closeStars: vi.fn(),
   jumpToHistory: vi.fn(),
   searchHistory: vi.fn(async () => ({ results: [], total: 0 })),
   assistantSessionKey: (aid: string, tid?: string | null) => (tid ? `${aid}@${tid}` : aid),

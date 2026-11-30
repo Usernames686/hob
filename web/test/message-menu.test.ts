@@ -25,7 +25,7 @@ describe("长按菜单定位", () => {
   });
   it("按条目类型提供动作", () => {
     expect(actionsFor("user")).toEqual(["reply", "copy", "star", "remember", "saveKnowledge", "select", "rewind"]);
-    expect(actionsFor("assistant")).toEqual(["reply", "copy", "star", "remember", "saveKnowledge", "select", "rewind"]);
+    expect(actionsFor("assistant")).toEqual(["reply", "copy", "star", "saveDoc", "remember", "saveKnowledge", "select", "rewind"]);
     expect(actionsFor("job")).toEqual(["reply", "job"]);
     for (const kind of ["question", "image", "file"]) expect(actionsFor(kind)).toEqual(["reply"]);
     expect(actionsFor("note")).toEqual([]);

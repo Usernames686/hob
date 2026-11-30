@@ -212,6 +212,7 @@ export interface State {
   /** 桌面左栏在首页列表：选中群或开启多话题助手时左栏换成二级页，点返回又回到首页 */
   sideHome: boolean;
   panelStack: PanelPage[];
+  panelRootTab?: { groupId: string; tab: "jobs" | "artifacts" | "files"; reveal?: boolean };
   viewer: { path: string; name: string } | null; // 全屏看图
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
@@ -239,6 +240,7 @@ export interface State {
   tick: number; // 定时刷新“进行中 · N 分钟”
   update: UpdateCheck | null; // 服务端 npm 版本检查结果
   updateReady: boolean; // 新版本装好了，等用户点「刷新」
+  updateMuted: boolean; // 关闭新版本红点与横幅提示
   loggingIn: boolean;
   desktopLogin: { approvalId: string; assistantId: string } | null;
   scrollTarget: ScrollTarget | null;
@@ -252,8 +254,45 @@ const THEME_KEY = "hob.theme";
 const LOCALE_KEY = "hob.locale";
 const HOME_FILTER_KEY = "hob.home.filter";
 const HOME_ORDER_KEY = "hob.home.order";
+const UPDATE_MUTED_KEY = "hob.update.muted";
 const COMPOSER_MODEL_KEY = "hob.composer.model";
 const UI_KEY = "hob.ui";
+const DRAFTS_KEY = "hob.composer.drafts";
+
+function loadComposerDrafts(): Map<string, ComposerDraft> {
+  if (typeof sessionStorage === "undefined") return new Map();
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, { text?: unknown; quote?: unknown }>;
+    const out = new Map<string, ComposerDraft>();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [key, value] of Object.entries(raw)) {
+      if (!value || typeof value !== "object") continue;
+      const text = typeof value.text === "string" ? value.text : "";
+      const q = value.quote as { itemId?: unknown; text?: unknown } | null | undefined;
+      const quote = q && typeof q === "object" && typeof q.itemId === "string" && typeof q.text === "string"
+        ? { itemId: q.itemId, text: q.text }
+        : null;
+      if (text || quote) out.set(key, { text, quote, attachments: [] });
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
+}
+
+function saveComposerDrafts(drafts: Map<string, ComposerDraft>) {
+  if (MOCK || typeof sessionStorage === "undefined") return;
+  try {
+    const out: Record<string, { text: string; quote: ComposerDraft["quote"] }> = {};
+    for (const [key, draft] of drafts.entries()) {
+      if (draft.text || draft.quote) out[key] = { text: draft.text, quote: draft.quote };
+    }
+    if (Object.keys(out).length) sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(out));
+    else sessionStorage.removeItem(DRAFTS_KEY);
+  } catch {
+    /* 浏览器禁用或配额满时忽略 */
+  }
+}
 
 function loadUi(): Record<string, unknown> {
   try { const saved = JSON.parse(localStorage.getItem(UI_KEY) ?? "{}"); return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}; }
@@ -287,6 +326,15 @@ export function loadSideWidth(): number | undefined {
 
 export function saveSideWidth(width: number | null) {
   saveUi({ sideWidth: width === null ? null : clampSideWidth(width) });
+}
+
+export function loadPanelWidth(): number | undefined {
+  const width = loadUi().panelWidth;
+  return typeof width === "number" && width >= 290 && width <= 460 ? width : undefined;
+}
+
+export function savePanelWidth(width: number | null) {
+  saveUi({ panelWidth: width === null ? null : Math.round(Math.min(460, Math.max(290, width))) });
 }
 /** 这台页面客户端的标识：上报可见性；SSE 断了服务端就把这台当不可见。 */
 const CLIENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -426,7 +474,7 @@ function initial(): State {
     assistantCreateOpen: false,
     availableModels: [],
     composerModelPicker: localStorage.getItem(COMPOSER_MODEL_KEY) === "1",
-    composerDrafts: new Map(),
+    composerDrafts: MOCK ? new Map() : loadComposerDrafts(),
     pending: {},
     nonce: 0,
     mobile: "list",
@@ -435,6 +483,7 @@ function initial(): State {
     tick: 0,
     update: null,
     updateReady: false,
+    updateMuted: localStorage.getItem(UPDATE_MUTED_KEY) === "1",
     loggingIn: false,
     desktopLogin: null,
     scrollTarget: null,
@@ -2440,6 +2489,7 @@ function updatedDrafts(s: State, patch: Partial<ComposerDraft>, key = pendingKey
   const drafts = new Map(s.composerDrafts);
   if (draft.text || draft.quote || draft.attachments.length) drafts.set(key, draft);
   else drafts.delete(key);
+  saveComposerDrafts(drafts);
   return drafts;
 }
 
@@ -2756,6 +2806,24 @@ async function enqueueMessage(to: string, groupId: string | null, topicId: strin
 
 export function discardPending(p: PendingMessage) {
   setPending(p.group ? `group:${p.to}` : assistantSessionKey(p.to, p.topicId), p.localId, null);
+}
+
+/** 把未送达的消息退回输入框继续改：原有未发草稿保留在后面，不丢失。 */
+export function editPending(p: PendingMessage) {
+  const key = p.group ? `group:${p.to}` : assistantSessionKey(p.to, p.topicId);
+  set((s) => {
+    const current = composerDraft(s, key);
+    const list = (s.pending[key] ?? []).filter((item) => item.localId !== p.localId);
+    const text = current.text ? `${p.text}\n${current.text}` : p.text;
+    const attachments = [...p.attachments, ...current.attachments.filter((att) => !p.attachments.some((old) => old.id === att.id))];
+    return {
+      pending: { ...s.pending, [key]: list },
+      composerDrafts: updatedDrafts(s, { text, quote: p.quote ?? current.quote, attachments }, key),
+      nonce: s.nonce + 1,
+      mobile: "chat",
+      sheet: false,
+    };
+  });
 }
 
 /** 对话里要画的条目：服务端的列表 + 还没顶替掉的待发消息。 */
@@ -3113,6 +3181,21 @@ function refreshGroupArtifacts(groupId: string) {
   }
 }
 
+export function setGroupPanelRootTab(groupId: string, tab: "jobs" | "artifacts" | "files") {
+  set({ panelRootTab: { groupId, tab } });
+}
+
+export function openGroupArtifactsTab(groupId: string) {
+  closePanelPages();
+  set({
+    collapsed: false,
+    ...(isNarrow() ? { sheet: true } : {}),
+    panelStack: [],
+    panelRootTab: { groupId, tab: "artifacts", reveal: true },
+  });
+  void loadGroupArtifacts(groupId);
+}
+
 export async function loadGroupArtifacts(groupId: string, changed = false) {
   const before = state.groupArtifacts[groupId];
   if (before?.loading && !changed) return;
@@ -3298,6 +3381,17 @@ export async function pinConversation(id: string): Promise<string | null> {
   const a = state.assistants.find((x) => x.id === id);
   if (!a) return null;
   return patchAssistant(id, a.hidden ? { pinned: true, hidden: false } : { pinned: true });
+}
+
+/** 取消置顶：主助手永远置顶，其余助手写档案、群记本地。 */
+export async function unpinConversation(id: string): Promise<string | null> {
+  if (state.groups.some((g) => g.id === id)) {
+    setGroupPrefs(id, { pinned: false });
+    return null;
+  }
+  const a = state.assistants.find((x) => x.id === id);
+  if (!a || a.primary) return null;
+  return patchAssistant(id, { pinned: false });
 }
 
 /**
@@ -3797,6 +3891,10 @@ export function searchHistory(query: string) { return api.searchHistory(query); 
 
 export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null }); void loadStars(); }
 
+export function closeStars() {
+  set({ page: "main", panelStack: [], sheet: false, viewer: null });
+}
+
 export async function jumpToHistory(conversation: ConversationRef, itemId: string) {
   const topic = conversation.kind === "topic"
     ? state.assistantTopics.find((item) => item.id === conversation.id)
@@ -3921,6 +4019,11 @@ export function setHomeFilter(homeFilter: State["homeFilter"]) {
 export function setHomeOrder(homeOrder: State["homeOrder"]) {
   localStorage.setItem(HOME_ORDER_KEY, homeOrder);
   set({ homeOrder });
+}
+
+export function setUpdateMuted(updateMuted: boolean) {
+  localStorage.setItem(UPDATE_MUTED_KEY, updateMuted ? "1" : "0");
+  set({ updateMuted });
 }
 
 export function setComposerModelPicker(composerModelPicker: boolean) {

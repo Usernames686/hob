@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   loadingOlderGroup: {} as Record<string, boolean>,
   items: {} as Record<string, any[]>,
   groupItems: { "g-1": [], "t-1": [] } as Record<string, any[]>,
+  groupArtifacts: {} as Record<string, any>,
   loading: {} as Record<string, boolean>,
   hasMore: {} as Record<string, boolean>,
   pending: {} as Record<string, any[]>,

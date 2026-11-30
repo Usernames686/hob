@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   assistantTopics: [] as any[],
   groups: [] as GroupSummary[],
   groupItems: {} as Record<string, GroupItem[]>,
+  groupArtifacts: {} as Record<string, any>,
   groupPages: {} as Record<string, any>,
   groupActivity: {} as Record<string, Record<string, RouterActivity>>,
   groupGen: {} as Record<string, number>,

@@ -2,6 +2,8 @@
 import { Select } from "./Select.tsx";
 import { DelayedText, Empty } from "./Empty.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
+import { copyText } from "../clipboard.ts";
+import { Avatar } from "../sprites.tsx";
 import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
@@ -108,6 +110,7 @@ import {
   setLocale,
   setPalette,
   setSection,
+  setUpdateMuted,
   openSub,
   closeSub,
   testImage,
@@ -286,7 +289,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const groups = sectionGroups();
   const sections = groups.flatMap((group) => group.items);
   const current = s.section ?? (narrow ? null : "general");
-  const updateVersion = availableVersion(s.update);
+  const updateVersion = availableVersion(s.update, s.updateMuted);
   // 换分栏、进出子页都从顶上看起
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2293,8 +2296,11 @@ function AddModels({ view, providerNames = {} }: { view: ModelsView; providerNam
   const { models, setRoster, roles, update, feedback } = useModelSettings();
   const [query, setQuery] = useState("");
   const chosen = new Set(models.roster.map((entry) => entry.ref));
-  // 服务商一开始都收起，用户点开哪个看哪个
-  const [openGroups, setOpenGroups] = useState<string[]>([]);
+  // 服务商不多时默认展开，省一次点击
+  const [openGroups, setOpenGroups] = useState<string[]>(() => {
+    const all = groupByProvider(view.models).map((group) => group.provider);
+    return all.length <= 3 ? all : all.slice(0, 1);
+  });
   const groups = groupByProvider(filterModels(view.models, query));
   const searching = query.trim().length > 0;
   const toggleGroup = (provider: string) =>
@@ -3691,42 +3697,91 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
   );
 }
 
-const REPO_URL = "https://github.com/FFatTiger/hob";
+const REPO_URL = "https://github.com/Usernames686/hob/tree/my-hob";
+const UPSTREAM_REPO_URL = "https://github.com/FFatTiger/hob";
 
 /** 关于页：版本、更新状态、数据目录，以及仓库入口。 */
-export function AboutView({ about }: { about: AboutInfo | null }) {
+export function AboutView({
+  about,
+  updateMuted = false,
+  onToggleUpdateMuted,
+}: {
+  about: AboutInfo | null;
+  updateMuted?: boolean;
+  onToggleUpdateMuted?: (muted: boolean) => void;
+}) {
+  const [copied, setCopied] = useState(false);
   if (!about) return <Empty>{t("正在读取版本信息…")}</Empty>;
   const update = about.update;
   return (
     <>
       <PageHead title={t("关于")} desc={t("Hob 的版本与数据目录。")} />
+      <div className="about-hero">
+        <Avatar sprite="hob" size={72} free live interactive follow ambient />
+        <div className="about-hero-meta">
+          <div className="about-hero-title">
+            <span>Hob</span>
+            <span className="about-ver-pill">v{about.version}</span>
+          </div>
+          <div className="about-hero-sub">{t("你的个人 AI 助手工作台")}</div>
+        </div>
+      </div>
       <div className="kvcard">
         <div className="kvrow">
           <span className="k">{t("Hob 版本")}</span>
           <span className="v">{about.version}</span>
         </div>
-        {update?.status === "available" ? (
-          <a className="kvrow linkrow" href={`${REPO_URL}/releases/tag/v${update.latest}`} target="_blank" rel="noreferrer">
+        {!updateMuted && update?.status === "available" ? (
+          <a className="kvrow linkrow" href={`${UPSTREAM_REPO_URL}/releases/tag/v${update.latest}`} target="_blank" rel="noreferrer">
             <span className="k update-available">{t("有新版本 {version}", { version: update.latest })}</span>
             <span className="v">
               <span className="link">{t("查看更新内容")}</span>
               <Icon name="out" size={13} />
             </span>
           </a>
-        ) : update?.status === "up-to-date" ? (
+        ) : !updateMuted && update?.status === "up-to-date" ? (
           <div className="kvrow">
             <span className="k update-status">{t("已是最新版本")}</span>
           </div>
-        ) : update?.status === "error" ? (
+        ) : !updateMuted && update?.status === "error" ? (
           <div className="kvrow">
             <span className="k update-status update-error">{t("检查更新失败：{reason}", { reason: update.error })}</span>
           </div>
         ) : null}
-        <div className="kvrow">
+        {onToggleUpdateMuted ? (
+          <div className="kvrow">
+            <span className="k">{t("显示更新提示")}</span>
+            <button
+              type="button"
+              className={`tog${updateMuted ? " off" : ""}`}
+              aria-label={t("显示更新提示")}
+              aria-pressed={!updateMuted}
+              onClick={() => onToggleUpdateMuted(!updateMuted)}
+            />
+          </div>
+        ) : null}
+        <div className="kvrow kvrow-copy">
           <span className="k">{t("数据目录")}</span>
-          <span className="v">{about.home}</span>
+          <span className="v kv-copy-val">
+            <span className="mono">{about.home}</span>
+            <button
+              type="button"
+              className="hob-icon-btn kv-copy-btn"
+              title={copied ? t("路径已复制") : t("复制路径")}
+              aria-label={copied ? t("路径已复制") : t("复制路径")}
+              onClick={() => {
+                void copyText(about.home).then((ok) => {
+                  if (!ok) return;
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1800);
+                });
+              }}
+            >
+              <Icon name={copied ? "check" : "copy"} size={14} />
+            </button>
+          </span>
         </div>
-        <LinkRow icon="github" label="GitHub" value="FFatTiger/hob" href={REPO_URL} />
+        <LinkRow icon="github" label="GitHub" value="Usernames686/hob · my-hob" href={REPO_URL} />
       </div>
     </>
   );
@@ -3739,5 +3794,5 @@ function AboutSection() {
     void loadAbout().then(setAbout);
   }, []);
   const current = about ? { ...about, ...(s.update ? { update: s.update } : {}) } : null;
-  return <AboutView about={current} />;
+  return <AboutView about={current} updateMuted={s.updateMuted} onToggleUpdateMuted={setUpdateMuted} />;
 }

@@ -21,15 +21,16 @@ const pickList = (s: State) => ({
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
   update: s.update,
+  updateMuted: s.updateMuted,
   pluginUpdates: s.pluginUpdates,
 });
 
 export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
-  const updateVersion = availableVersion(s.update);
+  const updateVersion = availableVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
-  const drag = usePinDrag(pins, false);
+  const drag = usePinDrag(pins, false, (row) => row.kind === "group" || !row.a.primary);
   const layout = pinLayout(pins.length);
 
   return (
@@ -69,6 +70,7 @@ export const MobileList = memo(function MobileList() {
             ) : (
               <GroupPin g={row.g} size={layout.size} drag={drag.target(row.id)} />
             )}
+            {drag.unpin && drag.lifted === row.id ? <span className="pin-unpin-tag">{t("松手取消置顶")}</span> : null}
           </div>
         ))}
       </div>

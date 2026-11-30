@@ -25,6 +25,7 @@ import {
   createDraft,
   fileUrl,
   discardPending,
+  editPending,
   pendingKeyOf,
   pendingOf,
   photoUrl,
@@ -123,8 +124,9 @@ export type MessageTextItem = Extract<Item, { kind: "assistant" | "user" }>;
 export type OpenMessageDialog = (action: MessageDialogAction, item: MessageTextItem) => void;
 type ItemDialog = (action: MessageDialogAction) => void;
 
-function dialogActionInfo(action: MessageDialogAction): [string, IconName] {
+function dialogActionInfo(action: MessageDialogAction, inGroup: boolean): [string, IconName] {
   switch (action) {
+    case "saveDoc": return [inGroup ? t("存为白板文档") : t("导出 Markdown"), "doc"];
     case "remember": return [t("记进长期记忆"), "mem"];
     case "saveKnowledge": return [t("存进知识库"), "archive"];
     case "rewind": return [t("回退到这里之前"), "dbl"];
@@ -137,10 +139,12 @@ function availableActions(kind: Item["kind"], text: string, openDialog?: ItemDia
 
 /** 气泡下方的一行工具：回复（引用摘要）/ 复制（原文）。 */
 function Tools({
+  kind,
   text,
   itemId,
   openDialog,
 }: {
+  kind: "user" | "assistant";
   text: string;
   itemId: string;
   openDialog?: ItemDialog;
@@ -193,8 +197,8 @@ function Tools({
     </div>
     {more.menu && openDialog && createPortal(
       <div className="amenu" ref={more.box} role="menu">
-        {availableActions("user", text, openDialog).filter(isMessageDialogAction).map((action) => {
-          const [label, icon] = dialogActionInfo(action);
+        {availableActions(kind, text, openDialog).filter(isMessageDialogAction).map((action) => {
+          const [label, icon] = dialogActionInfo(action, Boolean(s.gsel));
           return <button key={action} type="button" role="menuitem" onClick={() => { more.close(); openDialog(action); }}>
             <Icon name={icon} size={16} /><span>{label}</span>
           </button>;
@@ -279,7 +283,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
   }}>
     {actions.map((action) => {
-      const [label, icon] = isMessageDialogAction(action) ? dialogActionInfo(action) : popupActionInfo(action, starred);
+      const [label, icon] = isMessageDialogAction(action) ? dialogActionInfo(action, Boolean(s.gsel)) : popupActionInfo(action, starred);
       return <button key={action} onClick={() => run(action)}><span>{label}</span><Icon name={icon} size={17} /></button>;
     })}
   </div>, document.body);
@@ -968,11 +972,12 @@ function ItemView({
           <div className="send-status">
             {t("未送达")}
             <button onClick={() => retryPending(pend)}>{t("重试")}</button>
+            <button onClick={() => editPending(pend)}>{t("编辑")}</button>
             <button onClick={() => discardPending(pend)}>{t("删除")}</button>
           </div>
         ) : null}
         {pend ? null : <Reactions itemId={item.id} reactions={item.reactions ?? []} group={Boolean(mentions)} />}
-        {pend ? null : <Tools text={item.text} itemId={item.id} openDialog={tools.openDialog} />}
+        {pend ? null : <Tools kind="user" text={item.text} itemId={item.id} openDialog={tools.openDialog} />}
         </div>
       </div>
     );
@@ -1006,7 +1011,7 @@ function ItemView({
               </div>
             ),
           )}
-          <Tools text={item.text} itemId={item.id} openDialog={tools.openDialog} />
+          <Tools kind="assistant" text={item.text} itemId={item.id} openDialog={tools.openDialog} />
           </div>
         </div>
       </>

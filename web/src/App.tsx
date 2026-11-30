@@ -23,7 +23,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, savePanelWidth, saveSideWidth, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -63,6 +63,7 @@ export function App() {
   const settings = useLeave(s.page === "settings", 180);
   const knowledge = useLeave(s.page === "knowledge", 180);
   const plugins = useLeave(s.page === "plugins", 180);
+  const stars = useLeave(s.page === "stars", 180);
   const sheet = useLeave(s.sheet, 180);
   // 左栏的群/多话题助手二级页（桌面）和手机的话题列表：退场时还要画着刚才那个群或助手，id 先记下来
   const sideGroup = groupSidebarFor(s.gsel, s.sideHome, s.groups);
@@ -81,7 +82,7 @@ export function App() {
   if (s.mobile !== "list" && s.gsel) topicsTarget.current = { kind: "group", id: s.gsel };
   else if (s.mobile !== "list" && mobileAssistant) topicsTarget.current = { kind: "assistant", id: mobileAssistant.id };
   const top = s.panelStack.at(-1);
-  const layers = useLayers(s.panelStack, s.sel);
+  const layers = useLayers(s.panelStack, s.gsel ?? s.sel);
   const mobileLayers = layers.map(({ page, leaving }) => (
     <div key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`}>
       {page.kind === "file" ? <FilePreviewOverlay page={page} />
@@ -182,11 +183,12 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [s.phase, s.page, s.sel, s.gsel, s.viewer, s.desktopLogin, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, narrow]);
 
-  // 桌面左栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
+  // 桌面左右栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
   const sidestack = useRef<HTMLDivElement>(null);
   const panelwrap = useRef<HTMLDivElement>(null);
   const [desktopWidth, setDesktopWidth] = useState(loadDesktopWidth);
   const [sideWidth, setSideWidth] = useState(loadSideWidth);
+  const [panelWidth, setPanelWidth] = useState(loadPanelWidth);
   const [edgeDrag, setEdgeDrag] = useState<{ target: "chat" | "topics"; dx: number } | null>(null);
   const edgeRef = useRef<{ target: "chat" | "topics"; startX: number; startY: number; dx: number; active: boolean; locked: "h" | "v" | null } | null>(null);
   const edgeHandlers = (target: "chat" | "topics", commit: () => void) => ({
@@ -281,6 +283,32 @@ export function App() {
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
   };
+  const startPanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const wrap = panelwrap.current;
+    if (!wrap || event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = wrap.getBoundingClientRect().width;
+    wrap.classList.add("resizing");
+    const move = (e: PointerEvent) => {
+      const next = Math.round(Math.min(460, Math.max(290, startWidth + startX - e.clientX)));
+      wrap.style.setProperty("--panel-w", `${next}px`);
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      wrap.classList.remove("resizing");
+      const width = Math.round(Math.min(460, Math.max(290, wrap.getBoundingClientRect().width)));
+      setPanelWidth(width);
+      savePanelWidth(width);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
   if (s.phase === "login") return <Login />;
 
   if (s.phase === "error") {
@@ -308,6 +336,10 @@ export function App() {
     </button>
   ) : null;
 
+  const offline = s.offline ? (
+    <div className={`toast toast-offline${toast ? " stacked" : ""}`} role="status">{s.offline}</div>
+  ) : null;
+
   const pushPrompt = <PushPrompt />;
   const dialogs = <>
     <CommandPalette />
@@ -325,6 +357,7 @@ export function App() {
         {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
         {drop}
+        {offline}
         {toast}
         {pushPrompt}
         {loginOverlay}
@@ -333,8 +366,8 @@ export function App() {
     );
   }
 
-  if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
-  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (stars.mounted) return <><Stars narrow={narrow} leaving={stars.leaving} />{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
 
   if (knowledge.mounted) {
     return (
@@ -342,6 +375,7 @@ export function App() {
         {/* 知识库自己能拖文件进分类，这里不接管，免得一次拖放传两份 */}
         <Knowledge narrow={narrow} leaving={knowledge.leaving} />
         {narrow ? mobileLayers : null}
+        {offline}
         {toast}
         {pushPrompt}
         {loginOverlay}
@@ -351,8 +385,8 @@ export function App() {
   }
 
   const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
-  // 任务、文件这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
-  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs";
+  // 任务、文件、白板文档这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
+  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs" || top?.kind === "artifact";
   // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
   const home = !s.sel && !s.gsel;
   const sideHidden = s.sideCollapsed && !home;
@@ -408,6 +442,7 @@ export function App() {
         </div>
         <AssistantMenu />
         {drop}
+        {offline}
         {toast}
         {pushPrompt}
         {loginOverlay}
@@ -415,6 +450,14 @@ export function App() {
       </>
     );
   }
+
+  const panelStyle: React.CSSProperties | undefined =
+    desktopWidth || panelWidth
+      ? {
+          ...(desktopWidth ? { ["--desk-w" as string]: `${desktopWidth}px` } : {}),
+          ...(panelWidth ? { ["--panel-w" as string]: `${panelWidth}px` } : {}),
+        }
+      : undefined;
 
   return (
     <div
@@ -453,13 +496,36 @@ export function App() {
         ) : null}
       </div>
       {home ? <Home /> : <Chat />}
-      {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
-      <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={desktopWidth ? { ["--desk-w" as string]: `${desktopWidth}px` } : undefined}>
-        {desktopFocus && !widePage && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}
+      {!fullPage && (widePage || (!home && !s.collapsed)) ? (
+        <div
+          className="panel-scrim"
+          aria-hidden="true"
+          onClick={() => {
+            if (widePage) closePanelPages();
+            else collapsePanel();
+          }}
+        />
+      ) : null}
+      {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件、文档）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
+      <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={panelStyle}>
+        {!widePage && !fullPage && !home && !s.collapsed ? (
+          <div
+            className="panel-resize"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={desktopFocus ? t("拖动调整云桌面宽度") : t("拖动调整右栏宽度")}
+            onPointerDown={desktopFocus ? startResize : startPanelResize}
+            onDoubleClick={desktopFocus ? undefined : () => {
+              panelwrap.current?.style.removeProperty("--panel-w");
+              setPanelWidth(undefined);
+              savePanelWidth(null);
+            }}
+          />
+        ) : null}
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
         {layers.map(({ page, leaving }) => (
-          <div key={pageKey(page)} className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}>
+          <div key={pageKey(page)} className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" || page.kind === "artifact" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}>
             {page.kind === "file" ? <FilePreviewOverlay embedded page={page} />
               : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} />
               : <Panel page={page} />}
@@ -467,7 +533,7 @@ export function App() {
         ))}
       </div>
       <AssistantMenu />
-      {s.offline ? <div className="toast">{s.offline}</div> : null}
+      {offline}
       {drop}
       {toast}
       {pushPrompt}

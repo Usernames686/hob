@@ -14,10 +14,10 @@ import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
 
 export function Sidebar() {
   const s = useApp();
-  const updateVersion = availableVersion(s.update);
+  const updateVersion = availableVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
-  const drag = usePinDrag(pins, false);
+  const drag = usePinDrag(pins, false, (row) => row.kind === "group" || !row.a.primary);
   const pinRows = useRows(drag.order, (row) => row.id);
   const layout = pinLayout(pins.length);
 
@@ -55,6 +55,7 @@ export function Sidebar() {
                 ) : (
                   <GroupPin g={row.item.g} sel={row.item.id === s.gsel} size={layout.size} drag={drag.target(row.item.id)} />
                 )}
+                {drag.unpin && drag.lifted === row.item.id ? <span className="pin-unpin-tag">{t("松手取消置顶")}</span> : null}
               </div>
             </div>
           ))}

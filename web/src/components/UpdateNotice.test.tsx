@@ -51,6 +51,7 @@ vi.mock("../store.ts", () => ({
   closeSettings: vi.fn(),
   closeSub: vi.fn(),
   setSection: vi.fn(),
+  setUpdateMuted: vi.fn(),
   loadAbout: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("./CommandPalette.tsx", () => ({ cmdkShortcut: () => "⌘K", triggerCommandPalette: vi.fn() }));

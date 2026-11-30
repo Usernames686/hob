@@ -165,4 +165,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "搜索设置…": "Search settings…",
   "清除搜索": "Clear search",
   "没有匹配的设置项": "No matching settings",
+  "你的个人 AI 助手工作台": "Your personal AI assistant workspace",
+  "显示更新提示": "Show update notifications",
 };

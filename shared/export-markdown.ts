@@ -13,8 +13,24 @@ import type {
   TodoArchiveWhy,
 } from "./types.ts";
 
+const MAX_SUGGESTED_TITLE_CHARS = 20;
 const MAX_EXPORT_FILENAME_CHARS = 40;
 const ILLEGAL_FILENAME_CHARS = /[/\\<>:"|?*\p{Cc}.]+/gu;
+
+function stripMarkdownLine(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^(?:[-*+•·]|\d+[.)])\s+/, "")
+    .replace(/^\[[ xX]\]\s+/, "")
+    .replace(/^[@#*\->`]+/, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function sanitizeBaseName(raw: string, maxChars: number): string {
   const cleaned = raw
@@ -23,6 +39,45 @@ function sanitizeBaseName(raw: string, maxChars: number): string {
     .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
   return Array.from(cleaned).slice(0, maxChars).join("").replace(/-+$/g, "");
+}
+
+function extractLeadLine(markdownText: string): string {
+  const lines = markdownText.replace(/\r\n?/g, "\n").split("\n");
+  let inFence = false;
+  let firstMeaningful = "";
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed) continue;
+    if (/^<!--.*-->$/.test(trimmed) || /^[-*_]{3,}$/.test(trimmed)) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const heading = stripMarkdownLine(trimmed);
+      if (heading) return heading;
+    }
+    if (!firstMeaningful) {
+      const candidate = stripMarkdownLine(trimmed);
+      if (candidate) firstMeaningful = candidate;
+    }
+  }
+  return firstMeaningful;
+}
+
+/** 从一段 Markdown 文本推导简洁的白板文档标题与合法 `.md` 文件名。 */
+export function suggestArtifactTitleAndName(
+  markdownText: string,
+  fallbackTitle: string,
+): { title: string; name: string } {
+  const fallback = fallbackTitle.trim() || "document";
+  const lead = extractLeadLine(markdownText) || fallback;
+  const title = Array.from(lead).slice(0, MAX_SUGGESTED_TITLE_CHARS).join("").trim() || fallback;
+  let base = sanitizeBaseName(title, MAX_SUGGESTED_TITLE_CHARS);
+  if (!base || base.toLowerCase() === "artifacts") {
+    base = sanitizeBaseName(fallback, MAX_SUGGESTED_TITLE_CHARS) || "document";
+  }
+  return { title, name: `${base}.md` };
 }
 
 /** 将标题与日期规范化为安全的 `<safe>-YYYY-MM-DD.md` 导出文件名。 */

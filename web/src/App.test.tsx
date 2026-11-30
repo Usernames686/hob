@@ -13,6 +13,8 @@ vi.mock("./store.ts", () => ({
   saveDesktopWidth: vi.fn(),
   loadSideWidth: () => undefined,
   saveSideWidth: vi.fn(),
+  loadPanelWidth: () => undefined,
+  savePanelWidth: vi.fn(),
   useApp: () => state,
   backPanel: () => { state.panelStack.pop(); }, closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
   fileUrl: (path: string) => path,

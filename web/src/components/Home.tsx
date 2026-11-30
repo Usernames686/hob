@@ -213,6 +213,8 @@ export function Home() {
               }}
               onBlur={() => setFocused(false)}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+              onCompositionUpdate={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+              onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setCaret(e.currentTarget.selectionStart ?? e.target.value.length);
@@ -224,7 +226,7 @@ export function Home() {
                 }
               }}
             />
-            <button type="button" className="sendbtn" title={t("发送")} disabled={!hasPayload} onClick={ask}>
+            <button type="button" className={`sendbtn${hasPayload ? " ready" : ""}`} title={t("发送")} aria-label={t("发送")} disabled={!hasPayload} onClick={ask}>
               <Icon name="send" size={17} />
             </button>
           </div>

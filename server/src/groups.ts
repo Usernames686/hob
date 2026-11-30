@@ -209,7 +209,7 @@ export class GroupManager {
     const group = typeof groupOrId === "string" ? this.group(groupOrId) : groupOrId;
     const items = this.timeline(group.id);
     const activity = this.runtime.router.groupActivity(group.id);
-    const paused = this.pausedQueues.get(group.id);
+    const queue = this.queueOf(group);
     const artifacts = listGroupArtifacts(this.runtime.home, group.id);
     let last: GroupSummary["last"];
     for (const item of items) {
@@ -223,9 +223,30 @@ export class GroupManager {
       todos: readTodos(groupTodosPath(this.runtime.home, group.id)),
       ...(this.runtime.router.suggestionsFor(group.ownerId, { groupId: group.id })?.length ? { suggestions: this.runtime.router.suggestionsFor(group.ownerId, { groupId: group.id }) } : {}),
       ...(Object.keys(activity).length ? { activity } : {}),
-      ...(paused ? { queue: { pending: paused.flatMap((queue) => queue.targets.filter((id) => !queue.participated.includes(id))), paused: true } } : {}),
+      ...(queue ? { queue } : {}),
       ...(artifacts.length ? { artifactCount: artifacts.length } : {}),
     };
+  }
+
+  private queueOf(group: Group): GroupSummary["queue"] {
+    const paused = this.pausedQueues.get(group.id);
+    if (paused) {
+      const pending = [...new Set(paused.flatMap((q) => q.targets.filter((id) => !q.participated.includes(id) && group.members.includes(id))))];
+      return { pending, paused: true };
+    }
+    const pending = new Set<string>();
+    for (const wave of this.activeWaves.get(group.id) ?? []) {
+      if (wave.stopped) continue;
+      for (const entry of wave.routeQueue) {
+        if (group.members.includes(entry.assistantId) && !this.turns.has(`${group.id}@${entry.assistantId}`)) pending.add(entry.assistantId);
+      }
+      if (wave.allReply) {
+        for (const id of group.members) {
+          if (!wave.allReply.participated.has(id) && !wave.started.has(id) && !this.turns.has(`${group.id}@${id}`)) pending.add(id);
+        }
+      }
+    }
+    if (pending.size) return { pending: [...pending] };
   }
 
   /** 这个群下面的话题（新的在前）。 */
@@ -895,6 +916,14 @@ export class GroupManager {
     this.note(gid, SYSTEM, t("继续"), "info");
     this.publish(gid);
     return true;
+  }
+
+  async discardQueue(gid: string): Promise<boolean> {
+    while (this.rewinding.has(gid) || this.pausing.has(gid)) await (this.rewinding.get(gid) ?? this.pausing.get(gid));
+    this.group(gid);
+    const had = this.pausedQueues.delete(gid);
+    if (had) this.publish(gid);
+    return had;
   }
 
   enqueueMembers(gid: string, ownerId: string, members: string[], options: { note?: string; returnToOwner?: boolean }): boolean {

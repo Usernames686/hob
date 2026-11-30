@@ -1,9 +1,12 @@
 // 中间一栏：头部 + 消息区 + 输入框。
 import { currentLocale, t } from "../../../shared/i18n.ts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AssistantSummary, AssistantTopicSummary, ConversationRef, GroupItem, GroupSummary, Item, RouterActivity, TodoItem } from "../../../shared/types.ts";
+import { artifactNameKey, normalizeArtifactName } from "../../../shared/group-artifact.ts";
+import { suggestArtifactTitleAndName } from "../../../shared/export-markdown.ts";
 import { isImagePath } from "../../../shared/media.ts";
+import { downloadMarkdownFile } from "../download.ts";
 import { localPath, type Attachment } from "../outbox.ts";
 import { pastedFiles } from "../pasted-files.ts";
 import { deriveChatMood, typingLook, useJustFinished, useTypingPulse } from "../pet/pet-mood.ts";
@@ -23,7 +26,10 @@ import {
   groupChatItems,
   groupSpeaking,
   groupQueueAction,
+  loadGroupArtifacts,
   loadGroupProfile,
+  openArtifact,
+  openGroupArtifactsTab,
   patchAssistant,
   patchAssistantTopicConfig,
   patchGroup,
@@ -34,6 +40,7 @@ import {
   removeAttachment,
   renameAssistantTopic,
   rewindConversation,
+  saveGroupArtifact,
   send,
   selectGroup,
   setNewTopicCwd,
@@ -401,6 +408,7 @@ function ChatHead({
   isNewTopic,
   parent,
   mobile,
+  hasRightBtn,
 }: {
   g?: GroupSummary;
   a?: AssistantSummary;
@@ -408,6 +416,7 @@ function ChatHead({
   isNewTopic?: boolean;
   parent?: GroupSummary;
   mobile?: boolean;
+  hasRightBtn?: boolean;
 }) {
   const s = useApp();
   const size = mobile ? 30 : 28;
@@ -434,12 +443,14 @@ function ChatHead({
         ? <span className="ccap-sub">{t("主对话")}</span>
         : null;
   const name = g?.name ?? topic?.name ?? a?.name ?? "";
+  const artifactPage = g ? s.groupArtifacts[g.id] : undefined;
+  const artifactCount = g ? (artifactPage ? artifactPage.items.length : (g.artifactCount ?? 0)) : 0;
   const toggleInfo = () => {
     if (mobile) openSheet();
     else if (s.collapsed) expandPanel();
     else collapsePanel();
   };
-  const cls = `ccap ccap-pill${sub ? "" : " solo"}${g && !owner ? " cluster" : ""}`;
+  const cls = `ccap ccap-pill${sub ? "" : " solo"}${g && !owner ? " cluster" : ""}${busy ? " busy" : ""}`;
   const title = mobile ? (g ? t("群信息") : t("助手信息")) : s.collapsed ? t("展开右栏") : t("收起右栏");
   const inner = (
     <>
@@ -451,32 +462,50 @@ function ChatHead({
       <Icon name="chev" size={13} className="ccap-chev" />
     </>
   );
+  const docBtn = g && artifactCount > 0 ? (
+    <button
+      type="button"
+      className={`chead-doc${hasRightBtn ? " shifted" : ""}`}
+      title={t("查看共享文档")}
+      aria-label={t("查看共享文档")}
+      onClick={() => openGroupArtifactsTab(g.id)}
+    >
+      <Icon name="doc" size={15} />
+      <span>{artifactCount}</span>
+    </button>
+  ) : null;
   if (topic) {
     return (
-      <div
-        role="button"
-        tabIndex={0}
-        className={cls}
-        title={title}
-        onClick={(event) => {
-          if ((event.target as Element).closest(".ccap-nm-btn, .ccap-nm-edit")) return;
-          toggleInfo();
-        }}
-        onKeyDown={(event) => {
-          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-            event.preventDefault();
+      <>
+        <div
+          role="button"
+          tabIndex={0}
+          className={cls}
+          title={title}
+          onClick={(event) => {
+            if ((event.target as Element).closest(".ccap-nm-btn, .ccap-nm-edit")) return;
             toggleInfo();
-          }
-        }}
-      >
-        {inner}
-      </div>
+          }}
+          onKeyDown={(event) => {
+            if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+              toggleInfo();
+            }
+          }}
+        >
+          {inner}
+        </div>
+        {docBtn}
+      </>
     );
   }
   return (
-    <button type="button" className={cls} title={title} onClick={toggleInfo}>
-      {inner}
-    </button>
+    <>
+      <button type="button" className={cls} title={title} onClick={toggleInfo}>
+        {inner}
+      </button>
+      {docBtn}
+    </>
   );
 }
 
@@ -537,10 +566,40 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
 }
 
 /** 群里正在说话的成员：底部一行一个人，头像 + 当前活动（没有具体活动时是「名字 正在思考…」）。 */
+function GroupQueueTrail({ g }: { g: GroupSummary }) {
+  const s = useApp();
+  const pending = g.queue && !g.queue.paused ? g.queue.pending : [];
+  if (!pending.length) return null;
+  const shown = pending.slice(0, 4);
+  const extra = pending.length - shown.length;
+  return (
+    <div className="group-queue" role="status">
+      <span className="group-queue-label">{t("接下来")}</span>
+      <div className="group-queue-list">
+        {shown.map((id, i) => {
+          const m = s.assistants.find((a) => a.id === id);
+          const name = m?.name ?? id;
+          return (
+            <span className="group-queue-step" key={id}>
+              {i > 0 ? <span className="group-queue-arrow" aria-hidden="true">→</span> : null}
+              <span className="group-queue-chip">
+                {m ? <Avatar sprite={m.sprite} prop={m.prop} size={18} /> : null}
+                <span>{name}</span>
+              </span>
+            </span>
+          );
+        })}
+        {extra > 0 ? <span className="group-queue-more">+{extra}</span> : null}
+      </div>
+    </div>
+  );
+}
+
 function GroupThinking({ g }: { g: GroupSummary }) {
   const s = useApp();
   const speaking = groupSpeaking(s, g);
-  if (!speaking.length) return null;
+  const hasQueue = Boolean(g.queue && !g.queue.paused && g.queue.pending.length > 0);
+  if (!speaking.length && !hasQueue) return null;
   return (
     <>
       <div className="g" />
@@ -561,6 +620,7 @@ function GroupThinking({ g }: { g: GroupSummary }) {
           </div>
         );
       })}
+      <GroupQueueTrail g={g} />
     </>
   );
 }
@@ -667,14 +727,98 @@ function RewindDialog({ conversation, item, removedCount, onClose }: { conversat
   </DialogShell>;
 }
 
+function SaveArtifactDialog({ groupId, content, onClose }: { groupId: string; content: string; onClose: () => void }) {
+  const s = useApp();
+  const initial = useMemo(() => suggestArtifactTitleAndName(content, t("群聊沉淀")), [content]);
+  const [title, setTitle] = useState(initial.title);
+  const [filename, setFilename] = useState(initial.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const artifactsState = s.groupArtifacts[groupId];
+  useEffect(() => {
+    if (!artifactsState) void loadGroupArtifacts(groupId);
+  }, [groupId, artifactsState]);
+
+  const existsSameName = useMemo(() => {
+    const list = artifactsState?.items ?? [];
+    if (!list.length || !filename.trim()) return false;
+    try {
+      const key = artifactNameKey(normalizeArtifactName(filename));
+      return list.some((item) => artifactNameKey(item.name) === key);
+    } catch {
+      return false;
+    }
+  }, [artifactsState?.items, filename]);
+
+  const dialogTitle = t("存为白板文档");
+  const submit = async () => {
+    if (busy || !filename.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await saveGroupArtifact(groupId, filename, { title: title.trim() || undefined, content });
+      onClose();
+      setNotice(t("已保存到白板「{name}」", { name: saved.name }));
+      openArtifact(groupId, saved.name);
+    } catch (err) {
+      setError(t("保存失败：{error}", { error: err instanceof Error ? err.message : String(err) }));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <DialogShell
+      label={dialogTitle}
+      title={dialogTitle}
+      onClose={() => { if (!busy) onClose(); }}
+      onSubmit={(event) => { event.preventDefault(); void submit(); }}
+      actions={
+        <>
+          <button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button>
+          <button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !filename.trim()}>
+            {busy ? t("正在保存…") : t("保存并查看")}
+          </button>
+        </>
+      }
+    >
+      <label className="gcreate-field">
+        <span>{t("文档标题")}</span>
+        <input autoFocus value={title} disabled={busy} placeholder={t("例如：技术方案（可选）")} onChange={(event) => setTitle(event.target.value)} />
+      </label>
+      <label className="gcreate-field">
+        <span>{t("文件名称")}</span>
+        <input required maxLength={80} value={filename} disabled={busy} placeholder={t("例如：方案.md")} onChange={(event) => setFilename(event.target.value)} />
+      </label>
+      {existsSameName ? (
+        <div className="gcreate-note save-doc-hint">
+          <Icon name="info" size={14} />
+          <span>{t("已存在同名文档，保存将更新为新版本")}</span>
+        </div>
+      ) : null}
+      {error ? <div className="gcreate-error" role="alert">{error}</div> : null}
+    </DialogShell>
+  );
+}
+
 function ConversationTimeline({ conversation, items, group, name }: {
   conversation: ConversationRef; items: Item[]; group?: GroupSummary; name?: string;
 }) {
   const [dialog, setDialog] = useState<{ action: MessageDialogAction; item: MessageTextItem } | null>(null);
-  const onDialog = (action: MessageDialogAction, item: MessageTextItem) => setDialog({ action, item });
+  const onDialog = (action: MessageDialogAction, item: MessageTextItem) => {
+    if (action === "saveDoc" && !group) {
+      if (!item.text.trim()) return;
+      const { name: filename } = suggestArtifactTitleAndName(item.text, name ?? t("笔记"));
+      downloadMarkdownFile(filename, item.text);
+      setNotice(t("已导出「{name}」", { name: filename }));
+      return;
+    }
+    setDialog({ action, item });
+  };
   const closeDialog = () => setDialog(null);
   return <>
     {group ? <GroupItemList g={group} items={items as GroupItem[]} onDialog={onDialog} /> : <ItemList items={items} onDialog={onDialog} />}
+    {dialog?.action === "saveDoc" && group && <SaveArtifactDialog groupId={group.id} content={dialog.item.text} onClose={closeDialog} />}
     {dialog?.action === "remember" && <SaveMemoryDialog initialText={dialog.item.text} onClose={closeDialog} />}
     {dialog?.action === "saveKnowledge" && <SaveKnowledgeDialog initialText={dialog.item.text} fallbackName={name} onClose={closeDialog} />}
     {dialog?.action === "rewind" && <RewindDialog conversation={conversation} item={dialog.item}
@@ -695,11 +839,16 @@ function ConversationBody({ className, scrollRef, onScroll, state, scrollId, thi
       {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : (
         <ConversationTimeline key={`${conversation.kind}:${conversation.id}`} conversation={conversation} items={items} group={g} name={g?.name ?? a?.name} />
       )}
-      {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
+      {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : g && g.queue && !g.queue.paused && g.queue.pending.length > 0 ? <GroupQueueTrail g={g} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
-        const hasText = composerDraft(s).text.length > 0;
+        const current = composerDraft(s).text;
+        if (current.trim().length > 0) {
+          setText(`${current.replace(/\s+$/, "")}\n${text}`);
+          focusComposer();
+          return;
+        }
         setText(text);
-        if (!hasText) void send();
+        void send();
       }} />
     </div></div>
     <JumpToBottom show={!stick.atBottom} busy={busy} onClick={stick.toBottom} />
@@ -739,7 +888,7 @@ export function Chat() {
     <main className="chat">
       <div className="chead">
         {s.sideCollapsed ? <button className="hob-icon-btn side-expand" title={t("展开左栏")} aria-label={t("展开左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
-        <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} />
+        <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} hasRightBtn={Boolean((topic && !topic.closedAt) || s.collapsed)} />
         {(topic && !topic.closedAt) || s.collapsed ? (
           <div className="chead-right">
             {topic && !topic.closedAt ? <TopicClose topic={topic} variant="header" /> : null}
@@ -1091,7 +1240,7 @@ export function ChatPage() {
         <button className="chead-btn left" title={t("返回")} onClick={leaveChat}>
           <Icon name="left" size={22} />
         </button>
-        <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} mobile />
+        <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} mobile hasRightBtn />
         <div className="chead-right">
           {topic && !topic.closedAt ? <TopicClose topic={topic} variant="header" mobile /> : null}
           <button className="chead-btn right" title={g ? t("群信息") : t("助手信息")} onClick={openSheet}>
