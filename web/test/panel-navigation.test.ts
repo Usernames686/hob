@@ -64,4 +64,19 @@ describe("右栏状态切换", () => {
     const s = store.getState();
     expect({ sel: s.sel, gsel: s.gsel, page: s.page, panelStack: s.panelStack, sheet: s.sheet, sideHome: s.sideHome }).toEqual({ sel: null, gsel: null, page: "main", panelStack: [], sheet: false, sideHome: true });
   });
+
+  it("宽页可存 290–820px，恢复自适应时保留普通右栏和云桌面偏好", async () => {
+    const store = await import("../src/store.ts");
+    const saved = new Map([["hob.ui", '{"panelWidth":320,"desktopWidth":710}']]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    expect(store.loadPanelWidth("wide")).toBeUndefined();
+    for (const [input, actual] of [[160, 290], [312.6, 313], [1200, 820]]) {
+      store.savePanelWidth(input, "wide");
+      expect(store.loadPanelWidth("wide")).toBe(actual);
+    }
+    store.savePanelWidth(null, "wide");
+    expect(store.loadPanelWidth("wide")).toBeUndefined();
+    expect(store.loadPanelWidth()).toBe(320);
+    expect(store.loadDesktopWidth()).toBe(710);
+  });
 });

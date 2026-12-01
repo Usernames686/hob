@@ -120,6 +120,8 @@ vi.mock("./store.ts", () => ({
   loadOlderGroupItems: vi.fn(),
   retryPending: vi.fn(),
   discardPending: vi.fn(),
+  openStars: vi.fn(),
+  openPlugins: vi.fn(),
 }));
 
 vi.mock("react-dom", async (importOriginal) => ({

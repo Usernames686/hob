@@ -1,5 +1,6 @@
 // 列表行 / 头像的右键与触屏长按菜单手势 + 浮层定位：助手菜单和话题菜单共用。
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { insideViewport, watchPopup } from "./popup-position.ts";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
 /** 长按多久算“长按”。 */
@@ -91,14 +92,14 @@ export function useContextBox(pos: { x: number; y: number } | null, onClose: () 
 
   useLayoutEffect(() => {
     if (!pos || !box.current) return;
-    const rect = box.current.getBoundingClientRect();
-    const w = rect.width || 160;
-    const h = rect.height || 44;
-    const left = Math.max(8, Math.min(pos.x, window.innerWidth - w - 8));
-    const top = Math.max(8, Math.min(pos.y, window.innerHeight - h - 8));
-    box.current.style.left = `${left}px`;
-    box.current.style.top = `${top}px`;
-    box.current.style.transformOrigin = `${pos.x - left}px ${pos.y - top}px`;
+    const el = box.current;
+    return watchPopup(el, () => {
+      const left = insideViewport(pos.x, el.offsetWidth, window.innerWidth);
+      const top = insideViewport(pos.y, el.offsetHeight, window.innerHeight);
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+      el.style.transformOrigin = `${pos.x - left}px ${pos.y - top}px`;
+    });
   }, [pos]);
 
   useEffect(() => {
@@ -108,6 +109,7 @@ export function useContextBox(pos: { x: number; y: number } | null, onClose: () 
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
         closeRef.current();
       }

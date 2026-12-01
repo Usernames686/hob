@@ -165,12 +165,15 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
           <span>{t("工作目录（可选）")}</span>
           <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => setCwd(event.target.value)} />
         </label>
-        <label className="gcreate-field">
+        <div className="gcreate-field">
           <span>{t("回应方式")}</span>
-          <select value={replyMode} onChange={(event) => setReplyMode(event.target.value as GroupReplyMode)}>
-            {groupReplyModes.map((mode) => <option key={mode} value={mode}>{replyModeLabel(mode)}</option>)}
-          </select>
-        </label>
+          <Select
+            aria-label={t("回应方式")}
+            value={replyMode}
+            onChange={(value) => setReplyMode(value as GroupReplyMode)}
+            options={groupReplyModes.map((mode) => ({ value: mode, label: replyModeLabel(mode) }))}
+          />
+        </div>
         <div className="gcreate-label">{t("成员")}</div>
         <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={setOwnerId} />
         <div className="gcreate-note">{t("收起的助手也可以选择。同一个助手在多个群中共用记忆、技能和规则，各群的对话相互独立。")}</div>

@@ -53,6 +53,85 @@ function useLayers(stack: PanelPage[], owner: string | null) {
   return layerList(stack, gone);
 }
 
+function startHorizontalResize(
+  event: React.PointerEvent<HTMLDivElement>,
+  el: HTMLElement | null,
+  cssTarget: HTMLElement | null,
+  prop: string,
+  calc: (startWidth: number, deltaX: number) => number,
+  onDone: (finalWidth: number) => void,
+) {
+  if (!el || !cssTarget || event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  const handle = event.currentTarget;
+  handle.setPointerCapture(event.pointerId);
+  const startX = event.clientX;
+  const startWidth = el.getBoundingClientRect().width;
+  el.classList.add("resizing");
+  const move = (e: PointerEvent) => {
+    cssTarget.style.setProperty(prop, `${calc(startWidth, e.clientX - startX)}px`);
+  };
+  const up = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", up);
+    handle.removeEventListener("pointercancel", up);
+    handle.removeEventListener("lostpointercapture", up);
+    onDone(el.getBoundingClientRect().width);
+    el.classList.remove("resizing");
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", up);
+  handle.addEventListener("pointercancel", up);
+  handle.addEventListener("lostpointercapture", up);
+}
+
+function PanelResize({ property, label, onSave, side }: {
+  property: string; label: string; onSave: (width: number | null) => void; side: React.RefObject<HTMLDivElement | null>;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const handle = ref.current!;
+    const panel = handle.parentElement!;
+    // 向读屏器报告 CSS 实际应用的范围，包括窗口缩放和左栏宽度变化。
+    const sync = () => {
+      const style = getComputedStyle(panel);
+      handle.setAttribute("aria-valuemin", String(parseFloat(style.minWidth)));
+      handle.setAttribute("aria-valuemax", String(Math.round(parseFloat(style.maxWidth))));
+      handle.setAttribute("aria-valuenow", String(panel.offsetWidth));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(panel);
+    if (side.current) observer.observe(side.current);
+    window.addEventListener("resize", sync);
+    return () => { observer.disconnect(); window.removeEventListener("resize", sync); };
+  }, [property, side]);
+
+  function commit(panel: HTMLElement, width: number | null) {
+    if (width === null) panel.style.removeProperty(property);
+    else panel.style.setProperty(property, `${width}px`);
+    onSave(width);
+  }
+  return <div ref={ref} className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={label} aria-controls="right-panel"
+    onPointerDown={event => {
+      const panel = event.currentTarget.parentElement!;
+      startHorizontalResize(event, panel, panel, property, (start, dx) => Math.max(0, start - dx),
+        width => commit(panel, Math.round(width)));
+    }}
+    onKeyDown={event => {
+      const panel = event.currentTarget.parentElement!;
+      if (event.key === "Home" || event.key === "Enter") commit(panel, null);
+      else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const { minWidth, maxWidth } = getComputedStyle(panel);
+        const next = panel.offsetWidth + (event.key === "ArrowLeft" ? 16 : -16);
+        commit(panel, Math.round(Math.max(parseFloat(minWidth), Math.min(next, parseFloat(maxWidth)))));
+      } else return;
+      event.preventDefault();
+    }}
+    onDoubleClick={event => commit(event.currentTarget.parentElement!, null)}
+  />;
+}
+
 /** 页面已经写了「无法连接 Hob」，原始错误里重复的前缀去掉。 */
 function rawError(text: string): string {
   return text.replace(/^无法连接 Hob：/, "");
@@ -206,10 +285,10 @@ export function App() {
 
   // 桌面左右栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
   const sidestack = useRef<HTMLDivElement>(null);
-  const panelwrap = useRef<HTMLDivElement>(null);
   const [desktopWidth, setDesktopWidth] = useState(loadDesktopWidth);
   const [sideWidth, setSideWidth] = useState(loadSideWidth);
-  const [panelWidth, setPanelWidth] = useState(loadPanelWidth);
+  const [panelWidth, setPanelWidth] = useState(() => loadPanelWidth());
+  const [wideWidth, setWideWidth] = useState(() => loadPanelWidth("wide"));
   const [edgeDrag, setEdgeDrag] = useState<{ target: "chat" | "topics"; dx: number } | null>(null);
   const edgeRef = useRef<{ target: "chat" | "topics"; startX: number; startY: number; dx: number; active: boolean; locked: "h" | "v" | null } | null>(null);
   const edgeHandlers = (target: "chat" | "topics", commit: () => void) => ({
@@ -246,35 +325,6 @@ export function App() {
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     },
   });
-  const startHorizontalResize = (
-    event: React.PointerEvent<HTMLDivElement>,
-    el: HTMLElement | null,
-    cssTarget: HTMLElement | null,
-    prop: string,
-    calc: (startWidth: number, deltaX: number) => number,
-    onDone: (finalWidth: number) => void,
-  ) => {
-    if (!el || !cssTarget || event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    handle.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = el.getBoundingClientRect().width;
-    el.classList.add("resizing");
-    const move = (e: PointerEvent) => {
-      cssTarget.style.setProperty(prop, `${calc(startWidth, e.clientX - startX)}px`);
-    };
-    const up = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-      el.classList.remove("resizing");
-      onDone(el.getBoundingClientRect().width);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
   const startSideResize = (event: React.PointerEvent<HTMLDivElement>) =>
     startHorizontalResize(
       event,
@@ -295,32 +345,6 @@ export function App() {
     setSideWidth(next ?? undefined);
     saveSideWidth(next);
   };
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) =>
-    startHorizontalResize(
-      event,
-      panelwrap.current,
-      panelwrap.current,
-      "--desk-w",
-      (start, dx) => Math.max(360, start - dx),
-      (width) => {
-        // 存实际显示出来的宽度：拖过了上限也只记上限
-        setDesktopWidth(width);
-        saveDesktopWidth(width);
-      },
-    );
-  const startPanelResize = (event: React.PointerEvent<HTMLDivElement>) =>
-    startHorizontalResize(
-      event,
-      panelwrap.current,
-      panelwrap.current,
-      "--panel-w",
-      (start, dx) => Math.round(Math.min(460, Math.max(290, start - dx))),
-      (raw) => {
-        const width = Math.round(Math.min(460, Math.max(290, raw)));
-        setPanelWidth(width);
-        savePanelWidth(width);
-      },
-    );
   if (s.phase === "login") return <Login />;
 
   if (s.phase === "error") {
@@ -464,13 +488,11 @@ export function App() {
     );
   }
 
-  const panelStyle: React.CSSProperties | undefined =
-    desktopWidth || panelWidth
-      ? {
-          ...(desktopWidth ? { ["--desk-w" as string]: `${desktopWidth}px` } : {}),
-          ...(panelWidth ? { ["--panel-w" as string]: `${panelWidth}px` } : {}),
-        }
-      : undefined;
+  const panelStyle = {
+    "--desk-w": desktopWidth === undefined ? undefined : `${desktopWidth}px`,
+    "--panel-w": panelWidth === undefined ? undefined : `${panelWidth}px`,
+    "--wide-w": wideWidth === undefined ? undefined : `${wideWidth}px`,
+  } as React.CSSProperties;
 
   return (
     <div
@@ -520,25 +542,19 @@ export function App() {
         />
       ) : null}
       {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件、文档）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
-      <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={panelStyle}>
-        {!widePage && !fullPage && !home && !s.collapsed && (desktopFocus || !s.nowWide) ? (
-          <div
-            className="panel-resize"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={desktopFocus ? t("拖动调整云桌面宽度") : t("拖动调整右栏宽度")}
-            onPointerDown={desktopFocus ? startResize : startPanelResize}
-            onDoubleClick={desktopFocus ? () => {
-              panelwrap.current?.style.removeProperty("--desk-w");
-              setDesktopWidth(undefined);
-              saveDesktopWidth(null);
-            } : () => {
-              panelwrap.current?.style.removeProperty("--panel-w");
-              setPanelWidth(undefined);
-              savePanelWidth(null);
+      <div id="right-panel" className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={panelStyle}>
+        {!fullPage && (widePage || (!home && !s.collapsed && (desktopFocus || !s.nowWide))) && (
+          <PanelResize
+            side={sidestack}
+            property={widePage ? "--wide-w" : desktopFocus ? "--desk-w" : "--panel-w"}
+            label={desktopFocus && !widePage ? t("拖动调整云桌面宽度") : t("拖动调整右栏宽度")}
+            onSave={width => {
+              if (widePage) { setWideWidth(width ?? undefined); savePanelWidth(width, "wide"); }
+              else if (desktopFocus) { setDesktopWidth(width ?? undefined); saveDesktopWidth(width); }
+              else { setPanelWidth(width ?? undefined); savePanelWidth(width); }
             }}
           />
-        ) : null}
+        )}
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
         {layers.map(({ page, leaving }) => (

@@ -2,6 +2,7 @@ import { DirectoryField } from "./DirectoryField.tsx";
 // 中间一栏：头部 + 消息区 + 输入框。
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { positionPopup, revealOption, watchPopup } from "./popup-position.ts";
 import { createPortal } from "react-dom";
 import type { AssistantSummary, AssistantTopicSummary, ConversationRef, GroupItem, GroupSummary, Item, RouterActivity, TodoItem } from "../../../shared/types.ts";
 import { artifactNameKey, normalizeArtifactName } from "../../../shared/group-artifact.ts";
@@ -1027,8 +1028,7 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
   const [pick, setPick] = useState(0);
   /** Esc 关掉的那一下：这段字不再弹，改了字再弹 */
   const [muted, setMuted] = useState<string | null>(null);
-  /** 名单浮在输入框上面：挂在 body 上按屏幕坐标摆，不被输入框的模糊层裁掉 */
-  const [anchor, setAnchor] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const mentionBox = useRef<HTMLDivElement>(null);
   const has = draft.text.trim().length > 0 || draft.attachments.length > 0;
   const quote = useLeave(draft.quote !== null, 180);
   // 群里打到 @ 就列成员：名字、职责，群主排第一
@@ -1038,11 +1038,16 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
   const active = options.length ? pick % options.length : 0;
 
   useLayoutEffect(() => {
-    const rect = showing ? compRef.current?.getBoundingClientRect() : undefined;
-    // 左边和输入框对齐，最宽不超过输入框
-    const next = rect ? { left: rect.left, bottom: window.innerHeight - rect.top + 8, width: Math.min(rect.width, 320) } : null;
-    setAnchor((prev) => (prev?.left === next?.left && prev?.bottom === next?.bottom && prev?.width === next?.width ? prev : next));
-  }, [showing, draft.text, draft.attachments.length, variant]);
+    const composer = compRef.current, box = mentionBox.current;
+    if (!showing || !composer || !box) return;
+    return watchPopup(box, () => {
+      box.style.width = `${Math.min(composer.offsetWidth, 320)}px`;
+      positionPopup(box, composer, "left", 0, true);
+    }, composer);
+  }, [showing]);
+  useLayoutEffect(() => {
+    if (showing) revealOption(mentionBox.current, active);
+  }, [showing, active, typing?.query]);
 
   const choose = (member: AssistantSummary | undefined) => {
     if (!typing || !member) return;
@@ -1168,8 +1173,8 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
         </div>
       ) : null}
       <ComposerAttachments attachments={draft.attachments} onRemove={removeAttachment} />
-      {showing && anchor ? createPortal(
-        <div className="mention-pop" style={{ left: anchor.left, bottom: anchor.bottom, width: anchor.width }} role="listbox" aria-label={t("成员")}>
+      {showing ? createPortal(
+        <div className="mention-pop" ref={mentionBox} role="listbox" aria-label={t("成员")}>
           {options.map((m, i) => (
             <button
               key={m.id}

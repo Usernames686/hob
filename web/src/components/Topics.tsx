@@ -17,9 +17,7 @@ import {
   openAssistantTopic,
   openGroupHome,
   openJob,
-  openKnowledge,
   openNewAssistantTopic,
-  openSettings,
   openTopic,
   pinTopic,
   reopenAssistantTopic,
@@ -33,7 +31,7 @@ import { JOB_STATUS } from "./status-meta.tsx";
 import { assistantTopicGroups, ownerGroup, topicFace, topicGroups, topicPreview } from "../topics.ts";
 import { GroupCluster, groupPreview } from "./Groups.tsx";
 import { todoStamp } from "./status-meta.tsx";
-import { UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
+import { SidebarFooter } from "./Sidebar.tsx";
 import { useContextBox, useHoldMenu } from "./hold-menu.ts";
 
 /** 群头部第二行：几个成员。 */
@@ -237,7 +235,6 @@ export function GroupSidebar({ groupId }: { groupId?: string }) {
   const g = ownerGroup(s.groups, groupId ?? s.gsel);
   const [creating, setCreating] = useState(false);
   const [showAllClosed, setShowAllClosed] = useState(false);
-  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   if (!g) return null;
   const groups = topicGroups(s.groups, g.id);
 
@@ -264,19 +261,7 @@ export function GroupSidebar({ groupId }: { groupId?: string }) {
         {groups.closed.length ? <div className="gt"><span>{t("已关闭 {n}", { n: groups.closed.length })}</span></div> : null}
         <ClosedRows list={groups.closed} showAll={showAllClosed} onMore={() => setShowAllClosed(true)} />
       </div>
-      <div className="side-foot">
-        <button className="frow" onClick={openKnowledge}>
-          <Icon name="archive" size={18} />
-          <span className="sp">{t("知识库")}</span>
-        </button>
-        <button className="frow" onClick={openSettings}>
-          <Icon name="gear" size={18} />
-          <span className="sp">
-            {t("设置")}
-            {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </span>
-        </button>
-      </div>
+      <SidebarFooter />
       {creating ? <NewTopicDialog group={g} onClose={() => setCreating(false)} /> : null}
     </aside>
   );
@@ -395,7 +380,6 @@ function AssistantTopicRows({ a, mobile = false }: { a: AssistantSummary; mobile
 export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
   const s = useApp();
   const a = s.assistants.find((x) => x.id === (assistantId ?? s.sel));
-  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   if (!a || !a.topics) return null;
   return (
     <aside className="side gside">
@@ -418,19 +402,7 @@ export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
       <div className="side-scroll gside-rows">
         <AssistantTopicRows a={a} />
       </div>
-      <div className="side-foot">
-        <button className="frow" onClick={openKnowledge}>
-          <Icon name="archive" size={18} />
-          <span className="sp">{t("知识库")}</span>
-        </button>
-        <button className="frow" onClick={openSettings}>
-          <Icon name="gear" size={18} />
-          <span className="sp">
-            {t("设置")}
-            {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </span>
-        </button>
-      </div>
+      <SidebarFooter />
     </aside>
   );
 }

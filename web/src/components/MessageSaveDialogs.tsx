@@ -12,6 +12,7 @@ import {
   useApp,
 } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { Select } from "./Select.tsx";
 
 const MAX_MEMORY_CHARS = 20_000;
 
@@ -192,16 +193,13 @@ export function SaveKnowledgeDialog({
               onChange={(event) => setNewCollectionName(event.target.value)}
             />
           ) : (
-            <select
-              className="save-kb-select"
+            <Select
+              aria-label={t("目标知识库")}
               value={collectionId}
               disabled={busy}
-              onChange={(event) => setCollectionId(event.target.value)}
-            >
-              {collections.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+              onChange={(value) => setCollectionId(value)}
+              options={collections.map((c) => ({ value: c.id, label: c.name }))}
+            />
           )}
         </div>
       ) : (

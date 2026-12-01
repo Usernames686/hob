@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { positionPopup, watchPopup } from "./popup-position.ts";
 
 const MENU_EXIT_MS = 160;
 
@@ -39,14 +40,9 @@ export function useMenu(align: "left" | "right" = "right") {
 
   useLayoutEffect(() => {
     if (!menu || !box.current) return;
-    box.current.classList.remove("leaving");
-    const anchor = menu.anchor.getBoundingClientRect();
-    const rect = box.current.getBoundingClientRect();
-    const x = align === "left" ? anchor.left : anchor.right - rect.width;
-    box.current.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-    const below = anchor.bottom + 6 + rect.height <= window.innerHeight - 8;
-    box.current.style.top = `${below ? anchor.bottom + 6 : Math.max(8, anchor.top - rect.height - 6)}px`;
-    box.current.style.transformOrigin = `${below ? "top" : "bottom"} ${align}`;
+    const boxEl = box.current;
+    boxEl.classList.remove("leaving");
+    return watchPopup(boxEl, () => positionPopup(boxEl, menu.anchor, align), menu.anchor);
   }, [menu, align]);
   useEffect(() => {
     if (!menu) return;

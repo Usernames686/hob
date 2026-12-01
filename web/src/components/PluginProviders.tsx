@@ -15,6 +15,7 @@ import type {
   ThinkingLevel,
 } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { Select } from "./Select.tsx";
 import { fmtWhen } from "../util.ts";
 import {
   approvePlugin,
@@ -867,14 +868,17 @@ export function ProviderSignInCard({
         />
       </div>
     ) : (
-      <label className="lbl">
+      <div className="lbl">
         {t("登录方式")}
-        <select className="field" value={String(methodIdx)} disabled={busy} onChange={(e) => switchMethod(Number(e.target.value))}>
-          {methods.map((m, i) => (
-            <option key={i} value={String(i)}>{localizedMethodLabel(m)}</option>
-          ))}
-        </select>
-      </label>
+        <Select
+          className="field"
+          aria-label={t("登录方式")}
+          value={String(methodIdx)}
+          disabled={busy}
+          onChange={(v) => switchMethod(Number(v))}
+          options={methods.map((m, i) => ({ value: String(i), label: localizedMethodLabel(m) }))}
+        />
+      </div>
     )
   ) : null;
 
@@ -1142,11 +1146,13 @@ export function ProviderSignInCard({
           <label className="lbl">
             {localizedPromptMessage(prompt)}
             {prompt.type === "select" && prompt.options ? (
-              <select className="field" value={promptVal} onChange={(e) => { setPromptVal(e.target.value); setError(""); }}>
-                {prompt.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
+              <Select
+                className="field"
+                aria-label={localizedPromptMessage(prompt)}
+                value={promptVal}
+                onChange={(v) => { setPromptVal(v); setError(""); }}
+                options={prompt.options.map((opt) => ({ value: opt.value, label: opt.label }))}
+              />
             ) : (
               <input
                 className="field"

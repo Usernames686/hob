@@ -986,7 +986,7 @@ export class RouterManager {
       tools: allowedTools,
       customTools: tools,
       toolSearch,
-      stall: { milliseconds: () => this.stallMs(), onRetry: () => this.setActivity(state, { state: "thinking", label: t("模型没有响应，正在重试") }) },
+      stall: { milliseconds: () => this.stallMs(), bashMaxMs: 30_000, onRetry: () => this.setActivity(state, { state: "thinking", label: t("模型没有响应，正在重试") }) },
       bashSpawnHook: ({ command, cwd, env }) => {
         const credential = this.runtime.scriptTools.issue({
           tools: async () => {

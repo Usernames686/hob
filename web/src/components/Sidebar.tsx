@@ -12,10 +12,45 @@ import { PlusButton } from "./GroupCreate.tsx";
 import { usePinDrag } from "./PinDrag.ts";
 import { UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 
-export function Sidebar() {
+export function SidebarFooter() {
   const s = useApp();
   const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+
+  return (
+    <div className="side-foot">
+      <div className="side-foot-dock">
+        <button className="frow frow-stars" aria-label={t("收藏")} data-tip={t("收藏")} onClick={openStars}>
+          <Icon name="star" size={18} />
+        </button>
+        <button
+          className="frow"
+          aria-label={t("插件")}
+          data-tip={pluginUpdateCount > 0 ? `${t("插件")} · ${t("{n} 个插件有新版本", { n: pluginUpdateCount })}` : t("插件")}
+          onClick={() => openPlugins()}
+        >
+          <Icon name="plugin" size={18} />
+          {pluginUpdateCount > 0 ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}
+        </button>
+        <button className="frow" aria-label={t("知识库")} data-tip={t("知识库")} onClick={openKnowledge}>
+          <Icon name="archive" size={18} />
+        </button>
+        <button
+          className="frow frow-settings"
+          aria-label={t("设置")}
+          data-tip={updateVersion ? `${t("设置")} · ${t("有新版本 {version}", { version: updateVersion })}` : t("设置")}
+          onClick={openSettings}
+        >
+          <Icon name="gear" size={18} />
+          {updateVersion ? <UpdateDot version={updateVersion} /> : null}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function Sidebar() {
+  const s = useApp();
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false, () => true);
   const pinRows = useRows(drag.order, (row) => row.id);
@@ -62,34 +97,7 @@ export function Sidebar() {
         </div>
         <HomeSections size={42} markSel />
       </div>
-      <div className="side-foot">
-        <div className="side-foot-dock">
-          <button className="frow frow-stars" aria-label={t("收藏")} data-tip={t("收藏")} onClick={openStars}>
-            <Icon name="star" size={18} />
-          </button>
-          <button
-            className="frow"
-            aria-label={t("插件")}
-            data-tip={pluginUpdateCount > 0 ? `${t("插件")} · ${t("{n} 个插件有新版本", { n: pluginUpdateCount })}` : t("插件")}
-            onClick={() => openPlugins()}
-          >
-            <Icon name="plugin" size={18} />
-            {pluginUpdateCount > 0 ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}
-          </button>
-          <button className="frow" aria-label={t("知识库")} data-tip={t("知识库")} onClick={openKnowledge}>
-            <Icon name="archive" size={18} />
-          </button>
-          <button
-            className="frow frow-settings"
-            aria-label={t("设置")}
-            data-tip={updateVersion ? `${t("设置")} · ${t("有新版本 {version}", { version: updateVersion })}` : t("设置")}
-            onClick={openSettings}
-          >
-            <Icon name="gear" size={18} />
-            {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </button>
-        </div>
-      </div>
+      <SidebarFooter />
     </aside>
   );
 }

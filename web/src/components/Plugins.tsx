@@ -9,6 +9,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
 import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openPlugins, useApp, MOCK, type PluginPage } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { Select } from "./Select.tsx";
 import { PluginDetail } from "./PluginDetail.tsx";
 import { PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
@@ -100,7 +101,7 @@ function CustomPluginForm({ run }: { run: (action: () => Promise<unknown>) => vo
   };
   return <form className="plugin-section plugin-form" onSubmit={(event) => { event.preventDefault(); run(add); }}>
     <label className="lbl">{t("名称")}<input className="field" value={id} onChange={(event) => setId(event.target.value)} /></label>
-    <label className="lbl">{t("连接方式")}<select className="field" value={mode} onChange={(event) => setMode(event.target.value as "remote" | "local")}><option value="remote">{t("远程地址")}</option><option value="local">{t("本机命令")}</option></select></label>
+    <div className="lbl">{t("连接方式")}<Select className="field" aria-label={t("连接方式")} value={mode} onChange={(value) => setMode(value as "remote" | "local")} options={[{ value: "remote", label: t("远程地址") }, { value: "local", label: t("本机命令") }]} /></div>
     <label className="lbl">{mode === "remote" ? t("远程地址") : t("本机命令")}<input className="field" value={address} onChange={(event) => setAddress(event.target.value)} /></label>
     {mode === "local" && <label className="lbl">{t("参数（每行一个）")}<textarea className="field" value={args} onChange={(event) => setArgs(event.target.value)} /></label>}
     <label className="lbl">{mode === "remote" ? t("请求头（每行名称=值）") : t("环境变量（每行名称=值）")}<textarea className="field" value={entries} onChange={(event) => setEntries(event.target.value)} /></label>

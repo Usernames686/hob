@@ -28,7 +28,6 @@ import { providerApiShortLabel } from "./providers/protocol-presets.ts";
 export function DesktopOnboarding() {
   const s = useApp();
   const manualOpen = useManualDesktopOnboarding();
-  const [autoOpen, setAutoOpen] = useState(false);
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const [env, setEnv] = useState<DesktopEnvironment | null>(null);
   const prefs = useDesktopPrefs();
@@ -47,16 +46,7 @@ export function DesktopOnboarding() {
   const [saveFailed, setSaveFailed] = useState(false);
 
   const bridge = desktopPrefsBridge();
-  const visible = Boolean(bridge) && ((autoOpen && !prefs?.onboardingDone) || manualOpen);
-
-  useEffect(() => {
-    if (!bridge || s.phase !== "ready" || prefs?.onboardingDone !== false) return;
-    let active = true;
-    void loadProviders().then(prov => {
-      if (active && prov.ok && !prov.view.providers.length) setAutoOpen(true);
-    });
-    return () => { active = false; };
-  }, [bridge, s.phase, prefs?.onboardingDone]);
+  const visible = Boolean(bridge) && (manualOpen || (s.phase === "ready" && prefs?.onboardingDone === false));
 
   // 手动重新打开引导时刷新状态并回到第 1 步
   useEffect(() => {
@@ -166,7 +156,6 @@ export function DesktopOnboarding() {
         }
       }
       syncDesktopPrefs(await bridge.setPrefs({ onboardingDone: true }));
-      setAutoOpen(false);
       closeDesktopOnboarding();
     } catch {
       setSaveFailed(true);

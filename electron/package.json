@@ -1,7 +1,7 @@
 {
   "name": "hob-desktop",
   "productName": "Hob",
-  "version": "1.21.0",
+  "version": "1.21.1",
   "hobReleaseRepo": "Usernames686/hob",
   "description": "Hob for macOS",
   "author": "Hob contributors",

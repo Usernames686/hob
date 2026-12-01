@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { Icon } from "../icons.tsx";
 import { useLeave } from "../motion.ts";
+import { positionPopup, revealOption, watchPopup } from "./popup-position.ts";
 
 type Option = { value: string; label: string; meta?: string; disabled?: boolean; icon?: ReactNode };
 
@@ -13,30 +14,26 @@ export function Select({ value, onChange, options, disabled, className, title, d
   const [open, setOpen] = useState(false);
   const leave = useLeave(open, 165);
   const [active, setActive] = useState(-1);
-  const [position, setPosition] = useState<React.CSSProperties>({ visibility: "hidden" });
+  const hasMeta = options.some((option) => Boolean(option.meta));
   const close = () => { setOpen(false); trigger.current?.focus(); };
   const show = () => {
     const selected = options.findIndex((option) => option.value === value && !option.disabled);
     setActive(selected >= 0 ? selected : options.findIndex((option) => !option.disabled));
-    setPosition({ visibility: "hidden" });
     setOpen(true);
   };
   useLayoutEffect(() => {
-    if (!open || !leave.mounted || !trigger.current || !popup.current) return;
-    const rect = trigger.current.getBoundingClientRect();
-    // 选项的字和按钮上的字左边对齐：减去按钮内边距，补上列表外框和选项的内边距
-    const inset = parseFloat(getComputedStyle(trigger.current).paddingLeft) || 0;
-    const shift = (parseFloat(getComputedStyle(popup.current).paddingLeft) || 0) + (popup.current.clientLeft || 0) + (parseFloat(getComputedStyle(popup.current.querySelector('[role="option"]') ?? popup.current).paddingLeft) || 0) - inset;
-    const hasMeta = options.some((option) => Boolean(option.meta));
-    const width = Math.min(window.innerWidth - 16, Math.max(rect.width + shift * 2, popup.current.offsetWidth, minPopupWidth, hasMeta ? 280 : 0));
-    const height = Math.min(popup.current.scrollHeight, window.innerHeight - 16);
-    const below = window.innerHeight - rect.bottom - 8;
-    const above = rect.top - 8;
-    const up = below < height && above > below;
-    const maxHeight = Math.max(0, up ? above : below);
-    const preferredLeft = align === "right" ? rect.right - width : rect.left - shift;
-    setPosition({ left: Math.max(8, Math.min(preferredLeft, window.innerWidth - width - 8)), top: up ? Math.max(8, rect.top - Math.min(height, maxHeight) - 4) : rect.bottom + 4, width, maxHeight });
-  }, [open, leave.mounted, options.length, align, minPopupWidth]);
+    const button = trigger.current, box = popup.current;
+    if (!open || !button || !box) return;
+    return watchPopup(box, () => {
+      // 选项文字与触发按钮的文字对齐。
+      const padding = (el: Element) => parseFloat(getComputedStyle(el).paddingLeft) || 0;
+      const option = box.querySelector('[role="option"]');
+      const shift = padding(box) + box.clientLeft + (option ? padding(option) : 0) - padding(button);
+      const minWidth = Math.max(button.offsetWidth + shift * 2, minPopupWidth, hasMeta ? 280 : 0);
+      box.style.minWidth = `min(${minWidth}px, calc(100vw - 16px))`;
+      positionPopup(box, button, align, shift);
+    }, button);
+  }, [open, align, minPopupWidth, hasMeta]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) close(); };
@@ -49,25 +46,15 @@ export function Select({ value, onChange, options, disabled, className, title, d
     };
     document.addEventListener("pointerdown", outside);
     window.addEventListener("keydown", onEscape, true);
-    window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", dismiss, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
       window.removeEventListener("keydown", onEscape, true);
-      window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", dismiss, true);
     };
   }, [open]);
   useEffect(() => {
-    if (!open || active < 0 || !popup.current) return;
-    const box = popup.current;
-    const item = box.querySelectorAll<HTMLElement>('[role="option"]')[active];
-    if (!item) return;
-    // 只滚弹层自身，避免 scrollIntoView 连带滚外层容器导致 scroll 监听器误关下拉
-    const top = item.offsetTop;
-    const bottom = top + item.offsetHeight;
-    if (top < box.scrollTop) box.scrollTop = top;
-    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+    if (open) revealOption(popup.current, active);
   }, [open, active]);
   const move = (direction: number, start = active) => {
     for (let i = start + direction; i >= 0 && i < options.length; i += direction) if (!options[i].disabled) { setActive(i); break; }
@@ -85,6 +72,6 @@ export function Select({ value, onChange, options, disabled, className, title, d
       else if (event.key === "End") { event.preventDefault(); move(-1, options.length); }
       else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(active); }
     }}><span className="select-value">{displayIcon !== undefined ? displayIcon : selected?.icon}<span>{displayLabel !== undefined ? displayLabel : selected?.label ?? ""}</span></span><Icon name="down" size={14} /></button>
-    {leave.mounted && createPortal(<div ref={popup} className={`amenu select-popup${leave.leaving ? " leaving" : ""}`} style={position} role="listbox" aria-label={label} onScroll={(event) => event.stopPropagation()}>{options.map((option, index) => <button key={`${option.value}-${index}`} type="button" role="option" aria-selected={option.value === value} disabled={option.disabled} className={index === active ? "sel" : ""} onMouseEnter={() => !option.disabled && setActive(index)} onClick={() => choose(index)}><span className="select-value">{option.icon}<span>{option.label}</span></span>{option.meta ? <span className="select-meta">{option.meta}</span> : null}{option.value === value && <Icon name="check" size={15} />}</button>)}</div>, document.body)}
+    {leave.mounted && createPortal(<div ref={popup} className={`amenu select-popup${leave.leaving ? " leaving" : ""}`} role="listbox" aria-label={label} onScroll={(event) => event.stopPropagation()}>{options.map((option, index) => <button key={`${option.value}-${index}`} type="button" role="option" aria-selected={option.value === value} disabled={option.disabled} className={index === active ? "sel" : ""} onMouseEnter={() => !option.disabled && setActive(index)} onClick={() => choose(index)}><span className="select-value">{option.icon}<span>{option.label}</span></span>{option.meta ? <span className="select-meta">{option.meta}</span> : null}{option.value === value && <Icon name="check" size={15} />}</button>)}</div>, document.body)}
   </>;
 }

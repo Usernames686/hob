@@ -105,4 +105,25 @@ describe("工具调用时限", () => {
     expect(receivedSignal).toBe(signal);
     expect(result.content).toEqual([{ type: "text", text: "完成" }]);
   });
+
+  it("主对话 bash 有硬超时上限，显式传超大 timeout 仍按上限中止并引导转 start_job", async () => {
+    const tool = limitToolCalls([createBashTool(process.cwd())], () => 600_000, { bashMaxMs: 120 })[0];
+    expect(tool.parameters.properties.timeout.description).toContain("start_job");
+    expect(tool.parameters.properties.timeout.description).not.toContain("填够时间");
+    const result = await tool.execute("id", { command: "printf partial; sleep 2", timeout: 330 }, undefined, undefined, undefined as never);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toEqual({ type: "text", text: "partial" });
+    expect((result.content[1] as { text: string }).text).toContain("start_job");
+    expect((result.content[1] as { text: string }).text).toContain("nohup");
+  }, 5000);
+
+  it("主对话 bash 硬上限只约束 bash，不缩短其他工具的超时", async () => {
+    const search = fixture("search", async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { content: [{ type: "text", text: "ok" }], details: undefined };
+    });
+    const result = await limitToolCalls([search], () => 500, { bashMaxMs: 20 })[0].execute("id", {}, undefined, undefined, {} as never);
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+  });
 });

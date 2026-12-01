@@ -67,7 +67,7 @@ export interface OpenSessionOptions {
     now?: () => number;
   };
   /** 工具和模型各自的无响应时限；每次调用时读取当前设置。 */
-  stall?: { milliseconds: () => number; onRetry: () => void };
+  stall?: { milliseconds: () => number; bashMaxMs?: number; onRetry: () => void };
 }
 
 export interface OpenedSession {
@@ -500,7 +500,9 @@ export class PiHost {
       const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools")!;
       Object.defineProperty(agentState, "tools", {
         ...descriptor,
-        set(tools) { descriptor.set!.call(agentState, limitToolCalls(tools, stall.milliseconds)); },
+        set(tools) {
+          descriptor.set!.call(agentState, limitToolCalls(tools, stall.milliseconds, stall.bashMaxMs ? { bashMaxMs: stall.bashMaxMs } : undefined));
+        },
       });
       agentState.tools = agentState.tools;
       const originalStream = session.agent.streamFunction;

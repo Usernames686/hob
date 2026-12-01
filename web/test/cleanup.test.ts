@@ -68,6 +68,41 @@ describe("前端失败路径", () => {
     expect(await page.locator(".panelwrap .sidebar-card").count()).toBeGreaterThan(0);
   }, BROWSER_TEST_TIMEOUT);
 
+  it("首页宽页的左边界可拖到 290px，切成抽屉后仍可键盘微调及恢复默认", async () => {
+    const tab = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    try {
+      await tab.goto(`${base}/?mock=1&lang=zh-CN`);
+      const prompt = tab.getByRole("button", { name: "暂不开启" });
+      if (await prompt.isVisible()) await prompt.click();
+      await tab.locator('.sidestack button[title="首页"]').click();
+      await tab.locator(".sidestack button.more").filter({ hasText: "全部" }).last().click();
+      const panel = tab.locator(".panelwrap.wide.page");
+      const handle = panel.getByRole("separator");
+      const width = () => panel.evaluate(el => el.offsetWidth);
+      const drag = async (delta: number) => {
+        const edge = (await handle.boundingBox())!;
+        // 左边缘内 1px 也必须命中手柄。
+        await tab.mouse.move(edge.x + 1, edge.y + edge.height / 2);
+        await tab.mouse.down();
+        await tab.mouse.move(edge.x + delta, edge.y + edge.height / 2);
+        await tab.mouse.up();
+      };
+      await expect.poll(width).toBe(640);
+      await drag(550);
+      await expect.poll(width).toBe(290);
+      expect(await panel.locator(".panel-layer").last().evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await handle.press("ArrowLeft");
+      await expect.poll(width).toBe(306);
+      await drag(-1000);
+      await expect.poll(width).toBe(724); // 1440 - 296 左栏 - 420 对话区
+      await tab.setViewportSize({ width: 900, height: 680 });
+      await handle.press("ArrowRight");
+      await expect.poll(width).toBe(708);
+      await handle.dblclick();
+      await expect.poll(width).toBe(560);
+    } finally { await tab.close(); }
+  }, BROWSER_TEST_TIMEOUT);
+
   it("右栏各页只显示一个收起按钮，收起展开后回到首页", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const go = async (query: string) => {

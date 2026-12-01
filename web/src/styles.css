@@ -99,6 +99,12 @@
 .sidebar-info > button > span { grid-area: title; min-width: 0; font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-info > button > b { grid-area: chev; font-size: 13px; opacity: 0.65; }
 .sidebar-info > button > small { grid-area: sub; font-size: 11.5px; color: var(--text2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-info > button:not(:has(> b)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "ic title" "sub sub";
+  column-gap: 6px;
+  padding-inline: 10px;
+}
 .sidebar-info > button:last-child:nth-child(odd) {
   grid-column: 1 / -1;
   display: flex;
@@ -190,7 +196,6 @@
 .knowledge-row:hover .knowledge-dots, .knowledge-category:hover .knowledge-dots, .knowledge-category:focus-within .knowledge-dots, .knowledge-category.menu-open .knowledge-dots, .knowledge-dots:focus-visible { opacity: 1; }
 .knowledge-category:hover .knowledge-count, .knowledge-category:focus-within .knowledge-count, .knowledge-category.menu-open .knowledge-count { visibility: hidden; }
 .category-dots { position: absolute; right: 0; top: 5px; }
-.amenu.knowledge-popup { max-height: calc(100vh - 16px); overflow-y: auto; }
 .knowledge-popup a, .knowledge-popup label { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 7px; color: var(--text); text-align: left; text-decoration: none; font-size: 13.5px; }
 .knowledge-popup input[type="checkbox"] { accent-color: var(--text); }
 @media (hover: hover) { .knowledge-popup a:hover, .knowledge-popup label:hover { background: var(--field); } }
@@ -3310,7 +3315,7 @@ html:lang(en) .screen .v {
 .artifact-editor { padding: 14px var(--sidebar-inset); display: flex; flex-direction: column; gap: 14px; }
 .artifact-editor .field { background: var(--bg); border: 0.5px solid var(--line); }
 .artifact-field { display: flex; flex-direction: column; gap: 6px; }
-.artifact-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.artifact-label-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .artifact-label { font-size: 12.5px; font-weight: 500; color: var(--text2); }
 .artifact-editor-meta { display: inline-flex; align-items: center; gap: 8px; }
 .artifact-mode-tabs { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--bg); border: 0.5px solid var(--line); gap: 2px; }
@@ -5076,8 +5081,9 @@ html:lang(en) .screen .v {
 }
 @keyframes swipe-pop { 50% { transform: scale(1.12); } }
 
-/* 右栏宽度只跟根页走：收起、云桌面展开、文件全宽。常态下支持拖拽调宽（--panel-w） */
+/* 普通右栏、宽页与云桌面各自记住拖拽宽度，实际宽度受当前窗口约束。 */
 .panelwrap {
+  --wide-max: min(820px, calc(100vw - var(--side-gap) - 420px));
   position: relative;
   width: var(--panel-w, 336px);
   flex: none;
@@ -5086,19 +5092,27 @@ html:lang(en) .screen .v {
   box-shadow: -1px 0 var(--line);
   transition: width var(--t-slow) var(--ease-in);
 }
+.panelwrap:not(.off):not(.full) {
+  min-width: var(--panel-min, 290px);
+  max-width: var(--panel-max, 460px);
+}
 .panelwrap.off {
   width: 0;
   box-shadow: none;
 }
-.panelwrap.wide { width: min(640px, 48vw); }
-/* 专注画面给对话留 420px，并给标题和任务行预留高度。 */
-/* 云桌面展开：默认 720px，用户可以拖（--desk-w）；最宽给对话区留 420px，也不超过画面按 16:10 放满高度时的宽度 */
-.panelwrap.wide.focus { width: max(360px, min(var(--desk-w, 720px), calc(100vw - var(--side-gap, 296px) - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
-.panelwrap.resizing { transition: none; }
+.panelwrap.wide { --panel-max: none; width: min(640px, 48vw); }
+.panelwrap.wide.focus {
+  --panel-min: 360px;
+  --panel-max: max(360px, min(calc(100vw - var(--side-gap) - 420px), calc((100vh - 110px) * 1.6 + 32px)));
+  width: var(--desk-w, 720px);
+}
+.panelwrap.wide.page { --panel-max: var(--wide-max); width: var(--wide-w, var(--wide-default, 640px)); }
+.panelwrap.resizing, .panelwrap:has(> .panel-resize:focus-visible) { transition: none; }
 .panelwrap.resizing * { user-select: none; }
-.panel-resize { position: absolute; top: 0; bottom: 0; left: -4px; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; }
-.panel-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background var(--t-fast); }
-.panel-resize:hover::after, .panelwrap.resizing .panel-resize::after { background: var(--accent); }
+/* 热区全部位于面板内，浮卡和抽屉裁切子页面动画时仍可抓住整条边。 */
+.panel-resize { position: absolute; inset: 0 auto 0 0; z-index: 5; width: 10px; cursor: col-resize; touch-action: none; }
+.panel-resize::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: transparent; transition: background var(--t-fast); }
+.panel-resize:hover::after, .panel-resize:focus-visible::after, .panelwrap.resizing .panel-resize::after { background: var(--accent); }
 .desktop-focus { padding: 0; scrollbar-gutter: auto; }
 .desktop-focus .pbody { padding: 0; min-height: 100%; display: flex; flex-direction: column; }
 /* 右栏展开看云桌面：标题行在顶上，屏幕和任务行在下面的空间里垂直居中 */
@@ -5115,21 +5129,15 @@ html:lang(en) .screen .v {
 .focus-job span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .focus-job small { white-space: nowrap; }
 .side-expand { position: absolute; left: 16px; top: 12px; pointer-events: auto; }
-/* 任务、文件打开时的宽度：给左栏和对话区（至少 420）留够，剩下的给右栏，360 到 640 之间 */
-.panelwrap.wide.page { width: clamp(360px, calc(100vw - var(--side-gap, 296px) - 420px), 640px); }
 .panelwrap.full { flex: 1; width: auto; min-width: 0; }
 .app.preview-full > .chat { display: none; }
 /* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页滑出去。
    宽页（任务、文件）打开时右栏自己变宽（.panelwrap.wide），对话区跟着变窄。根页的吸顶标题只在根页内叠放。 */
-.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 3; width: max(100%, 360px); animation: layer-in var(--t-slow) var(--ease-in); }
-.panel-layer.wide { width: 100%; }
+.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 3; width: 100%; animation: layer-in var(--t-slow) var(--ease-in); }
 .panel-layer.instant:not(.leaving) { animation: none; }
-.panelwrap.off .panel-layer { box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
+.panelwrap.off .panel-layer { width: var(--panel-w, 336px); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 /* 回首页时右栏宽度收到 0，滑出去的任务、文件页保持原来的宽度：跟着变窄的话，长任务的全文每帧都要重新排版 */
-.panelwrap.off .panel-layer.wide { width: clamp(360px, calc(100vw - var(--side-gap, 296px) - 420px), 640px); }
-@media (min-width: 768px) and (max-width: 1040px) {
-  .panelwrap:not(.off):not(.full):not(.wide) { width: clamp(280px, 34vw, 360px); }
-}
+.panelwrap.off .panel-layer.wide { width: clamp(290px, var(--wide-w, var(--wide-default, 640px)), var(--wide-max)); }
 .panel-layer.leaving, .mlayer.leaving { animation: layer-out var(--t-mid) var(--ease-out) forwards; }
 /* 滑出去的层不接点击：盖一层透明的，不用 pointer-events（它会往下继承，长任务几千个节点都得重算样式） */
 .panel-layer.leaving::after, .mlayer.leaving::after { content: ""; position: absolute; inset: 0; z-index: 10; }
@@ -5174,21 +5182,23 @@ html:lang(en) .screen .v {
     backdrop-filter: blur(4px);
     animation: enter-fade var(--t-fast) var(--ease-in);
   }
+  .panelwrap {
+    width: var(--panel-w, 360px);
+    --wide-default: 560px;
+    --wide-max: min(820px, 86vw);
+  }
   .panelwrap:not(.off):not(.full) {
     position: fixed;
     top: 0;
     right: 0;
     bottom: 0;
     z-index: 26;
-    width: min(360px, 82vw);
     border-radius: 20px 0 0 20px;
     overflow: hidden;
     box-shadow: -18px 0 48px rgba(0, 0, 0, 0.16);
   }
-  .panelwrap.wide:not(.off):not(.full),
-  .panelwrap.wide.page:not(.off):not(.full) {
-    width: min(560px, 86vw);
-  }
+  .panelwrap.wide { width: 560px; }
+  .panelwrap.wide.focus { --panel-max: 86vw; width: var(--desk-w, 560px); }
   .panelwrap:not(.off):not(.full) > .panel {
     width: 100%;
   }
@@ -5748,10 +5758,17 @@ button:not(:disabled):active {
   max-height: 240px;
   overflow-y: auto;
 }
+.amenu, .mention-pop, .plugin-login-menu {
+  max-width: calc(100vw - 16px);
+  max-height: var(--popup-space, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .amenu {
+  width: max-content;
   position: fixed;
   z-index: 50;
-  min-width: 164px;
+  min-width: min(164px, calc(100vw - 16px));
 }
 .tzlist button,
 .amenu button {
@@ -5787,7 +5804,7 @@ button:not(:disabled):active {
 .amenu-note { padding: 6px 10px 4px; border-top: 1px solid var(--line); margin-top: 4px; font-size: 11.5px; color: var(--text3); max-width: 220px; line-height: 1.4; }
 /* 卡片里的下拉就是卡片里的一行：不再套一层底色，字和别的输入框对齐 */
 .sidebar-card-group > .select-trigger { width: 100%; height: 32px; padding: 0; background: transparent; box-shadow: none; }
-.select-popup { z-index: 1301; background: var(--glass-bg); overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
+.select-popup { z-index: 1301; background: var(--glass-bg); min-width: 0; }
 .select-popup button { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 11px; font-size: 14px; }
 .select-popup button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .select-popup button > svg { flex: none; color: var(--accent); }
@@ -6800,7 +6817,12 @@ button.screen,
 
 
 /* 任务详情在桌面主界面占右栏；设置页覆盖，手机整页。 */
-.jd-embedded { height: 100%; }
+.jd-embedded { height: 100%; container-type: inline-size; }
+@container (max-width: 360px) {
+  .jd-embedded .jdhead { height: auto; min-height: 52px; padding-block: 6px; flex-wrap: wrap; }
+  .jd-embedded .jdhead .t { flex-basis: max-content; }
+  .jd-embedded .jdbody { padding-inline: 14px; }
+}
 .jd-overlay {
   position: fixed;
   inset: 0;
@@ -6850,6 +6872,7 @@ button.screen,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 18px 24px 28px;
 }
 .jd-title {
@@ -7308,6 +7331,7 @@ button.screen,
 }
 .jd-filters {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
@@ -8920,6 +8944,11 @@ button.screen,
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+  position: sticky;
+  bottom: -20px;
+  margin-inline: -20px;
+  padding: 12px 20px 20px;
+  background: linear-gradient(transparent, var(--card) 26%);
 }
 
 .assistant-create {
@@ -9877,7 +9906,7 @@ button.screen,
   font-variant-numeric: tabular-nums;
 }
 /* 输入框加号的菜单：和输入框同一种磨砂底，大圆角；每行左边一个圆形图标底，模型一行右边写当前模型，点进去是模型列表 */
-.plus-menu { position: fixed; z-index: 50; width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: 10px; border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.7); backdrop-filter: blur(40px) saturate(1.7); box-shadow: inset 0 1px 0 var(--surface-sheen), 0 0 0 0.5px var(--line), 0 18px 50px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-spring); }
+.plus-menu { position: fixed; z-index: 50; width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(var(--popup-space, 70vh), 70vh, 520px); overflow-y: auto; overscroll-behavior: contain; padding: 10px; border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.7); backdrop-filter: blur(40px) saturate(1.7); box-shadow: inset 0 1px 0 var(--surface-sheen), 0 0 0 0.5px var(--line), 0 18px 50px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-spring); }
 .plus-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 12px 6px 6px; border-radius: 18px; background: transparent; color: var(--text); font-size: 15px; text-align: left; }
 .plus-menu button[role="menuitemradio"] { padding-left: 14px; }
 .plus-menu button > span:not(.pm-ic) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -9999,7 +10028,7 @@ button.screen,
 .hc-select-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
 .hc-select-button .i { color: var(--text2); }
 .hc-select-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hc-card-menu { min-width: 180px; }
+.hc-card-menu { min-width: min(180px, calc(100vw - 16px)); }
 .hc-card-menu button { display: flex; align-items: center; gap: 7px; }
 .hc-card-menu button.selected { font-weight: 600; }
 .hc-menu-empty { width: 14px; }

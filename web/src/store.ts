@@ -363,13 +363,20 @@ export function saveSideWidth(width: number | null) {
   saveUi({ sideWidth: width === null ? null : clampSideWidth(width) });
 }
 
-export function loadPanelWidth(): number | undefined {
-  const width = loadUi().panelWidth;
-  return typeof width === "number" && width >= 290 && width <= 460 ? width : undefined;
+const panelWidths = {
+  normal: { key: "panelWidth", max: 460 },
+  wide: { key: "widePanelWidth", max: 820 },
+} as const;
+
+export function loadPanelWidth(kind: keyof typeof panelWidths = "normal"): number | undefined {
+  const { key, max } = panelWidths[kind];
+  const width = loadUi()[key];
+  return typeof width === "number" && width >= 290 && width <= max ? Math.round(width) : undefined;
 }
 
-export function savePanelWidth(width: number | null) {
-  saveUi({ panelWidth: width === null ? null : Math.round(Math.min(460, Math.max(290, width))) });
+export function savePanelWidth(width: number | null, kind: keyof typeof panelWidths = "normal") {
+  const { key, max } = panelWidths[kind];
+  saveUi({ [key]: width === null ? null : Math.round(Math.min(max, Math.max(290, width))) });
 }
 /** 这台页面客户端的标识：上报可见性；SSE 断了服务端就把这台当不可见。 */
 const CLIENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -528,7 +535,7 @@ function initial(ui?: MockSceneUi): State {
     livePages: {},
     steps: {},
     worklog: null,
-    collapsed: false,
+    collapsed: typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 1080,
     sideCollapsed: loadSideCollapsed(),
     nowWide: false,
     theme: storedTheme() ?? "system",

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  phase: "ready", page: "main", mobile: "chat", sel: "hob", sheet: false,
+  phase: "ready", page: "main", mobile: "chat", sel: "hob" as string | null, sheet: false,
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
   livePages: {}, collapsed: true, nowWide: false,
   notice: null, updateReady: false, offline: null,
@@ -23,6 +23,7 @@ vi.mock("./store.ts", () => ({
   clearNotice: vi.fn(), start: vi.fn(), tick: vi.fn(), openKnowledge: vi.fn(), closeKnowledge: vi.fn(), jumpToItem: vi.fn(), loadKnowledge: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(), setKnowledgeFilter: vi.fn(),
 }));
 vi.mock("./components/Sidebar.tsx", () => ({ Sidebar: () => <aside className="side" /> }));
+vi.mock("./components/Home.tsx", () => ({ Home: () => <main /> }));
 vi.mock("./components/Chat.tsx", () => ({ Chat: () => <main className="chat"><input defaultValue="草稿" /></main>, ChatPage: () => null }));
 vi.mock("./components/CommandPalette.tsx", () => ({ CommandPalette: () => null }));
 vi.mock("./components/Panel.tsx", () => ({ Panel: () => <div>右栏</div> }));
@@ -41,6 +42,7 @@ import { backPanel } from "./store.ts";
 describe("桌面文件预览", () => {
   beforeEach(() => {
     vi.stubGlobal("window", { innerWidth: 1440 });
+    state.sel = "hob";
     state.page = "main";
     state.panelStack = [{ kind: "file", path: "/mock/page.html", full: false }];
   });
@@ -48,12 +50,14 @@ describe("桌面文件预览", () => {
   it("右栏收起时也展开成侧边栏，把对话区挤窄；全宽保留聊天组件", () => {
     let html = renderToStaticMarkup(<App />);
     expect(html).toContain('class="panelwrap wide page"');
+    expect(html).toContain('class="panel-resize" role="separator" tabindex="0"');
     expect(html).toContain('<div class="panel-layer wide"><div class="fp-embedded">');
     expect(html).not.toContain("fpwrap");
     state.panelStack[0]!.full = true;
     html = renderToStaticMarkup(<App />);
     expect(html).toContain('class="app preview-full"');
     expect(html).toContain('class="panelwrap full"');
+    expect(html).not.toContain('class="panel-resize"');
     expect(html).toContain('value="草稿"');
   });
 
@@ -73,6 +77,14 @@ describe("桌面文件预览", () => {
     html = renderToStaticMarkup(<App />);
     expect(html).not.toContain('class="side"');
     expect(html).toContain('class="knowledge-preview"><div class="fp-embedded"');
+  });
+
+  it("从首页打开宽页也可以调整宽度", () => {
+    state.sel = null;
+    for (const kind of ["file", "jobs", "job", "artifact"]) {
+      state.panelStack = [{ kind, path: "/mock/page.html" }];
+      expect(renderToStaticMarkup(<App />)).toContain('class="panel-resize"');
+    }
   });
 
   it("收起根页时仍可打开任务", () => {
