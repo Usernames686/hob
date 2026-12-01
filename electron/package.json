@@ -1,9 +1,9 @@
 {
   "name": "hob-desktop",
   "productName": "Hob",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "hobReleaseRepo": "Usernames686/hob",
-  "description": "Hob for macOS",
+  "description": "Hob for macOS and Windows",
   "author": "Hob contributors",
   "private": true,
   "main": "dist/main.cjs",
@@ -15,7 +15,8 @@
     "dev": "npm run icons && npm run compile && electron .",
     "test": "npm --prefix .. test -- electron/test/updater.test.ts",
     "build": "npm run icons && npm run compile && electron-builder --mac dmg zip --arm64 --publish never",
-    "postbuild": "node scripts/checksums.mjs"
+    "postbuild": "node scripts/checksums.mjs",
+    "build:win": "npm run icons && npm run compile && electron-builder --win nsis --x64 --publish never && node scripts/checksums.mjs --platform win"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

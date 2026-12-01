@@ -11177,9 +11177,9 @@ html.macos-app .side-collapsed .side-expand { left: 76px; }
 html.macos-app :is(button, a, input, textarea, select, summary, label, [role="button"], [tabindex], [contenteditable="true"]) {
   -webkit-app-region: no-drag;
 }
-html.macos-app .desktop-directory { display: flex; align-items: center; gap: 6px; }
-html.macos-app .desktop-directory input { flex: 1; min-width: 0; }
-html.macos-app .desktop-directory button { flex-shrink: 0; }
+html.desktop-app .desktop-directory { display: flex; align-items: center; gap: 6px; }
+html.desktop-app .desktop-directory input { flex: 1; min-width: 0; }
+html.desktop-app .desktop-directory button { flex-shrink: 0; }
 
 
 /* 11. 模型服务统一工作台（Model Services Workbench） */

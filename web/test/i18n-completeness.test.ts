@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { EN } from "../../shared/i18n-en.ts";
@@ -110,7 +110,7 @@ function untranslated(file: string): string[] {
     else if (ts.isTemplateExpression(node)) text = [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join("…");
     if (!text || !isChinese(text) || text in KEEP_CHINESE) return;
     // 厂商识别表里的中文是用户输入的匹配关键词，并非界面文字。
-    if (file.endsWith("/brand-recognition.ts") && ["通义", "智谱", "豆包", "字节跳动", "硅基流动"].includes(text)) return;
+    if (basename(file) === "brand-recognition.ts" && ["通义", "智谱", "豆包", "字节跳动", "硅基流动"].includes(text)) return;
     if (isTCall(node.parent) && node.parent.arguments[0] === node) return;
     // import 路径、对象键这类不显示的，AST 上也是字符串，按位置跳过
     if (ts.isImportDeclaration(node.parent) || ts.isPropertyAssignment(node.parent) && node.parent.name === node) return;
@@ -130,11 +130,11 @@ function topLevelT(file: string): number {
   return count;
 }
 
-const translatedFiles = () => sourceFiles(join(root, "web/src")).map((file) => relative(root, file)).filter((path) => !pendingFiles.includes(path) && !DYNAMIC_FILES.includes(path) && !path.startsWith("web/src/i18n/"));
+const translatedFiles = () => sourceFiles(join(root, "web/src")).map((file) => relative(root, file).split(sep).join("/")).filter((path) => !pendingFiles.includes(path) && !DYNAMIC_FILES.includes(path) && !path.startsWith("web/src/i18n/"));
 
 describe("translation completeness", () => {
   it("has an English entry for every literal t key and no orphaned entry", () => {
-    const files = [...sourceFiles(join(root, "web/src")), ...sourceFiles(join(root, "server/src")), ...sourceFiles(join(root, "shared"))].filter((file) => !file.endsWith("/i18n.ts") && !file.endsWith("/i18n-en.ts"));
+    const files = [...sourceFiles(join(root, "web/src")), ...sourceFiles(join(root, "server/src")), ...sourceFiles(join(root, "shared"))].filter((file) => !["i18n.ts", "i18n-en.ts"].includes(basename(file)));
     const dynamicFiles = DYNAMIC_FILES.map((path) => join(root, path));
     const used = new Set([...files.flatMap(tKeyCalls), ...dynamicFiles.flatMap(stringLiterals).filter((key) => key in EN)]);
     expect([...used].filter((key) => !(key in EN)), "missing English entries").toEqual([]);

@@ -12,6 +12,7 @@ export interface DesktopPrefs {
 }
 
 export interface DesktopEnvironment {
+  platform: "darwin" | "win32" | "other";
   inApplications: boolean;
   canMoveToApplications: boolean;
   notificationsSupported: boolean;
@@ -27,7 +28,7 @@ interface UpdateRelease {
   releaseNotes: string;
   publishedAt?: string;
   assetName: string;
-  installMode: "hot" | "inplace" | "dmg";
+  installMode: "hot" | "inplace" | "dmg" | "installer";
 }
 
 export type DesktopUpdateState = { currentVersion: string; repo: string } & (

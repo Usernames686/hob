@@ -16,7 +16,7 @@ function stable(value) {
   return value;
 }
 
-export function computeShellCompat(root = repoRoot) {
+export function computeShellCompat(root = repoRoot, platform = process.platform) {
   const rootPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const rootLock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
   const electronPkg = JSON.parse(readFileSync(join(root, "electron/package.json"), "utf8"));
@@ -29,6 +29,8 @@ export function computeShellCompat(root = repoRoot) {
   }
 
   const hash = createHash("sha256");
+  // macOS 1.22.0 matches any *-runtime-<compat>.zip, including the Windows filename.
+  if (platform === "win32") hash.update("win-x64\n");
   hash.update(JSON.stringify(stable({
     dependencies: rootPkg.dependencies ?? {},
     overrides: rootPkg.overrides ?? {},
@@ -52,6 +54,6 @@ export const RUNTIME_BUNDLE_PATHS = [
   "electron/dist/backend.mjs",
 ];
 
-export function runtimeBundleName(version, shellCompat) {
-  return `Hob-${version}-runtime-${shellCompat}.zip`;
+export function runtimeBundleName(version, shellCompat, platform = process.platform) {
+  return `Hob-${version}${platform === "win32" ? "-win-x64" : ""}-runtime-${shellCompat}.zip`;
 }

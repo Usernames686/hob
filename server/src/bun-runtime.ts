@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
 import type { PluginInstallProgress, PluginProviderSpec } from "../../shared/types.ts";
@@ -103,7 +104,7 @@ export function sanitizedBunEnv(
   }
   // 禁止 Bun 遥测与自动更新提示
   safe.DO_NOT_TRACK = "1";
-  safe.BUN_INSTALL_CACHE_DIR = join(safe.TMPDIR || safe.TEMP || "/tmp", "hob-bun-cache");
+  safe.BUN_INSTALL_CACHE_DIR = join(safe.TMPDIR || safe.TEMP || tmpdir(), "hob-bun-cache");
   return safe;
 }
 

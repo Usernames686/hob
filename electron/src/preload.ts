@@ -32,5 +32,8 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     onOpenAbout: callback => subscribe("hob:open-about", callback),
   };
   contextBridge.exposeInMainWorld("hobDesktop", bridge);
-  window.addEventListener("DOMContentLoaded", () => document.documentElement.classList.add("macos-app"), { once: true });
+  window.addEventListener("DOMContentLoaded", () => {
+    document.documentElement.classList.add("desktop-app");
+    if (process.platform === "darwin") document.documentElement.classList.add("macos-app");
+  }, { once: true });
 }

@@ -4,18 +4,19 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { accessSync, constants, createReadStream, createWriteStream, lstatSync, realpathSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { promisify } from "node:util";
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
-import { activateRuntimeBundle, clearActiveRuntime, pruneRuntimeUpdates } from "./runtime-override.ts";
+import { activateRuntimeBundle, clearActiveRuntime, isSafeZipEntry, pruneRuntimeUpdates } from "./runtime-override.ts";
+export { isSafeZipEntry };
 
 type Available = Extract<DesktopUpdateState, { status: "available" }>;
 type InstallMode = Available["installMode"];
 interface Asset { name: string; browser_download_url: string; size?: number }
-interface MacAsset { asset: Asset; installMode: InstallMode; sums: Asset }
+interface ReleaseAsset { asset: Asset; installMode: InstallMode; sums: Asset }
 interface Release {
   tag_name: string; prerelease?: boolean; draft?: boolean; body?: string;
   published_at?: string; assets: Asset[];
@@ -26,6 +27,7 @@ const DOWNLOAD_IDLE_MS = 60_000;
 interface UpdaterOptions {
   currentVersion: string; repo: string; userData: string; home: string;
   appBundlePath: string | null; isPackaged: boolean;
+  platform?: NodeJS.Platform;
   shellCompat?: string | null;
   bundledRuntimePath?: string;
   canHotUpdate?: () => boolean;
@@ -71,19 +73,25 @@ export function isAllowedDownloadUrl(raw: string): boolean {
     || url.hostname.endsWith(".githubusercontent.com");
 }
 
-export function selectMacAsset(assets: Asset[], installMode: "inplace" | "dmg", shellCompat?: string | null): MacAsset | null {
+export function selectReleaseAsset(assets: Asset[], installMode: Exclude<InstallMode, "hot">, shellCompat?: string | null, platform = process.platform): ReleaseAsset | null {
   const safe = assets.filter(a => typeof a?.name === "string" && /^[^./\\:\x00-\x1f\x7f][^/\\:\x00-\x1f\x7f]*$/.test(a.name));
   const find = (preferred: RegExp, fallback: RegExp) => safe.find(a => preferred.test(a.name)) ?? safe.find(a => fallback.test(a.name));
-  const hot = shellCompat && /^[0-9a-f]{12}$/.test(shellCompat)
-    ? safe.find(a => new RegExp(`^Hob-.+-runtime-${shellCompat}\\.zip$`, "i").test(a.name))
-    : undefined;
-  const zip = !hot && installMode === "inplace" && find(/^Hob-.+-arm64-mac\.zip$/i, /arm64.*\.zip$/i);
-  const asset = hot || zip || find(/^Hob-.+-arm64\.dmg$/i, /arm64.*\.dmg$/i);
+  const windows = platform === "win32";
+  const hotPattern = shellCompat && /^[0-9a-f]{12}$/.test(shellCompat)
+    ? new RegExp(`^Hob-\\d+\\.\\d+\\.\\d+${windows ? "-win-x64" : ""}-runtime-${shellCompat}\\.zip$`, "i") : null;
+  const hot = hotPattern && safe.find(a => hotPattern.test(a.name));
+  const zip = !windows && installMode === "inplace" && find(/^Hob-.+-arm64-mac\.zip$/i, /arm64.*\.zip$/i);
+  const full = windows
+    ? safe.find(a => /^Hob-\d+\.\d+\.\d+-win-x64-setup\.exe$/i.test(a.name))
+    : zip || find(/^Hob-.+-arm64\.dmg$/i, /arm64.*\.dmg$/i);
+  const asset = hot || full;
   if (!asset) return null;
   const sums = safe.find(a => a.name === "SHA256SUMS.txt");
   if (!sums) throw new Error("此版本缺少 SHA256SUMS.txt，无法校验更新包");
-  return { asset, installMode: hot ? "hot" : zip ? "inplace" : "dmg", sums };
+  return { asset, installMode: hot ? "hot" : windows ? "installer" : zip ? "inplace" : "dmg", sums };
 }
+
+export { selectReleaseAsset as selectMacAsset };
 
 export function resolveAppBundlePath(execPath: string): string | null {
   if (!isAbsolute(execPath)) return null;
@@ -224,10 +232,6 @@ async function findBundle(dir: string): Promise<string> {
   return bundles[0];
 }
 
-export function isSafeZipEntry(name: string) {
-  return !win32.isAbsolute(name) && !name.split(/[/\\]/).includes("..");
-}
-
 async function prepareReplacement(zip: string, target: string, updates: string, version: string) {
   const ts = Date.now();
   const staging = await mkdtemp(join(updates, `staging-${ts}-`));
@@ -270,7 +274,7 @@ export class DesktopUpdater {
   private readonly base: { currentVersion: string; repo: string };
   private readonly updates: string;
   private state: DesktopUpdateState;
-  private selection?: MacAsset;
+  private selection?: ReleaseAsset;
   private checking?: Promise<DesktopUpdateState>;
   private download?: { controller: AbortController; done: Promise<DesktopUpdateState> };
   private installing = false;
@@ -344,10 +348,11 @@ export class DesktopUpdater {
         return this.publish({ ...this.base, status: "up-to-date", latestVersion, checkedAt: new Date().toISOString() });
       }
       releaseUrl = `${releaseUrl}/tag/${encodeURIComponent(release.tag_name)}`;
-      const mode = canInstallInPlace(this.options.appBundlePath, this.options.isPackaged) ? "inplace" : "dmg";
+      const platform = this.options.platform ?? process.platform;
+      const mode = platform === "win32" ? "installer" : canInstallInPlace(this.options.appBundlePath, this.options.isPackaged) ? "inplace" : "dmg";
       const compat = this.options.shellCompat && (this.options.canHotUpdate?.() ?? true) ? this.options.shellCompat : null;
-      const pick = selectMacAsset(release.assets, mode, compat);
-      if (!pick) throw new Error("此版本没有可安装的 macOS arm64 更新包");
+      const pick = selectReleaseAsset(release.assets, mode, compat, platform);
+      if (!pick) throw new Error(platform === "win32" ? "此版本没有可安装的 Windows x64 更新包" : "此版本没有可安装的 macOS arm64 更新包");
       if (!isAllowedDownloadUrl(pick.asset.browser_download_url) || !isAllowedDownloadUrl(pick.sums.browser_download_url)) {
         throw new Error("更新地址不是受信任的 GitHub HTTPS 地址");
       }
@@ -382,7 +387,7 @@ export class DesktopUpdater {
     return this.download?.done ?? this.state;
   }
 
-  private async transfer(available: Available, pick: MacAsset, cancel: AbortSignal) {
+  private async transfer(available: Available, pick: ReleaseAsset, cancel: AbortSignal) {
     const { status: _status, assetSize, ...release } = available;
     let receivedBytes = 0, totalBytes = assetSize ?? 0, lastReport = 0;
     const started = performance.now();
@@ -466,9 +471,14 @@ export class DesktopUpdater {
         this.publish({ ...this.base, status: "up-to-date", latestVersion, checkedAt: new Date().toISOString() });
         return { ok: true };
       }
-      if (installMode === "dmg") {
+      if (installMode === "dmg" || installMode === "installer") {
         const error = await shell.openPath(downloadedPath);
-        return error ? { ok: false, error } : { ok: true };
+        if (error) return { ok: false, error };
+        if (installMode === "installer") {
+          handedOff = true;
+          this.options.onBeforeRestart();
+        }
+        return { ok: true };
       }
       const { appBundlePath, isPackaged } = this.options;
       if (!appBundlePath || !canInstallInPlace(appBundlePath, isPackaged)) throw new Error("当前应用位置无法就地更新");

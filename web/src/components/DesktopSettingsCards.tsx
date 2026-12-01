@@ -1,8 +1,8 @@
-// macOS 桌面端专属卡片：通用设置里的桌面偏好 + 关于页里的 GitHub Releases 一键同步更新。
+// 桌面端设置与 GitHub Releases 更新。
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { desktopPrefsBridge, desktopUpdateBridge, type DesktopEnvironment, type DesktopPrefs } from "../desktop-bridge.ts";
-import { openDesktopOnboarding, syncDesktopPrefs, useDesktopPrefs, useDesktopUpdate } from "../desktop-state.ts";
+import { desktopPrefsBridge, desktopUpdateBridge, type DesktopPrefs } from "../desktop-bridge.ts";
+import { openDesktopOnboarding, syncDesktopPrefs, useDesktopEnvironment, useDesktopPrefs, useDesktopUpdate } from "../desktop-state.ts";
 import { Icon } from "../icons.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -23,20 +23,17 @@ function fmtDate(iso?: string): string {
   return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
-/** 设置 → 通用设置（仅 macOS 桌面端显示）：开机自启、菜单栏驻留、权限入口与重新引导。 */
+/** 设置 → 通用设置 */
 export function DesktopGeneralCard() {
   const bridge = desktopPrefsBridge();
   const prefs = useDesktopPrefs();
-  const [env, setEnv] = useState<DesktopEnvironment | null>(null);
+  const [env, setEnv] = useDesktopEnvironment();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [moving, setMoving] = useState(false);
 
-  useEffect(() => {
-    if (!bridge) return;
-    void bridge.getEnvironment().then(setEnv).catch(() => {});
-  }, [bridge]);
-
-  if (!bridge) return null;
+  if (!bridge || !env) return null;
+  const windows = env.platform === "win32";
+  const closeLabel = windows ? t("关闭窗口时最小化到系统托盘") : t("关闭窗口时驻留菜单栏");
 
   const updatePref = async (patch: Partial<DesktopPrefs>) => {
     setMsg(null);
@@ -75,7 +72,7 @@ export function DesktopGeneralCard() {
 
   return (
     <Group>
-      <div className="lbl">{t("macOS 桌面端")}</div>
+      <div className="lbl">{windows ? t("Windows 桌面端") : t("macOS 桌面端")}</div>
       <div className="group-card settings-card">
         <div className="mline">
           <span className="k">{t("开机自动启动")}</span>
@@ -89,17 +86,17 @@ export function DesktopGeneralCard() {
           />
         </div>
         <div className="mline">
-          <span className="k">{t("关闭窗口时驻留菜单栏")}</span>
+          <span className="k">{closeLabel}</span>
           <button
             type="button"
             className={`tog${prefs?.closeToTray !== false ? "" : " off"}`}
-            aria-label={t("关闭窗口时驻留菜单栏")}
+            aria-label={closeLabel}
             aria-pressed={prefs?.closeToTray !== false}
             disabled={!prefs}
             onClick={() => void updatePref({ closeToTray: !(prefs?.closeToTray !== false) })}
           />
         </div>
-        {env?.canMoveToApplications ? (
+        {!windows && env.canMoveToApplications ? (
           <div className="mline">
             <span className="k">{t("移至「应用程序」文件夹")}</span>
             <button type="button" className="hob-btn" disabled={moving} onClick={() => void handleMove()}>
@@ -112,12 +109,12 @@ export function DesktopGeneralCard() {
         <button type="button" className="hob-btn" onClick={() => void handleTestNotify()}>
           {t("测试系统通知")}
         </button>
-        <button type="button" className="hob-btn" onClick={() => void bridge.openSystemPrivacy("all-files")}>
-          {t("磁盘访问权限")}
+        <button type="button" className="hob-btn" onClick={() => void bridge.openSystemPrivacy(windows ? "notifications" : "all-files")}>
+          {windows ? t("打开通知设置") : t("磁盘访问权限")}
         </button>
         {env?.homeDir ? (
           <button type="button" className="hob-btn" onClick={() => void bridge.revealPath(env.homeDir)}>
-            {t("在 Finder 打开数据目录")}
+            {windows ? t("在资源管理器中显示数据目录") : t("在 Finder 打开数据目录")}
           </button>
         ) : null}
         <button type="button" className="hob-btn" onClick={openDesktopOnboarding}>
@@ -125,12 +122,12 @@ export function DesktopGeneralCard() {
         </button>
       </div>
       {msg ? <div className={msg.ok ? "okline" : "badline"} role="status">{msg.text}</div> : null}
-      <div className="note">{t("关闭窗口驻留菜单栏后，后台任务仍会继续执行；可随时从顶部菜单栏图标重新打开或退出。")}</div>
+      <div className="note">{windows ? t("后台任务会继续运行，单击系统托盘图标可重新打开 Hob。") : t("关闭窗口驻留菜单栏后，后台任务仍会继续执行；可随时从顶部菜单栏图标重新打开或退出。")}</div>
     </Group>
   );
 }
 
-/** 设置 → 关于（仅 macOS 桌面端显示）：GitHub Releases 应用内检查、流式下载、SHA-256 校验与一键安装。 */
+/** 设置 → 关于 */
 export function DesktopUpdaterCard() {
   const bridge = desktopUpdateBridge();
   const state = useDesktopUpdate();
@@ -284,6 +281,8 @@ export function DesktopUpdaterCard() {
             <div className="note">{t("轻量热更新包，将仅重启内置服务并刷新页面，保留所有数据与系统权限。")}</div>
           ) : state.installMode === "dmg" ? (
             <div className="note">{t("当前运行目录不支持原地替换，点击后将打开 DMG 安装包，拖入「应用程序」覆盖即可。")}</div>
+          ) : state.installMode === "installer" ? (
+            <div className="note">{t("Hob 将退出，安装程序将覆盖更新当前版本，保留你的数据与配置。")}</div>
           ) : (
             <div className="note">{t("点击后将自动停止本地服务、替换应用并重新启动 Hob，你的数据与配置不受影响。")}</div>
           )}

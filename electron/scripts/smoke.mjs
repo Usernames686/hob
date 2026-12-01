@@ -69,7 +69,7 @@ try {
   await page.locator(".ob-backdrop").waitFor({ state: "detached", timeout: 10_000 });
   assert.equal((await page.evaluate(() => window.hobDesktop.getPrefs())).onboardingDone, true);
 
-  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items[0].submenu.items.find(i => i.accelerator === "Cmd+,").click());
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items[0].submenu.items.find(i => i.accelerator === "CmdOrCtrl+,").click());
   await page.waitForURL("**/#/settings**");
   await page.evaluate(() => window.hobDesktop.setTheme("dark"));
   assert.equal(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource), "dark");

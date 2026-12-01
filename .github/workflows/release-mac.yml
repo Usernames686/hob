@@ -1,4 +1,4 @@
-name: macOS desktop release
+name: Desktop release (macOS & Windows)
 
 on:
   push:
@@ -6,11 +6,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  release-mac:
     runs-on: macos-15
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,16 +52,7 @@ jobs:
 
       - name: Build arm64 DMG, ZIP and checksums
         working-directory: electron
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_NAME: ${{ secrets.CSC_NAME }}
-        run: |
-          if [[ -n "$CSC_LINK" ]]; then
-            npm run build -- "-c.mac.identity=$CSC_NAME" -c.forceCodeSigning=true
-          else
-            npm run build
-          fi
+        run: npm run build
 
       - name: Verify the packaged app and release archives
         id: verify
@@ -75,16 +69,100 @@ jobs:
           runtime_zip="Hob-$VERSION-runtime-$compat.zip"
           test -s "$runtime_zip"
           echo "runtime_zip=$runtime_zip" >> "$GITHUB_OUTPUT"
+          mv SHA256SUMS.txt SHA256SUMS-mac.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            electron/out/Hob-${{ steps.release.outputs.version }}-arm64.dmg
+            electron/out/Hob-${{ steps.release.outputs.version }}-arm64-mac.zip
+            electron/out/${{ steps.verify.outputs.runtime_zip }}
+            electron/out/SHA256SUMS-mac.txt
+
+  release-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            electron/package-lock.json
+
+      - run: npm ci
+      - run: npm ci --prefix electron
+      - run: npm run typecheck
+      - run: npm --prefix electron test
+      - run: npx vitest run web/test/desktop-bridge.test.ts web/test/i18n-completeness.test.ts
+      - run: npm run build
+      - run: npm --prefix electron run build:win
+
+      - name: Run the packaged x64 Node shim
+        shell: cmd
+        run: electron\out\win-unpacked\resources\runtime\bin\node.cmd -e "if (process.arch !== 'x64') process.exit(1)"
+
+      - name: Verify the x64 runtime and installer
+        working-directory: electron/out
+        shell: bash
+        run: |
+          version=$(node -p 'require("../package.json").version')
+          compat=$(node -p 'require("./win-unpacked/resources/runtime/shell-compat.json").shellCompat')
+          test -s "Hob-$version-win-x64-setup.exe"
+          test -s "Hob-$version-win-x64-runtime-$compat.zip"
+          test -s win-unpacked/resources/runtime/bin/node.cmd
+          test -s SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          mv SHA256SUMS.txt SHA256SUMS-win.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-win
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            electron/out/Hob-*-win-x64-setup.exe
+            electron/out/Hob-*-win-x64-runtime-*.zip
+            electron/out/SHA256SUMS-win.txt
+
+  publish:
+    needs: [release-mac, release-win]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+
+      - name: Verify all five assets against the combined manifest
+        working-directory: release
+        env:
+          VERSION: ${{ needs.release-mac.outputs.version }}
+        run: |
+          cat SHA256SUMS-mac.txt SHA256SUMS-win.txt > SHA256SUMS.txt
+          assets=("Hob-$VERSION-arm64.dmg" "Hob-$VERSION-arm64-mac.zip" Hob-"$VERSION"-runtime-*.zip
+                  "Hob-$VERSION-win-x64-setup.exe" Hob-"$VERSION"-win-x64-runtime-*.zip)
+          test "${#assets[@]}" -eq 5
+          for file in "${assets[@]}"; do test -s "$file"; done
+          diff <(printf '%s\n' "${assets[@]}" | sort) <(cut -c67- SHA256SUMS.txt | sort)
+          sha256sum --strict -c SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:
           repository: Usernames686/hob
-          tag_name: ${{ steps.release.outputs.tag }}
+          tag_name: ${{ needs.release-mac.outputs.tag }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            electron/out/Hob-${{ steps.release.outputs.version }}-arm64.dmg
-            electron/out/Hob-${{ steps.release.outputs.version }}-arm64-mac.zip
-            electron/out/${{ steps.verify.outputs.runtime_zip }}
-            electron/out/SHA256SUMS.txt
+            release/Hob-*
+            release/SHA256SUMS.txt

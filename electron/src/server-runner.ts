@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { DEFAULT_CONFIG, resolveHome } from "../../server/src/config.ts";
 
@@ -23,7 +23,8 @@ export function currentConfig() {
 }
 
 async function loginPath() {
-  const fallback = [process.env.PATH, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"];
+  if (process.platform === "win32") return process.env.Path ?? process.env.PATH ?? "";
+  const fallback = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   let path = "";
   try {
     const { stdout } = await execute(process.env.SHELL || "/bin/zsh", ["-lc", 'printf %s "$PATH"'], {
@@ -31,7 +32,7 @@ async function loginPath() {
     });
     path = stdout.trim().split("\n").at(-1) ?? "";
   } catch { /* A GUI launch must also work with an unavailable login shell. */ }
-  return [...new Set([path, ...fallback].join(":").split(":").filter(isAbsolute))].join(":");
+  return [...new Set([path, ...fallback].join(delimiter).split(delimiter).filter(isAbsolute))].join(delimiter);
 }
 
 async function probe(port: number, host = "127.0.0.1") {
@@ -48,6 +49,7 @@ async function probe(port: number, host = "127.0.0.1") {
 // An HTTP status alone does not establish who owns a loopback port on a shared Mac.
 // Only hand a reusable Hob cookie to a listener that can already read this user's config.
 async function verifyListenerOwner(port: number) {
+  if (process.platform === "win32") return;
   const { stdout } = await execute("/usr/sbin/lsof", ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fu"], { timeout: 3000 });
   const owners = stdout.split("\n").filter(line => line.startsWith("u")).map(line => Number(line.slice(1)));
   if (!owners.length || owners.some(uid => uid !== process.getuid?.() && uid !== 0)) {
@@ -68,7 +70,6 @@ export class ServerRunner {
   get managedExited() { return this.managed && !this.child; }
 
   async start(signal: AbortSignal): Promise<string> {
-    const path = await loginPath();
     let config = await currentConfig();
     if (!config.port) config = { ...await readConfig(join(home, "config.json")), ...config };
     const port = Number(process.env.HOB_PORT ?? config.port ?? DEFAULT_CONFIG.port);
@@ -94,12 +95,18 @@ export class ServerRunner {
     if (!["127.0.0.1", "localhost", "0.0.0.0", "::", "::1"].includes(host)) {
       throw new Error(`Hob 的监听地址 ${host} 无法通过 127.0.0.1 连接。请在 system/config.json 中配置本地监听地址。`);
     }
+    const path = await loginPath();
+    const env = { ...process.env };
+    if (process.platform === "win32") {
+      for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
+    }
+    // Resolve the hot runtime's bin link so the shim can locate the bundled executable.
+    env.PATH = this.packaged ? [path, await realpath(join(this.root, "bin"))].filter(Boolean).join(delimiter) : path;
     signal.throwIfAborted();
     const child = spawn(process.execPath, ["--import", "tsx", join(this.root, "electron/dist/backend.mjs")], {
       cwd: this.root,
       env: {
-        ...process.env, ELECTRON_RUN_AS_NODE: "1", HOB_HOME: home, HOB_PORT: String(listenPort),
-        PATH: this.packaged ? `${path}:${join(this.root, "bin")}` : path,
+        ...env, ELECTRON_RUN_AS_NODE: "1", HOB_HOME: home, HOB_PORT: String(listenPort),
         ...(host === "localhost" || host === "::1" ? { HOB_HOST: "127.0.0.1" } : {}),
       },
       stdio: ["ignore", "inherit", "pipe", "ipc"],

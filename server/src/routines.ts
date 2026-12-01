@@ -381,7 +381,7 @@ export class RoutineScheduler {
     });
     const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(routine.assistantId)];
     return new Promise((resolve) => {
-      exec(script, { cwd: dir, shell: "/bin/bash", env: this.runtime.scriptTools.environment(proxyEnvironment(process.env, this.runtime.settings.settings.general), credential.token, binDirs), timeout: this.checkTimeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      exec(script, { cwd: dir, shell: process.platform === "win32" ? undefined : "/bin/bash", env: this.runtime.scriptTools.environment(proxyEnvironment(process.env, this.runtime.settings.settings.general), credential.token, binDirs), timeout: this.checkTimeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
         credential.revoke();
         if (error) {
           const reason = error.killed

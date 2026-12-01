@@ -4,7 +4,9 @@ import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { computeShellCompat, runtimeBundleName } from "../scripts/runtime-compat.mjs";
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
 import { getDesktopPrefs, normalizeDesktopPrefs, setDesktopPrefs } from "../src/prefs.ts";
 import { readBundledShellCompat, resolveActiveRuntime } from "../src/runtime-override.ts";
@@ -40,10 +42,14 @@ const latest = `https://api.github.com/repos/${repo}/releases/latest`;
 const releaseRoot = `https://github.com/${repo}/releases/download/v1.21.0/`;
 const asset = (name: string) => ({ name, browser_download_url: releaseRoot + name });
 const zip = asset("Hob-1.21.0-arm64-mac.zip"), dmg = asset("Hob-1.21.0-arm64.dmg");
+const installer = asset("Hob-1.21.0-win-x64-setup.exe");
+const compat = "a1b2c3d4e5f6";
+const macHot = asset(`Hob-1.21.0-runtime-${compat}.zip`);
+const winHot = asset(`Hob-1.21.0-win-x64-runtime-${compat}.zip`);
 const sums = asset("SHA256SUMS.txt");
 const payload = Buffer.from("Hob update fixture");
 const sha = createHash("sha256").update(payload).digest("hex");
-const release = { tag_name: "v1.21.0", body: "Release notes", published_at: "2026-11-30T00:00:00Z", assets: [zip, dmg, sums] };
+const release = { tag_name: "v1.21.0", body: "Release notes", published_at: "2026-11-30T00:00:00Z", assets: [zip, dmg, installer, sums] };
 
 describe("stable versions and release files", () => {
   it("compares integer components and accepts an optional v", () => {
@@ -74,24 +80,60 @@ describe("stable versions and release files", () => {
     expect(isAllowedDownloadUrl(url)).toBe(false);
   });
   it("selects native assets by mode, preferring Hob's names", () => {
+    const select = (assets: typeof zip[], mode: "inplace" | "dmg") => selectMacAsset(assets, mode, null, "darwin");
     const otherZip = asset("mac-arm64.zip"), otherDmg = asset("mac-arm64.dmg");
     const assets = [otherDmg, otherZip, dmg, sums, zip];
-    expect(selectMacAsset(assets, "inplace")).toEqual({ asset: zip, installMode: "inplace", sums });
-    expect(selectMacAsset(assets, "dmg")).toEqual({ asset: dmg, installMode: "dmg", sums });
-    expect(selectMacAsset([otherDmg, sums], "inplace")).toMatchObject({ asset: otherDmg, installMode: "dmg" });
-    expect(selectMacAsset([otherZip, sums], "inplace")?.asset).toBe(otherZip);
-    expect(selectMacAsset([zip], "dmg")).toBeNull();
-    expect(selectMacAsset([asset("Hob-x64.dmg"), asset("../Hob-arm64.dmg"), asset("Hob-arm64.dmg.blockmap")], "dmg")).toBeNull();
+    expect(select(assets, "inplace")).toEqual({ asset: zip, installMode: "inplace", sums });
+    expect(select(assets, "dmg")).toEqual({ asset: dmg, installMode: "dmg", sums });
+    expect(select([otherDmg, sums], "inplace")).toMatchObject({ asset: otherDmg, installMode: "dmg" });
+    expect(select([otherZip, sums], "inplace")?.asset).toBe(otherZip);
+    expect(select([zip], "dmg")).toBeNull();
+    expect(select([asset("Hob-x64.dmg"), asset("../Hob-arm64.dmg"), asset("Hob-arm64.dmg.blockmap")], "dmg")).toBeNull();
+  });
+  it("selects only the current platform's runtime or full package from a combined release", () => {
+    const assets = [winHot, macHot, zip, dmg, installer, sums];
+    expect(selectMacAsset(assets, "inplace", compat, "darwin")).toEqual({ asset: macHot, installMode: "hot", sums });
+    expect(selectMacAsset(assets, "dmg", compat, "darwin")).toEqual({ asset: macHot, installMode: "hot", sums });
+    expect(selectMacAsset(assets, "inplace", compat, "win32")).toEqual({ asset: winHot, installMode: "hot", sums });
+    for (const stale of [null, "ffffffffffff"]) {
+      expect(selectMacAsset(assets, "inplace", stale, "win32")).toEqual({ asset: installer, installMode: "installer", sums });
+      expect(selectMacAsset(assets, "inplace", stale, "darwin")).toEqual({ asset: zip, installMode: "inplace", sums });
+      expect(selectMacAsset(assets, "dmg", stale, "darwin")).toEqual({ asset: dmg, installMode: "dmg", sums });
+    }
+    expect(selectMacAsset([macHot, zip, dmg, sums], "dmg", compat, "win32")).toBeNull();
+    expect(selectMacAsset([winHot, installer, sums], "inplace", compat, "darwin")).toBeNull();
+  });
+  it("generates a single-image 256px PNG-backed ICO and a regular tray PNG", () => {
+    const script = fileURLToPath(new URL("../scripts/make-icns.mjs", import.meta.url));
+    execFileSync(process.execPath, [script]);
+    const ico = readFileSync(new URL("../build/icon.ico", import.meta.url));
+    expect([...ico.subarray(0, 14)]).toEqual([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0]);
+    expect(ico.readUInt32LE(14)).toBe(ico.length - 22);
+    expect(ico.readUInt32LE(18)).toBe(22);
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    expect(ico.subarray(22, 30)).toEqual(png);
+    expect([ico.readUInt32BE(38), ico.readUInt32BE(42)]).toEqual([256, 256]);
+    expect(readFileSync(new URL("../build/tray.png", import.meta.url)).subarray(0, 8)).toEqual(png);
+  });
+  it("keeps Windows bundles out of the macOS 1.22.0 runtime filename match", () => {
+    mkdirSync(join(dir, "electron/dist"), { recursive: true });
+    for (const json of ["package.json", "package-lock.json", "electron/package.json"]) writeFileSync(join(dir, json), "{}");
+    for (const file of ["main.cjs", "preload.cjs"]) writeFileSync(join(dir, "electron/dist", file), "same shell");
+    const mac = computeShellCompat(dir, "darwin");
+    const win = computeShellCompat(dir, "win32");
+    const legacyMatch = new RegExp(`^Hob-.+-runtime-${mac}\\.zip$`, "i");
+    expect(runtimeBundleName("1.23.0", mac, "darwin")).toMatch(legacyMatch);
+    expect(runtimeBundleName("1.23.0", win, "win32")).not.toMatch(legacyMatch);
   });
 });
 
 describe("installation location", () => {
   it("accepts bundle-relative ZIP entries and rejects absolute and parent paths", () => {
     expect(isSafeZipEntry("Hob.app/Contents/Frameworks/Electron Framework.framework/Versions/A")).toBe(true);
-    for (const path of ["/folder", "C:/folder", "../folder", "folder/../file", "folder\\..\\file"]) expect(isSafeZipEntry(path)).toBe(false);
+    for (const path of ["/folder", "C:/folder", "C:folder", "\\\\server\\share", "../folder", "folder/../file", "folder\\..\\file"]) expect(isSafeZipEntry(path)).toBe(false);
   });
   it("resolves an absolute path inside an app bundle", () => {
-    expect(resolveAppBundlePath("/Applications/Hob.app/Contents/MacOS/Hob")).toBe("/Applications/Hob.app");
+    expect(resolveAppBundlePath(join(dir, "Hob.app/Contents/MacOS/Hob"))).toBe(join(dir, "Hob.app"));
     expect(resolveAppBundlePath("/usr/local/bin/Hob")).toBeNull();
     expect(resolveAppBundlePath("/Applications/Hob.app-copy/Hob")).toBeNull();
     expect(resolveAppBundlePath("Hob.app/Contents/MacOS/Hob")).toBeNull();
@@ -104,9 +146,9 @@ describe("installation location", () => {
     for (const bad of [null, dir, join(dir, "missing.app"), "/Volumes/Hob/Hob.app", "/private/var/folders/a/AppTranslocation/Hob.app", "/var/folders/a/Hob.app"]) {
       expect(canInstallInPlace(bad, true)).toBe(false);
     }
-    symlinkSync(path, join(dir, "Alias.app"));
+    symlinkSync(path, join(dir, "Alias.app"), process.platform === "win32" ? "junction" : "dir");
     expect(canInstallInPlace(join(dir, "Alias.app"), true)).toBe(false);
-    if (process.getuid?.() !== 0) {
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
       for (const location of [path, dir]) {
         chmodSync(location, 0o555);
         try { expect(canInstallInPlace(path, true)).toBe(false); }
@@ -136,13 +178,14 @@ describe("desktop preferences", () => {
     expect(readdirSync(dir)).toEqual(["desktop-prefs.json"]);
     expect(app.setLoginItemSettings).not.toHaveBeenCalled();
   });
-  it.runIf(process.platform === "darwin")("uses the current packaged app's macOS login item setting", () => {
+  it.runIf(["darwin", "win32"].includes(process.platform))("uses the current packaged app's login item setting", () => {
     app.isPackaged = true;
     app.getLoginItemSettings.mockReturnValue({ openAtLogin: true });
     expect(getDesktopPrefs().openAtLogin).toBe(true);
     app.setLoginItemSettings.mockImplementation(({ openAtLogin }) => app.getLoginItemSettings.mockReturnValue({ openAtLogin }));
     expect(setDesktopPrefs({ openAtLogin: false }).openAtLogin).toBe(false);
-    expect(app.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: false });
+    expect(app.setLoginItemSettings).toHaveBeenCalledWith(process.platform === "win32"
+      ? { openAtLogin: false, args: ["--hidden"] } : { openAtLogin: false });
   });
 });
 
@@ -151,19 +194,19 @@ function releaseFiles(bytes: Buffer): Reply {
   const digest = createHash("sha256").update(bytes).digest("hex");
   return url => {
     if (url === latest) return Response.json(release);
-    if (url === sums.browser_download_url) return new Response(`${digest}  ${zip.name}\n${digest}  ${dmg.name}`);
+    if (url === sums.browser_download_url) return new Response(`${digest}  ${zip.name}\n${digest}  ${dmg.name}\n${digest}  ${installer.name}\n`);
     return new Response(bytes);
   };
 }
 
-function setup(reply?: Reply, packaged = true) {
+function setup(reply?: Reply, packaged = true, platform: NodeJS.Platform = "darwin") {
   const appBundlePath = join(dir, "Hob.app");
   mkdirSync(appBundlePath);
   const states: DesktopUpdateState[] = [];
   const fetchImpl = vi.fn(reply);
   const onBeforeRestart = vi.fn();
   const updater = new DesktopUpdater({
-    currentVersion: "1.20.0", repo, home: dir, userData: dir, isPackaged: packaged, appBundlePath,
+    currentVersion: "1.20.0", repo, home: dir, userData: dir, isPackaged: packaged, appBundlePath, platform,
     onState: state => states.push(state), onBeforeRestart, fetchImpl: reply && fetchImpl,
   });
   return { updater, states, fetchImpl, onBeforeRestart };
@@ -237,8 +280,8 @@ describe("DesktopUpdater", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect((await updater.installUpdate()).ok).toBe(false);
   });
-  it.each([true, false])("rechecks the cached package before installation (in place: %s)", async inplace => {
-    const { updater, onBeforeRestart } = setup(releaseFiles(payload), inplace);
+  it.each([["darwin", true], ["darwin", false], ["win32", true]] as const)("rechecks the cached package before installation (%s, packaged: %s)", async (platform, packaged) => {
+    const { updater, onBeforeRestart } = setup(releaseFiles(payload), packaged, platform);
     await updater.checkForUpdates();
     const ready = await updater.downloadUpdate();
     if (ready.status !== "ready") throw Error(ready.status);
@@ -299,6 +342,18 @@ describe("DesktopUpdater", () => {
     expect(await updater.installUpdate()).toEqual({ ok: true });
     expect(shell.openPath).toHaveBeenCalledWith(join(dir, "updates", dmg.name));
     expect(onBeforeRestart).not.toHaveBeenCalled();
+  });
+  it("hands the verified Windows installer to the shell and quits only after launch succeeds", async () => {
+    const { updater, onBeforeRestart } = setup(releaseFiles(payload), true, "win32");
+    expect(await updater.checkForUpdates()).toMatchObject({ installMode: "installer", assetName: installer.name });
+    expect(await updater.downloadUpdate()).toMatchObject({ status: "ready", sha256: sha });
+    shell.openPath.mockResolvedValueOnce("launch failed").mockResolvedValueOnce("");
+    expect(await updater.installUpdate()).toEqual({ ok: false, error: "launch failed" });
+    expect(onBeforeRestart).not.toHaveBeenCalled();
+    expect(await updater.installUpdate()).toEqual({ ok: true });
+    expect(shell.openPath).toHaveBeenCalledWith(join(dir, "updates", installer.name));
+    expect(onBeforeRestart).toHaveBeenCalledOnce();
+    expect((await updater.installUpdate()).ok).toBe(false);
   });
 });
 
@@ -365,9 +420,8 @@ describe.runIf(process.platform === "darwin")("native macOS installer", () => {
   });
 });
 
-describe.runIf(process.platform === "darwin")("lightweight runtime hot update", () => {
-  const compat = "a1b2c3d4e5f6";
-  const hotAsset = asset(`Hob-1.21.0-runtime-${compat}.zip`);
+describe.runIf(["darwin", "win32"].includes(process.platform))("lightweight runtime hot update", () => {
+  const hotAsset = process.platform === "win32" ? winHot : macHot;
 
   function createRuntimeZip(version = "1.21.0") {
     const src = join(dir, `rt-src-${version}`);
@@ -379,7 +433,8 @@ describe.runIf(process.platform === "darwin")("lightweight runtime hot update", 
     writeFileSync(join(src, "dist/web/index.html"), "<!doctype html><title>Hob</title>");
     writeFileSync(join(src, "server/src/main.ts"), "export {};\n");
     const archive = join(dir, `rt-${version}.zip`);
-    execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", src, archive]);
+    if (process.platform === "win32") execFileSync("tar.exe", ["-a", "-cf", archive, "-C", src, "."]);
+    else execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", src, archive]);
     return readFileSync(archive);
   }
 
@@ -390,14 +445,6 @@ describe.runIf(process.platform === "darwin")("lightweight runtime hot update", 
     writeFileSync(join(bundled, "shell-compat.json"), JSON.stringify({ shellCompat: compat, version: "1.20.0" }));
     return bundled;
   }
-
-  it("prefers a matching runtime bundle and falls back when shellCompat differs", () => {
-    const assets = [dmg, zip, hotAsset, sums];
-    expect(selectMacAsset(assets, "inplace", compat)).toEqual({ asset: hotAsset, installMode: "hot", sums });
-    expect(selectMacAsset(assets, "dmg", compat)).toEqual({ asset: hotAsset, installMode: "hot", sums });
-    expect(selectMacAsset(assets, "inplace", "ffffffffffff")).toEqual({ asset: zip, installMode: "inplace", sums });
-    expect(selectMacAsset(assets, "dmg", "ffffffffffff")).toEqual({ asset: dmg, installMode: "dmg", sums });
-  });
 
   it("downloads, verifies, activates, symlinks node_modules/bin, and rolls back on failure", async () => {
     const bundled = createBundledRuntime();

@@ -102,6 +102,7 @@ import {
 import { DialogShell } from "./DialogShell.tsx";
 import { DesktopGeneralCard, DesktopUpdaterCard } from "./DesktopSettingsCards.tsx";
 import { desktopBridge, desktopUpdateBridge } from "../desktop-bridge.ts";
+import { useDesktopEnvironment } from "../desktop-state.ts";
 import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { MemoryInspector } from "./MemoryInspector.tsx";
@@ -2753,6 +2754,8 @@ export function AboutView({
 }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  const [env] = useDesktopEnvironment();
+  const revealLabel = env?.platform === "win32" ? t("在资源管理器中显示") : t("在 Finder 中显示");
   useEffect(() => () => { if (copyTimer.current !== null) window.clearTimeout(copyTimer.current); }, []);
   if (!about) return <Empty>{t("正在读取版本信息…")}</Empty>;
   const bridge = desktopBridge();
@@ -2814,8 +2817,8 @@ export function AboutView({
               <button
                 type="button"
                 className="hob-icon-btn kv-copy-btn"
-                title={t("在 Finder 中显示")}
-                aria-label={t("在 Finder 中显示")}
+                title={revealLabel}
+                aria-label={revealLabel}
                 onClick={() => void bridge.revealPath(about.home)}
               >
                 <Icon name="folder" size={14} />

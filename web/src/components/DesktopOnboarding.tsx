@@ -1,12 +1,12 @@
-// macOS 桌面端首次启动 3 步极简引导：准备环境 → 连接首个模型 → 外观与称呼（全程可跳过，复用现有服务商与主题组件）。
+// 桌面端首次启动引导：准备环境 → 连接首个模型 → 外观与称呼。
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import { guessModelScores } from "../../../shared/model-note.ts";
 import type { ProviderImportView, ProvidersView } from "../../../shared/types.ts";
 import { BrandIcon, providerBrand } from "../brand-icons.tsx";
-import { desktopPrefsBridge, type DesktopEnvironment, type DesktopPrefs } from "../desktop-bridge.ts";
-import { closeDesktopOnboarding, syncDesktopPrefs, useDesktopPrefs, useManualDesktopOnboarding } from "../desktop-state.ts";
+import { desktopPrefsBridge, type DesktopPrefs } from "../desktop-bridge.ts";
+import { closeDesktopOnboarding, syncDesktopPrefs, useDesktopEnvironment, useDesktopPrefs, useManualDesktopOnboarding } from "../desktop-state.ts";
 import { Icon } from "../icons.tsx";
 import type { Palette } from "../palette.ts";
 import { Avatar } from "../sprites.tsx";
@@ -29,7 +29,6 @@ export function DesktopOnboarding() {
   const s = useApp();
   const manualOpen = useManualDesktopOnboarding();
   const [step, setStep] = useState<0 | 1 | 2>(0);
-  const [env, setEnv] = useState<DesktopEnvironment | null>(null);
   const prefs = useDesktopPrefs();
   const [providersView, setProvidersView] = useState<ProvidersView | null>(null);
   const [importView, setImportView] = useState<ProviderImportView | null>(null);
@@ -47,6 +46,8 @@ export function DesktopOnboarding() {
 
   const bridge = desktopPrefsBridge();
   const visible = Boolean(bridge) && (manualOpen || (s.phase === "ready" && prefs?.onboardingDone === false));
+  const [env, setEnv] = useDesktopEnvironment(visible);
+  const windows = env?.platform === "win32";
 
   // 手动重新打开引导时刷新状态并回到第 1 步
   useEffect(() => {
@@ -57,10 +58,9 @@ export function DesktopOnboarding() {
     setNotifyMsg(null);
     setNameInput(getState().settings.settings.general.aboutYou.name);
     let active = true;
-    void Promise.all([bridge.getEnvironment(), loadProviders(), loadProviderImports()]).then(
-      ([e, prov, imp]) => {
+    void Promise.all([loadProviders(), loadProviderImports()]).then(
+      ([prov, imp]) => {
         if (!active) return;
-        setEnv(e);
         if (prov.ok) setProvidersView(prov.view);
         if (imp.ok) setImportView(imp.view);
       },
@@ -69,6 +69,7 @@ export function DesktopOnboarding() {
   }, [visible, bridge]);
 
   if (!visible || !bridge) return null;
+  const closeLabel = windows ? t("关闭窗口时最小化到系统托盘") : t("关闭窗口时驻留菜单栏");
 
   const updatePref = async (patch: Partial<DesktopPrefs>) => {
     try { syncDesktopPrefs(await bridge.setPrefs(patch)); }
@@ -98,7 +99,7 @@ export function DesktopOnboarding() {
     setNotifyMsg(null);
     try {
       const res = await bridge.sendTestNotification();
-      setNotifyMsg(res.ok ? { ok: true, text: t("测试通知已发送，请在屏幕右上角查看或允许通知权限。") } : { ok: false, text: res.error || t("无法发送测试通知。") });
+      setNotifyMsg(res.ok ? { ok: true, text: windows ? t("测试通知已发送") : t("测试通知已发送，请在屏幕右上角查看或允许通知权限。") } : { ok: false, text: res.error || t("无法发送测试通知。") });
     } catch {
       setNotifyMsg({ ok: false, text: t("无法发送测试通知。") });
     }
@@ -216,7 +217,7 @@ export function DesktopOnboarding() {
                 <p className="ob-desc">{t("你的本地 AI 助手工作台。聊天记录、模型密钥与文件都在本机保存，只需半分钟即可就绪。")}</p>
               </div>
 
-              {env?.canMoveToApplications ? (
+              {!windows && env?.canMoveToApplications ? (
                 <div className="ob-callout">
                   <div className="ob-callout-main">
                     <div className="ob-callout-title">{t("建议移至「应用程序」文件夹")}</div>
@@ -240,6 +241,7 @@ export function DesktopOnboarding() {
                     <span className="note">{t("助手完成长任务或需要你审批操作时提醒")}</span>
                   </div>
                   <div className="ctl" style={{ gap: 6 }}>
+                    {windows && <button type="button" className="hob-btn" onClick={() => void bridge.openSystemPrivacy("notifications")}>{t("打开通知设置")}</button>}
                     <button type="button" className="hob-btn" onClick={() => void handleTestNotify()}>
                       {t("测试授权")}
                     </button>
@@ -250,7 +252,7 @@ export function DesktopOnboarding() {
                 <div className="mline">
                   <div className="ob-row-info">
                     <span className="k">{t("开机自动启动")}</span>
-                    <span className="note">{t("登录 macOS 时自动在后台启动 Hob")}</span>
+                    <span className="note">{windows ? t("登录系统时自动在后台启动 Hob") : t("登录 macOS 时自动在后台启动 Hob")}</span>
                   </div>
                   <button
                     type="button"
@@ -264,13 +266,13 @@ export function DesktopOnboarding() {
 
                 <div className="mline">
                   <div className="ob-row-info">
-                    <span className="k">{t("关闭窗口时驻留菜单栏")}</span>
-                    <span className="note">{t("点左上角红叉隐藏到顶部菜单栏，后台任务不断开")}</span>
+                    <span className="k">{closeLabel}</span>
+                    <span className="note">{windows ? t("后台任务会继续运行，单击系统托盘图标可重新打开 Hob。") : t("点左上角红叉隐藏到顶部菜单栏，后台任务不断开")}</span>
                   </div>
                   <button
                     type="button"
                     className={`tog${prefs?.closeToTray !== false ? "" : " off"}`}
-                    aria-label={t("关闭窗口时驻留菜单栏")}
+                    aria-label={closeLabel}
                     aria-pressed={prefs?.closeToTray !== false}
                     disabled={!prefs}
                     onClick={() => void updatePref({ closeToTray: !(prefs?.closeToTray !== false) })}
@@ -278,7 +280,7 @@ export function DesktopOnboarding() {
                 </div>
               </div>
 
-              <Disclosure
+              {env && !windows && <Disclosure
                 className="ob-privacy"
                 label={t("文件夹访问与系统权限说明（按需）")}
                 open={privacyOpen}
@@ -295,7 +297,7 @@ export function DesktopOnboarding() {
                     </button>
                   </div>
                 </div>
-              </Disclosure>
+              </Disclosure>}
             </div>
           ) : step === 1 ? (
             <div className="ob-pane">

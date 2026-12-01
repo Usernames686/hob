@@ -21,7 +21,8 @@ export function normalizeDesktopPrefs(raw: unknown): DesktopPrefs {
 }
 
 const prefsPath = () => join(app.getPath("userData"), "desktop-prefs.json");
-const supportsLoginItems = () => process.platform === "darwin" && app.isPackaged;
+const supportsLoginItems = () => (process.platform === "darwin" || process.platform === "win32") && app.isPackaged;
+const loginOptions = process.platform === "win32" ? { args: ["--hidden"] } : {};
 
 export function getDesktopPrefs(): DesktopPrefs {
   let raw: unknown;
@@ -31,7 +32,7 @@ export function getDesktopPrefs(): DesktopPrefs {
     if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const prefs = normalizeDesktopPrefs(raw);
-  if (supportsLoginItems()) prefs.openAtLogin = app.getLoginItemSettings().openAtLogin;
+  if (supportsLoginItems()) prefs.openAtLogin = app.getLoginItemSettings(loginOptions).openAtLogin;
   return prefs;
 }
 
@@ -39,8 +40,8 @@ export function setDesktopPrefs(patch: unknown): DesktopPrefs {
   const previous = getDesktopPrefs();
   const prefs = applyPatch(previous, patch);
   if (supportsLoginItems() && previous.openAtLogin !== prefs.openAtLogin) {
-    app.setLoginItemSettings({ openAtLogin: prefs.openAtLogin });
-    prefs.openAtLogin = app.getLoginItemSettings().openAtLogin;
+    app.setLoginItemSettings({ ...loginOptions, openAtLogin: prefs.openAtLogin });
+    prefs.openAtLogin = app.getLoginItemSettings(loginOptions).openAtLogin;
   }
   const path = prefsPath();
   mkdirSync(app.getPath("userData"), { recursive: true });

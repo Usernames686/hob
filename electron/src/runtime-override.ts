@@ -81,6 +81,10 @@ export function clearActiveRuntime(userData: string): void {
   rmSync(activeFile(userData), { force: true });
 }
 
+export function isSafeZipEntry(name: string) {
+  return !win32.parse(name).root && !name.split(/[/\\]/).includes("..");
+}
+
 export async function activateRuntimeBundle(
   zipPath: string,
   expectedVersion: string,
@@ -88,26 +92,26 @@ export async function activateRuntimeBundle(
   userData: string,
   bundledRuntime: string,
 ): Promise<{ root: string; version: string }> {
-  const entries = await execute("/usr/bin/unzip", ["-Z1", zipPath], { maxBuffer: 8 * 1024 * 1024 });
-  for (const line of entries.stdout.split("\n")) {
-    if (!line) continue;
-    if (win32.isAbsolute(line) || line.split(/[/\\]/).includes("..")) {
-      throw new Error("ZIP 包含不安全的文件路径");
-    }
+  const windows = process.platform === "win32";
+  const entries = await execute(windows ? "tar.exe" : "/usr/bin/unzip", [windows ? "-tf" : "-Z1", zipPath], { maxBuffer: 8 * 1024 * 1024 });
+  if (!entries.stdout.split(/\r?\n/).every(isSafeZipEntry)) {
+    throw new Error("ZIP 包含不安全的文件路径");
   }
   const baseDir = updatesRoot(userData);
   await mkdir(baseDir, { recursive: true, mode: 0o700 });
   const targetDir = await mkdtemp(join(baseDir, `v${expectedVersion}-`));
   try {
-    await execute("/usr/bin/ditto", ["-xk", zipPath, targetDir]);
+    if (windows) await execute("tar.exe", ["-xf", zipPath, "-C", targetDir]);
+    else await execute("/usr/bin/ditto", ["-xk", zipPath, targetDir]);
     const pkg = JSON.parse(await readFile(join(targetDir, "package.json"), "utf8"));
     if (pkg?.version !== expectedVersion) throw new Error("更新包的应用版本与 Release 不一致");
     // 确保复用内置 node_modules 和 bin（不信任压缩包自带的同名条目）。
     await rm(join(targetDir, "node_modules"), { recursive: true, force: true });
     await rm(join(targetDir, "bin"), { recursive: true, force: true });
-    await symlink(join(bundledRuntime, "node_modules"), join(targetDir, "node_modules"), "dir");
+    const linkType = windows ? "junction" : "dir";
+    await symlink(join(bundledRuntime, "node_modules"), join(targetDir, "node_modules"), linkType);
     if (existsSync(join(bundledRuntime, "bin"))) {
-      await symlink(join(bundledRuntime, "bin"), join(targetDir, "bin"), "dir");
+      await symlink(join(bundledRuntime, "bin"), join(targetDir, "bin"), linkType);
     }
     if (!hasRequiredRuntimeFiles(targetDir)) throw new Error("轻量更新包缺少必要运行文件");
 

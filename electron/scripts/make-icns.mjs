@@ -1,16 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
+import { pngToIco, renderXiaoheiPng } from "../../scripts/make-icons.mjs";
 
 const source = fileURLToPath(new URL("../../web/public/icons/icon-512.png", import.meta.url));
 const build = fileURLToPath(new URL("../build/", import.meta.url));
-const temp = mkdtempSync(join(tmpdir(), "hob-icons-"));
-const iconset = join(temp, "Hob.iconset");
 mkdirSync(build, { recursive: true });
-mkdirSync(iconset);
+writeFileSync(join(build, "icon.ico"), pngToIco(renderXiaoheiPng(256, { ratio: 0.74, shadow: true }), 256));
+copyFileSync(new URL("../../web/public/icons/favicon-32.png", import.meta.url), join(build, "tray.png"));
 
 /**
  * 绘制 macOS 菜单栏模板图标（小黑圆球 + 镂空双椭圆眼，纯黑 + 抗锯齿透明通道）。
@@ -57,7 +57,7 @@ function writeTrayTemplate(size, dest) {
   writeFileSync(dest, PNG.sync.write(png));
 }
 
-try {
+function writeIcns(iconset) {
   const resize = (file, size, dest) => execFileSync("/usr/bin/sips", ["-z", String(size), String(size), file, "--out", dest], { stdio: "ignore" });
   for (const size of [16, 32, 128, 256, 512]) {
     for (const scale of [1, 2]) {
@@ -65,8 +65,17 @@ try {
     }
   }
   execFileSync("/usr/bin/iconutil", ["-c", "icns", iconset, "-o", join(build, "icon.icns")]);
+}
+
+if (process.platform === "darwin") {
   writeTrayTemplate(22, join(build, "trayTemplate.png"));
   writeTrayTemplate(44, join(build, "trayTemplate@2x.png"));
-} finally {
-  rmSync(temp, { recursive: true, force: true });
+  const temp = mkdtempSync(join(tmpdir(), "hob-icons-"));
+  try {
+    const iconset = join(temp, "Hob.iconset");
+    mkdirSync(iconset);
+    writeIcns(iconset);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }

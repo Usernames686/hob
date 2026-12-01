@@ -1,5 +1,13 @@
-import { useSyncExternalStore } from "react";
-import { desktopBridge, desktopPrefsBridge, desktopUpdateBridge, type DesktopPrefs, type DesktopUpdateState } from "./desktop-bridge.ts";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { desktopBridge, desktopPrefsBridge, desktopUpdateBridge, type DesktopEnvironment, type DesktopPrefs, type DesktopUpdateState } from "./desktop-bridge.ts";
+
+export function useDesktopEnvironment(enabled = true) {
+  const [env, setEnv] = useState<DesktopEnvironment | null>(null);
+  useEffect(() => {
+    if (enabled) void desktopBridge()?.getEnvironment?.().then(setEnv).catch(() => {});
+  }, [enabled]);
+  return [env, setEnv] as const;
+}
 
 function snapshot<T>(initial: T) {
   let value = initial;

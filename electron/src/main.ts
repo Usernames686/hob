@@ -11,6 +11,10 @@ import { createTray } from "./tray.ts";
 import { canInstallInPlace, DesktopUpdater, resolveAppBundlePath } from "./updater.ts";
 
 const bundledRoot = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
+const assets = app.isPackaged ? process.resourcesPath : join(bundledRoot, "electron/build");
+const mac = process.platform === "darwin";
+const windows = process.platform === "win32";
+if (windows) app.setAppUserModelId("com.hob.desktop");
 const shellCompat = app.isPackaged ? readBundledShellCompat(bundledRoot) : null;
 const initialRuntime = app.isPackaged
   ? resolveActiveRuntime(app.getPath("userData"), bundledRoot, app.getVersion(), shellCompat)
@@ -25,6 +29,7 @@ let busy = false;
 let isQuitting = false;
 let stopped = false;
 let scheduledCheck = false;
+let startHidden = windows && process.argv.includes("--hidden");
 const bundle = resolveAppBundlePath(process.execPath);
 const releaseRepo = process.env.HOB_RELEASE_REPO?.trim() || hobReleaseRepo;
 const updater = new DesktopUpdater({
@@ -52,14 +57,15 @@ const updater = new DesktopUpdater({
 });
 
 function desktopEnvironment(): DesktopEnvironment {
-  const packagedMac = process.platform === "darwin" && app.isPackaged;
+  const packagedMac = mac && app.isPackaged;
   const inApplications = packagedMac && app.isInApplicationsFolder();
-  return { inApplications, canMoveToApplications: packagedMac && !inApplications,
+  return { platform: mac ? "darwin" : windows ? "win32" : "other", inApplications, canMoveToApplications: packagedMac && !inApplications,
     notificationsSupported: Notification.isSupported(), appVersion: activeVersion,
     releaseRepo, homeDir: home, canInstallInPlace: canInstallInPlace(bundle, packagedMac) };
 }
 
 function focus() {
+  startHidden = false;
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show();
@@ -144,8 +150,9 @@ function registerIpc() {
   });
   ipcMain.handle("hob:open-system-privacy", (event, pane: unknown) => {
     trusted(event);
-    if (pane === "all-files") return shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
-    if (pane === "notifications") return shell.openExternal("x-apple.systempreferences:com.apple.preference.notifications");
+    if (mac && pane === "all-files") return shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+    if (mac && pane === "notifications") return shell.openExternal("x-apple.systempreferences:com.apple.preference.notifications");
+    if (windows && pane === "notifications") return shell.openExternal("ms-settings:notifications");
     throw new Error("无效的系统设置面板");
   });
   ipcMain.handle("hob:send-test-notification", event => {
@@ -195,7 +202,8 @@ function updateBackground() { win?.setBackgroundColor(background()); }
 function createWindow() {
   const window = new BrowserWindow({
     ...initialBounds(), minWidth: 960, minHeight: 620, show: false, title: "Hob",
-    titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 }, backgroundColor: background(),
+    ...(mac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 } } : { autoHideMenuBar: false, icon: join(assets, "tray.png") }),
+    backgroundColor: background(),
     webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -235,13 +243,14 @@ function installMenu() {
         void updater.checkForUpdates();
       } },
       { type: "separator" },
-      { label: zh ? "设置…" : "Settings…", accelerator: "Cmd+,", click: () => { focus(); win?.webContents.send("hob:open-settings"); } },
-      { type: "separator" }, { role: "hide" }, { role: "hideOthers" },
-      { role: "unhide" }, { type: "separator" }, { role: "quit" },
+      { label: zh ? "设置…" : "Settings…", accelerator: "CmdOrCtrl+,", click: () => { focus(); win?.webContents.send("hob:open-settings"); } },
+      { type: "separator" },
+      ...(mac ? [{ role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }] as const : []),
+      { role: "quit" },
     ] },
     { label: zh ? "编辑" : "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     { label: zh ? "视图" : "View", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" }] },
-    { role: "windowMenu" },
+    ...(mac ? [{ role: "windowMenu" }] as const : []),
   ]));
 }
 
@@ -265,7 +274,8 @@ async function connect(restart = false, options?: { throwOnError?: boolean }) {
     origin = url;
     const window = win ?? createWindow();
     await window.loadURL(url);
-    focus();
+    if (!startHidden) focus();
+    startHidden = false;
     if (app.isPackaged && !scheduledCheck) {
       scheduledCheck = true;
       setTimeout(() => {
@@ -330,7 +340,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     installMenu();
     nativeTheme.on("updated", updateBackground);
-    tray = createTray(app.isPackaged ? process.resourcesPath : join(bundledRoot, "electron/build"), home, focus, () => { void connect(true); }, prefsChanged);
+    tray = createTray(assets, home, focus, () => { void connect(true); }, prefsChanged);
     return connect();
   });
 }

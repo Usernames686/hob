@@ -46,8 +46,8 @@ function encodeRgbaPng(width, height, rgba) {
   ]);
 }
 
-/** 将单张 32×32 PNG 封装为标准 ICO 文件（供直接请求 /favicon.ico 的浏览器使用）。 */
-function pngToIco(pngBuf, size = 32) {
+/** 封装一张 PNG 为 ICO。ICO 用 0 表示 256 像素。 */
+export function pngToIco(pngBuf, size = 32) {
   const header = Buffer.alloc(22);
   header.writeUInt16LE(0, 0);
   header.writeUInt16LE(1, 2);
@@ -80,7 +80,7 @@ function over(dst, src) {
  * - transparent=true 用于浏览器 favicon（纯黑圆球 + 双白椭圆眼 + 一圈极细亮描边兼顾深色标签栏）；
  * - transparent=false 用于应用与 PWA 图标（柔和浅灰白渐变底 + 轻投影 + 小黑圆球）。
  */
-function renderXiaoheiPng(px, { ratio, transparent = false, shadow = false }) {
+export function renderXiaoheiPng(px, { ratio, transparent = false, shadow = false }) {
   const samples = px <= 64 ? 6 : 4;
   const rgba = Buffer.alloc(px * px * 4);
   const cx = px / 2;
@@ -177,14 +177,16 @@ const TARGETS = [
   { file: "favicon-32.png", px: 32, ratio: 0.94, transparent: true, shadow: false },
 ];
 
-mkdirSync(outDir, { recursive: true });
-for (const target of TARGETS) {
-  const png = renderXiaoheiPng(target.px, target);
-  writeFileSync(join(outDir, target.file), png);
-  console.log(`${target.file} ${target.px}×${target.px} (${png.length}B)`);
-  if (target.file === "favicon-32.png") {
-    const ico = pngToIco(png, 32);
-    writeFileSync(join(publicDir, "favicon.ico"), ico);
-    console.log(`favicon.ico 32×32 (${ico.length}B)`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  mkdirSync(outDir, { recursive: true });
+  for (const target of TARGETS) {
+    const png = renderXiaoheiPng(target.px, target);
+    writeFileSync(join(outDir, target.file), png);
+    console.log(`${target.file} ${target.px}×${target.px} (${png.length}B)`);
+    if (target.file === "favicon-32.png") {
+      const ico = pngToIco(png, 32);
+      writeFileSync(join(publicDir, "favicon.ico"), ico);
+      console.log(`favicon.ico 32×32 (${ico.length}B)`);
+    }
   }
 }
