@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
 import { getDesktopPrefs, normalizeDesktopPrefs, setDesktopPrefs } from "../src/prefs.ts";
+import { readBundledShellCompat, resolveActiveRuntime } from "../src/runtime-override.ts";
 import { canInstallInPlace, DesktopUpdater, isAllowedDownloadUrl, isNewerSemver, isSafeZipEntry, parseSemver,
   parseSha256Sums, resolveAppBundlePath, selectMacAsset } from "../src/updater.ts";
 
@@ -361,5 +362,85 @@ describe.runIf(process.platform === "darwin")("native macOS installer", () => {
     expect(readFileSync(join(target, "original"), "utf8")).toBe("old app");
     expect(existsSync(backup)).toBe(false);
     expect(existsSync(staging)).toBe(false);
+  });
+});
+
+describe.runIf(process.platform === "darwin")("lightweight runtime hot update", () => {
+  const compat = "a1b2c3d4e5f6";
+  const hotAsset = asset(`Hob-1.21.0-runtime-${compat}.zip`);
+
+  function createRuntimeZip(version = "1.21.0") {
+    const src = join(dir, `rt-src-${version}`);
+    mkdirSync(join(src, "electron/dist"), { recursive: true });
+    mkdirSync(join(src, "dist/web"), { recursive: true });
+    mkdirSync(join(src, "server/src"), { recursive: true });
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name: "hob-bot", version }));
+    writeFileSync(join(src, "electron/dist/backend.mjs"), "export {};\n");
+    writeFileSync(join(src, "dist/web/index.html"), "<!doctype html><title>Hob</title>");
+    writeFileSync(join(src, "server/src/main.ts"), "export {};\n");
+    const archive = join(dir, `rt-${version}.zip`);
+    execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", src, archive]);
+    return readFileSync(archive);
+  }
+
+  function createBundledRuntime() {
+    const bundled = join(dir, "bundled-runtime");
+    mkdirSync(join(bundled, "node_modules/fake"), { recursive: true });
+    mkdirSync(join(bundled, "bin"), { recursive: true });
+    writeFileSync(join(bundled, "shell-compat.json"), JSON.stringify({ shellCompat: compat, version: "1.20.0" }));
+    return bundled;
+  }
+
+  it("prefers a matching runtime bundle and falls back when shellCompat differs", () => {
+    const assets = [dmg, zip, hotAsset, sums];
+    expect(selectMacAsset(assets, "inplace", compat)).toEqual({ asset: hotAsset, installMode: "hot", sums });
+    expect(selectMacAsset(assets, "dmg", compat)).toEqual({ asset: hotAsset, installMode: "hot", sums });
+    expect(selectMacAsset(assets, "inplace", "ffffffffffff")).toEqual({ asset: zip, installMode: "inplace", sums });
+    expect(selectMacAsset(assets, "dmg", "ffffffffffff")).toEqual({ asset: dmg, installMode: "dmg", sums });
+  });
+
+  it("downloads, verifies, activates, symlinks node_modules/bin, and rolls back on failure", async () => {
+    const bundled = createBundledRuntime();
+    expect(readBundledShellCompat(bundled)).toBe(compat);
+    const bytes = createRuntimeZip("1.21.0");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const hotRelease = { ...release, assets: [zip, dmg, hotAsset, sums] };
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === latest) return new Response(JSON.stringify(hotRelease), { status: 200 });
+      if (url === hotAsset.browser_download_url) return new Response(bytes, { status: 200, headers: { "content-length": String(bytes.length) } });
+      if (url === sums.browser_download_url) return new Response(`${hash}  ${hotAsset.name}\n`, { status: 200 });
+      return new Response(null, { status: 404 });
+    });
+
+    const onHotUpdate = vi.fn(async () => {});
+    const updater = new DesktopUpdater({
+      currentVersion: "1.20.0", repo, userData: dir, home: join(dir, "home"),
+      appBundlePath: null, isPackaged: true, shellCompat: compat, bundledRuntimePath: bundled,
+      onHotUpdate, fetchImpl, onBeforeRestart: vi.fn(),
+    });
+    expect(await updater.checkForUpdates()).toMatchObject({ status: "available", installMode: "hot", assetName: hotAsset.name });
+    expect(await updater.downloadUpdate()).toMatchObject({ status: "ready", installMode: "hot" });
+    expect(await updater.installUpdate()).toEqual({ ok: true });
+    expect(onHotUpdate).toHaveBeenCalledOnce();
+    const [activatedRoot, activatedVersion] = onHotUpdate.mock.calls[0] as unknown as [string, string];
+    expect(activatedVersion).toBe("1.21.0");
+    expect(existsSync(join(activatedRoot, "node_modules/fake"))).toBe(true);
+    expect(existsSync(join(activatedRoot, "bin"))).toBe(true);
+    expect(updater.getUpdateState()).toMatchObject({ status: "up-to-date", currentVersion: "1.21.0", latestVersion: "1.21.0" });
+
+    // 同一 shellCompat 且高于内置版本时应加载热更目录；升级内置版本或变更 shellCompat 时自动回退。
+    expect(resolveActiveRuntime(dir, bundled, "1.20.0", compat)).toEqual({ root: activatedRoot, version: "1.21.0", isOverride: true });
+    expect(resolveActiveRuntime(dir, bundled, "1.20.0", "000000000000")).toEqual({ root: bundled, version: "1.20.0", isOverride: false });
+
+    // 热切换回调失败时应自动清理 active-runtime.json，不留下坏状态。
+    const failing = new DesktopUpdater({
+      currentVersion: "1.20.0", repo, userData: dir, home: join(dir, "home"),
+      appBundlePath: null, isPackaged: true, shellCompat: compat, bundledRuntimePath: bundled,
+      onHotUpdate: async () => { throw new Error("新后端启动失败"); }, fetchImpl, onBeforeRestart: vi.fn(),
+    });
+    await failing.checkForUpdates();
+    await failing.downloadUpdate();
+    expect(await failing.installUpdate()).toMatchObject({ ok: false, error: "新后端启动失败" });
+    expect(resolveActiveRuntime(dir, bundled, "1.20.0", compat)).toEqual({ root: bundled, version: "1.20.0", isOverride: false });
   });
 });

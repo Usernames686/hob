@@ -5,12 +5,18 @@ import { issueCookie } from "../../server/src/auth.ts";
 import type { DesktopEnvironment, DesktopPrefs, NotificationTarget } from "../../web/src/desktop-bridge.ts";
 import { hobReleaseRepo } from "../package.json";
 import { getDesktopPrefs, setDesktopPrefs } from "./prefs.ts";
+import { clearActiveRuntime, readBundledShellCompat, resolveActiveRuntime } from "./runtime-override.ts";
 import { currentConfig, home, ServerRunner } from "./server-runner.ts";
 import { createTray } from "./tray.ts";
 import { canInstallInPlace, DesktopUpdater, resolveAppBundlePath } from "./updater.ts";
 
-const root = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
-const runner = new ServerRunner(root, app.isPackaged, () => { origin = ""; });
+const bundledRoot = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
+const shellCompat = app.isPackaged ? readBundledShellCompat(bundledRoot) : null;
+const initialRuntime = app.isPackaged
+  ? resolveActiveRuntime(app.getPath("userData"), bundledRoot, app.getVersion(), shellCompat)
+  : { root: bundledRoot, version: app.getVersion(), isOverride: false };
+let activeVersion = initialRuntime.version;
+const runner = new ServerRunner(initialRuntime.root, app.isPackaged, () => { origin = ""; });
 const lifetime = new AbortController();
 let win: BrowserWindow | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
@@ -22,8 +28,23 @@ let scheduledCheck = false;
 const bundle = resolveAppBundlePath(process.execPath);
 const releaseRepo = process.env.HOB_RELEASE_REPO?.trim() || hobReleaseRepo;
 const updater = new DesktopUpdater({
-  currentVersion: app.getVersion(), repo: releaseRepo, home, userData: app.getPath("userData"),
+  currentVersion: activeVersion, repo: releaseRepo, home, userData: app.getPath("userData"),
   appBundlePath: bundle, isPackaged: app.isPackaged,
+  shellCompat, bundledRuntimePath: bundledRoot,
+  canHotUpdate: () => runner.managed,
+  onHotUpdate: async (newRoot, version) => {
+    const prevRoot = runner.currentRoot;
+    runner.setRoot(newRoot);
+    try {
+      await connect(true, { throwOnError: true });
+      activeVersion = version;
+    } catch (error) {
+      clearActiveRuntime(app.getPath("userData"));
+      runner.setRoot(prevRoot);
+      await connect(true);
+      throw error;
+    }
+  },
   onState: state => {
     if (win && !win.isDestroyed() && trustedPage(win.webContents.getURL())) win.webContents.send("hob:update-state", state);
   },
@@ -34,7 +55,7 @@ function desktopEnvironment(): DesktopEnvironment {
   const packagedMac = process.platform === "darwin" && app.isPackaged;
   const inApplications = packagedMac && app.isInApplicationsFolder();
   return { inApplications, canMoveToApplications: packagedMac && !inApplications,
-    notificationsSupported: Notification.isSupported(), appVersion: app.getVersion(),
+    notificationsSupported: Notification.isSupported(), appVersion: activeVersion,
     releaseRepo, homeDir: home, canInstallInPlace: canInstallInPlace(bundle, packagedMac) };
 }
 
@@ -224,7 +245,7 @@ function installMenu() {
   ]));
 }
 
-async function connect(restart = false) {
+async function connect(restart = false, options?: { throwOnError?: boolean }) {
   if (busy || isQuitting || (restart && !runner.managed)) return;
   busy = true;
   tray?.update(false);
@@ -252,6 +273,20 @@ async function connect(restart = false) {
       }, 8000).unref();
     }
   } catch (error) {
+    if (options?.throwOnError) {
+      origin = "";
+      throw error;
+    }
+    if (!isQuitting && !restart && runner.currentRoot !== bundledRoot) {
+      // 若已激活的轻包热更异常导致无法启动，自动回退回内置版本，确保应用永远可打开。
+      clearActiveRuntime(app.getPath("userData"));
+      runner.setRoot(bundledRoot);
+      activeVersion = app.getVersion();
+      updater.setCurrentVersion(activeVersion);
+      busy = false;
+      await connect(false);
+      return;
+    }
     if (!isQuitting) {
       origin = "";
       dialog.showErrorBox("无法打开 Hob", error instanceof Error ? error.message : String(error));
@@ -295,7 +330,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     installMenu();
     nativeTheme.on("updated", updateBackground);
-    tray = createTray(app.isPackaged ? process.resourcesPath : join(root, "electron/build"), home, focus, () => { void connect(true); }, prefsChanged);
+    tray = createTray(app.isPackaged ? process.resourcesPath : join(bundledRoot, "electron/build"), home, focus, () => { void connect(true); }, prefsChanged);
     return connect();
   });
 }

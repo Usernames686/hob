@@ -61,6 +61,10 @@ export class ServerRunner {
 
   constructor(private root: string, private packaged: boolean, private onExit: () => void) {}
 
+  get currentRoot() { return this.root; }
+
+  setRoot(nextRoot: string) { this.root = nextRoot; }
+
   get managedExited() { return this.managed && !this.child; }
 
   async start(signal: AbortSignal): Promise<string> {

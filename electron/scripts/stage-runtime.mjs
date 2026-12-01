@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { computeShellCompat, RUNTIME_BUNDLE_PATHS } from "./runtime-compat.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 // electron-builder filters nested node_modules in extraResources. Install directly
@@ -11,13 +12,17 @@ export default function stageRuntime({ appOutDir, packager }) {
   const app = join(appOutDir, packager.appInfo.productFilename + ".app");
   const stage = join(app, "Contents/Resources/runtime");
   mkdirSync(stage, { recursive: true });
-  for (const path of ["package.json", "package-lock.json", "server/src", "server/mcp", "shared", "vendor", "dist/web", "electron/dist/backend.mjs"]) {
+  for (const path of [...RUNTIME_BUNDLE_PATHS, "package-lock.json"]) {
     mkdirSync(dirname(join(stage, path)), { recursive: true });
     cpSync(join(root, path), join(stage, path), { recursive: true });
   }
   execFileSync("npm", ["ci", "--omit=dev", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: stage, stdio: "inherit" });
 
   unlinkSync(join(stage, "package-lock.json"));
+  writeFileSync(join(stage, "shell-compat.json"), JSON.stringify({
+    shellCompat: computeShellCompat(root),
+    version: packager.appInfo.version,
+  }, null, 2) + "\n");
 
   // A Finder launch may have no system Node. Built-in MCP plugins invoke "node" via PATH.
   mkdirSync(join(stage, "bin"), { recursive: true });

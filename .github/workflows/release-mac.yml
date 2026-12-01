@@ -61,6 +61,7 @@ jobs:
           fi
 
       - name: Verify the packaged app and release archives
+        id: verify
         working-directory: electron/out
         env:
           VERSION: ${{ steps.release.outputs.version }}
@@ -70,6 +71,10 @@ jobs:
           shasum -a 256 -c SHA256SUMS.txt
           ditto -xk "Hob-$VERSION-arm64-mac.zip" "$RUNNER_TEMP/verify-hob"
           codesign --verify --deep --strict "$RUNNER_TEMP/verify-hob/Hob.app"
+          compat=$(node -p 'require("./mac-arm64/Hob.app/Contents/Resources/runtime/shell-compat.json").shellCompat')
+          runtime_zip="Hob-$VERSION-runtime-$compat.zip"
+          test -s "$runtime_zip"
+          echo "runtime_zip=$runtime_zip" >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -81,4 +86,5 @@ jobs:
           files: |
             electron/out/Hob-${{ steps.release.outputs.version }}-arm64.dmg
             electron/out/Hob-${{ steps.release.outputs.version }}-arm64-mac.zip
+            electron/out/${{ steps.verify.outputs.runtime_zip }}
             electron/out/SHA256SUMS.txt

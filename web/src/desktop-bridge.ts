@@ -27,7 +27,7 @@ interface UpdateRelease {
   releaseNotes: string;
   publishedAt?: string;
   assetName: string;
-  installMode: "inplace" | "dmg";
+  installMode: "hot" | "inplace" | "dmg";
 }
 
 export type DesktopUpdateState = { currentVersion: string; repo: string } & (

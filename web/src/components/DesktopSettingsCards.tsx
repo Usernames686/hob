@@ -1,5 +1,5 @@
 // macOS 桌面端专属卡片：通用设置里的桌面偏好 + 关于页里的 GitHub Releases 一键同步更新。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { desktopPrefsBridge, desktopUpdateBridge, type DesktopEnvironment, type DesktopPrefs } from "../desktop-bridge.ts";
 import { openDesktopOnboarding, syncDesktopPrefs, useDesktopPrefs, useDesktopUpdate } from "../desktop-state.ts";
@@ -137,27 +137,10 @@ export function DesktopUpdaterCard() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const autoInstallHot = useRef(false);
 
-  if (!bridge || !state) return null;
-
-  const busyCheck = state.status === "checking" || state.status === "downloading" || state.status === "verifying";
-
-  const handleCheck = () => {
-    setInstallError(null);
-    void bridge.checkForUpdates();
-  };
-
-  const handleDownload = () => {
-    setInstallError(null);
-    void bridge.downloadUpdate();
-  };
-
-  const handleCancel = () => {
-    void bridge.cancelUpdateDownload();
-  };
-
-  const handleInstall = async () => {
-    if (installing) return;
+  const runInstall = async () => {
+    if (!bridge || installing) return;
     setInstalling(true);
     setInstallError(null);
     try {
@@ -171,6 +154,39 @@ export function DesktopUpdaterCard() {
       setInstalling(false);
     }
   };
+
+  useEffect(() => {
+    if (!autoInstallHot.current || !state) return;
+    if (state.status === "ready" && state.installMode === "hot") {
+      autoInstallHot.current = false;
+      void runInstall();
+    } else if (state.status === "error" || state.status === "idle" || state.status === "available") {
+      autoInstallHot.current = false;
+    }
+  }, [state]);
+
+  if (!bridge || !state) return null;
+
+  const busyCheck = state.status === "checking" || state.status === "downloading" || state.status === "verifying";
+
+  const handleCheck = () => {
+    autoInstallHot.current = false;
+    setInstallError(null);
+    void bridge.checkForUpdates();
+  };
+
+  const handleDownload = () => {
+    setInstallError(null);
+    autoInstallHot.current = state.status === "available" && state.installMode === "hot";
+    void bridge.downloadUpdate();
+  };
+
+  const handleCancel = () => {
+    autoInstallHot.current = false;
+    void bridge.cancelUpdateDownload();
+  };
+
+  const handleInstall = () => runInstall();
 
   return (
     <div className="du-card">
@@ -221,7 +237,7 @@ export function DesktopUpdaterCard() {
           <div className="du-acts">
             <button type="button" className="hob-btn hob-btn-primary" onClick={handleDownload}>
               <Icon name="dl" size={14} />
-              {t("下载并更新")}
+              {state.installMode === "hot" ? t("一键快速更新") : t("下载并更新")}
             </button>
             <button type="button" className="hob-btn" onClick={() => void bridge.openExternal(state.releaseUrl)}>
               {t("在 GitHub 查看")}
@@ -264,7 +280,9 @@ export function DesktopUpdaterCard() {
             <Icon name="check" size={14} />
             <span>{t("v{ver} 已下载并校验通过，随时可以安装", { ver: state.latestVersion })}</span>
           </div>
-          {state.installMode === "dmg" ? (
+          {state.installMode === "hot" ? (
+            <div className="note">{t("轻量热更新包，将仅重启内置服务并刷新页面，保留所有数据与系统权限。")}</div>
+          ) : state.installMode === "dmg" ? (
             <div className="note">{t("当前运行目录不支持原地替换，点击后将打开 DMG 安装包，拖入「应用程序」覆盖即可。")}</div>
           ) : (
             <div className="note">{t("点击后将自动停止本地服务、替换应用并重新启动 Hob，你的数据与配置不受影响。")}</div>
@@ -272,10 +290,12 @@ export function DesktopUpdaterCard() {
           <div className="du-acts">
             <button type="button" className="hob-btn hob-btn-primary" disabled={installing} onClick={() => void handleInstall()}>
               {installing
-                ? t("正在准备重启…")
-                : state.installMode === "inplace"
-                  ? t("立即重启并更新")
-                  : t("打开安装包")}
+                ? state.installMode === "hot" ? t("正在应用更新…") : t("正在准备重启…")
+                : state.installMode === "hot"
+                  ? t("立即更新并刷新")
+                  : state.installMode === "inplace"
+                    ? t("立即重启并更新")
+                    : t("打开安装包")}
             </button>
           </div>
         </div>

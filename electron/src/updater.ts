@@ -10,6 +10,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { promisify } from "node:util";
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
+import { activateRuntimeBundle, clearActiveRuntime, pruneRuntimeUpdates } from "./runtime-override.ts";
 
 type Available = Extract<DesktopUpdateState, { status: "available" }>;
 type InstallMode = Available["installMode"];
@@ -25,6 +26,10 @@ const DOWNLOAD_IDLE_MS = 60_000;
 interface UpdaterOptions {
   currentVersion: string; repo: string; userData: string; home: string;
   appBundlePath: string | null; isPackaged: boolean;
+  shellCompat?: string | null;
+  bundledRuntimePath?: string;
+  canHotUpdate?: () => boolean;
+  onHotUpdate?: (newRoot: string, version: string) => Promise<void>;
   fetchImpl?: FetchImpl;
   onState?: (state: DesktopUpdateState) => void;
   onBeforeRestart: () => void;
@@ -66,15 +71,18 @@ export function isAllowedDownloadUrl(raw: string): boolean {
     || url.hostname.endsWith(".githubusercontent.com");
 }
 
-export function selectMacAsset(assets: Asset[], installMode: InstallMode): MacAsset | null {
+export function selectMacAsset(assets: Asset[], installMode: "inplace" | "dmg", shellCompat?: string | null): MacAsset | null {
   const safe = assets.filter(a => typeof a?.name === "string" && /^[^./\\:\x00-\x1f\x7f][^/\\:\x00-\x1f\x7f]*$/.test(a.name));
   const find = (preferred: RegExp, fallback: RegExp) => safe.find(a => preferred.test(a.name)) ?? safe.find(a => fallback.test(a.name));
-  const zip = installMode === "inplace" && find(/^Hob-.+-arm64-mac\.zip$/i, /arm64.*\.zip$/i);
-  const asset = zip || find(/^Hob-.+-arm64\.dmg$/i, /arm64.*\.dmg$/i);
+  const hot = shellCompat && /^[0-9a-f]{12}$/.test(shellCompat)
+    ? safe.find(a => new RegExp(`^Hob-.+-runtime-${shellCompat}\\.zip$`, "i").test(a.name))
+    : undefined;
+  const zip = !hot && installMode === "inplace" && find(/^Hob-.+-arm64-mac\.zip$/i, /arm64.*\.zip$/i);
+  const asset = hot || zip || find(/^Hob-.+-arm64\.dmg$/i, /arm64.*\.dmg$/i);
   if (!asset) return null;
   const sums = safe.find(a => a.name === "SHA256SUMS.txt");
   if (!sums) throw new Error("此版本缺少 SHA256SUMS.txt，无法校验更新包");
-  return { asset, installMode: zip ? "inplace" : "dmg", sums };
+  return { asset, installMode: hot ? "hot" : zip ? "inplace" : "dmg", sums };
 }
 
 export function resolveAppBundlePath(execPath: string): string | null {
@@ -275,6 +283,11 @@ export class DesktopUpdater {
 
   getUpdateState() { return this.state; }
 
+  setCurrentVersion(version: string) {
+    this.base.currentVersion = version;
+    if (this.state.status === "idle") this.publish({ ...this.base, status: "idle" });
+  }
+
   private publish(state: DesktopUpdateState) {
     this.state = state;
     this.options.onState?.(state);
@@ -332,7 +345,8 @@ export class DesktopUpdater {
       }
       releaseUrl = `${releaseUrl}/tag/${encodeURIComponent(release.tag_name)}`;
       const mode = canInstallInPlace(this.options.appBundlePath, this.options.isPackaged) ? "inplace" : "dmg";
-      const pick = selectMacAsset(release.assets, mode);
+      const compat = this.options.shellCompat && (this.options.canHotUpdate?.() ?? true) ? this.options.shellCompat : null;
+      const pick = selectMacAsset(release.assets, mode, compat);
       if (!pick) throw new Error("此版本没有可安装的 macOS arm64 更新包");
       if (!isAllowedDownloadUrl(pick.asset.browser_download_url) || !isAllowedDownloadUrl(pick.sums.browser_download_url)) {
         throw new Error("更新地址不是受信任的 GitHub HTTPS 地址");
@@ -433,6 +447,24 @@ export class DesktopUpdater {
         const error = "缓存的更新包 SHA-256 校验失败，请重新下载";
         this.publish({ ...this.base, status: "error", error, releaseUrl });
         return { ok: false, error };
+      }
+      if (installMode === "hot") {
+        const { shellCompat, bundledRuntimePath, onHotUpdate, userData } = this.options;
+        if (!shellCompat || !bundledRuntimePath || !onHotUpdate) throw new Error("当前环境不支持轻量热更新");
+        const activated = await activateRuntimeBundle(downloadedPath, latestVersion, shellCompat, userData, bundledRuntimePath);
+        try {
+          await onHotUpdate(activated.root, latestVersion);
+        } catch (error) {
+          clearActiveRuntime(userData);
+          await rm(activated.root, { recursive: true, force: true }).catch(() => {});
+          throw error;
+        }
+        await pruneRuntimeUpdates(userData, activated.root);
+        await rm(downloadedPath, { force: true }).catch(() => {});
+        this.base.currentVersion = latestVersion;
+        this.selection = undefined;
+        this.publish({ ...this.base, status: "up-to-date", latestVersion, checkedAt: new Date().toISOString() });
+        return { ok: true };
       }
       if (installMode === "dmg") {
         const error = await shell.openPath(downloadedPath);
