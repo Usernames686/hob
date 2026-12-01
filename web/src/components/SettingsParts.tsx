@@ -2,11 +2,15 @@
 import type { CSSProperties, ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { UpdateCheck } from "../../../shared/types.ts";
+import { desktopUpdateBridge } from "../desktop-bridge.ts";
+import { desktopUpdateVersion, useDesktopUpdate } from "../desktop-state.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
 
 /** 有新版本且未关闭更新提示时返回最新版本号，其余情况返回 null。 */
-export function availableVersion(update: UpdateCheck | null | undefined, muted = false): string | null {
+export function useUpdateVersion(update: UpdateCheck | null | undefined, muted = false): string | null {
+  const desktop = useDesktopUpdate();
+  if (desktopUpdateBridge()) return desktopUpdateVersion(desktop, muted);
   return !muted && update?.status === "available" ? update.latest : null;
 }
 

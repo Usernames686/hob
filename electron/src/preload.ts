@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { HobDesktop } from "../../web/src/desktop-bridge.ts";
 
+function subscribe<T extends unknown[]>(channel: string, callback: (...args: T) => void) {
+  const listener = (_event: Electron.IpcRendererEvent, ...args: T) => callback(...args);
+  ipcRenderer.on(channel, listener);
+  return () => { ipcRenderer.removeListener(channel, listener); };
+}
+
 if (process.isMainFrame && location.protocol === "http:" && location.hostname === "127.0.0.1" && location.pathname === "/") {
   const bridge: HobDesktop = {
     pickDirectory: () => ipcRenderer.invoke("hob:pick-directory"),
@@ -8,16 +14,22 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     revealPath: (path) => ipcRenderer.invoke("hob:reveal-path", path),
     notify: (title, body, target) => ipcRenderer.invoke("hob:notify", title, body, target),
     setTheme: (theme) => ipcRenderer.invoke("hob:set-theme", theme),
-    onOpenSettings(callback) {
-      const listener = () => callback();
-      ipcRenderer.on("hob:open-settings", listener);
-      return () => { ipcRenderer.removeListener("hob:open-settings", listener); };
-    },
-    onNotificationClick(callback) {
-      const listener = (_event: Electron.IpcRendererEvent, target: Parameters<typeof callback>[0]) => callback(target);
-      ipcRenderer.on("hob:notification-click", listener);
-      return () => { ipcRenderer.removeListener("hob:notification-click", listener); };
-    },
+    getEnvironment: () => ipcRenderer.invoke("hob:get-environment"),
+    getPrefs: () => ipcRenderer.invoke("hob:get-prefs"),
+    onPrefsChanged: callback => subscribe("hob:prefs-changed", callback),
+    setPrefs: patch => ipcRenderer.invoke("hob:set-prefs", patch),
+    moveToApplications: () => ipcRenderer.invoke("hob:move-to-applications"),
+    openSystemPrivacy: pane => ipcRenderer.invoke("hob:open-system-privacy", pane),
+    sendTestNotification: () => ipcRenderer.invoke("hob:send-test-notification"),
+    getUpdateState: () => ipcRenderer.invoke("hob:get-update-state"),
+    checkForUpdates: () => ipcRenderer.invoke("hob:check-for-updates"),
+    downloadUpdate: () => ipcRenderer.invoke("hob:download-update"),
+    cancelUpdateDownload: () => ipcRenderer.invoke("hob:cancel-update-download"),
+    installUpdate: () => ipcRenderer.invoke("hob:install-update"),
+    onOpenSettings: callback => subscribe("hob:open-settings", callback),
+    onNotificationClick: callback => subscribe("hob:notification-click", callback),
+    onUpdateState: callback => subscribe("hob:update-state", callback),
+    onOpenAbout: callback => subscribe("hob:open-about", callback),
   };
   contextBridge.exposeInMainWorld("hobDesktop", bridge);
   window.addEventListener("DOMContentLoaded", () => document.documentElement.classList.add("macos-app"), { once: true });

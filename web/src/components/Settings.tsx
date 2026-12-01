@@ -100,7 +100,9 @@ import {
   type Theme,
 } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { DesktopGeneralCard, DesktopUpdaterCard } from "./DesktopSettingsCards.tsx";
+import { desktopBridge, desktopUpdateBridge } from "../desktop-bridge.ts";
+import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { MemoryInspector } from "./MemoryInspector.tsx";
 import { ModelConfigDialog } from "./providers/ModelConfigDialog.tsx";
@@ -270,7 +272,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const [navQuery, setNavQuery] = useState("");
   const groups = sectionGroups();
   const current = s.section ?? (narrow ? null : "general");
-  const updateVersion = availableVersion(s.update, s.updateMuted);
+  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   // 换分栏、进出子页都从顶上看起
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -685,6 +687,8 @@ function GeneralSection() {
         />
         <div className="note">{t("开启后在聊天输入框中直接显示对话模型切换按钮；关闭时仍可在「+」菜单中切换。")}</div>
       </Group>
+
+      <DesktopGeneralCard />
 
       <Group>
         <div className="lbl">{t("个人信息")}</div>
@@ -2751,6 +2755,8 @@ export function AboutView({
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => { if (copyTimer.current !== null) window.clearTimeout(copyTimer.current); }, []);
   if (!about) return <Empty>{t("正在读取版本信息…")}</Empty>;
+  const bridge = desktopBridge();
+  const updater = desktopUpdateBridge();
   const update = about.update;
   return (
     <>
@@ -2765,12 +2771,13 @@ export function AboutView({
           <div className="about-hero-sub">{t("你的个人 AI 助手工作台")}</div>
         </div>
       </div>
+      {updater ? <DesktopUpdaterCard /> : null}
       <div className="kvcard">
         <div className="kvrow">
           <span className="k">{t("Hob 版本")}</span>
           <span className="v">{about.version}</span>
         </div>
-        {!updateMuted && update?.status === "available" ? (
+        {!updater && !updateMuted && update?.status === "available" ? (
           <a className="kvrow linkrow" href={`${UPSTREAM_REPO_URL}/releases/tag/v${update.latest}`} target="_blank" rel="noreferrer">
             <span className="k update-available">{t("有新版本 {version}", { version: update.latest })}</span>
             <span className="v">
@@ -2778,11 +2785,11 @@ export function AboutView({
               <Icon name="out" size={13} />
             </span>
           </a>
-        ) : !updateMuted && update?.status === "up-to-date" ? (
+        ) : !updater && !updateMuted && update?.status === "up-to-date" ? (
           <div className="kvrow">
             <span className="k update-status">{t("已是最新版本")}</span>
           </div>
-        ) : !updateMuted && update?.status === "error" ? (
+        ) : !updater && !updateMuted && update?.status === "error" ? (
           <div className="kvrow">
             <span className="k update-status update-error">{t("检查更新失败：{reason}", { reason: update.error })}</span>
           </div>
@@ -2803,6 +2810,17 @@ export function AboutView({
           <span className="k">{t("数据目录")}</span>
           <span className="v kv-copy-val">
             <span className="mono">{about.home}</span>
+            {bridge ? (
+              <button
+                type="button"
+                className="hob-icon-btn kv-copy-btn"
+                title={t("在 Finder 中显示")}
+                aria-label={t("在 Finder 中显示")}
+                onClick={() => void bridge.revealPath(about.home)}
+              >
+                <Icon name="folder" size={14} />
+              </button>
+            ) : null}
             <button
               type="button"
               className="hob-icon-btn kv-copy-btn"

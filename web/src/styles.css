@@ -12239,3 +12239,451 @@ html.macos-app .desktop-directory button { flex-shrink: 0; }
   background: var(--field);
   box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
 }
+
+/* 12. macOS 桌面端首次引导与软件更新卡片 */
+.ob-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1150;
+  display: grid;
+  place-items: center;
+  padding: 24px 20px;
+  background:
+    radial-gradient(ellipse 68% 52% at 50% 18%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 74%),
+    color-mix(in srgb, var(--bg) 72%, rgba(0, 0, 0, 0.24));
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  animation: enter-fade var(--t-mid) var(--ease-in);
+}
+.ob-card {
+  width: min(620px, 100%);
+  max-height: min(86vh, 720px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  -webkit-backdrop-filter: blur(36px) saturate(1.6);
+  backdrop-filter: blur(36px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 var(--surface-sheen),
+    0 0 0 0.5px var(--surface-hairline),
+    var(--shadow-lg);
+  overflow: hidden;
+  animation: popup-in var(--t-mid) var(--ease-spring);
+}
+.ob-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 22px 12px;
+  border-bottom: 0.5px solid var(--surface-hairline);
+}
+.ob-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text3);
+  background: transparent;
+  transition: background-color var(--t-fast) var(--ease-soft), color var(--t-fast) var(--ease-soft);
+}
+.ob-step-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--field);
+  color: var(--text3);
+}
+.ob-step.active {
+  background: var(--field);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+.ob-step.active .ob-step-num {
+  background: var(--user);
+  color: var(--utext);
+}
+.ob-step.done {
+  color: var(--text2);
+}
+.ob-step.done .ob-step-num {
+  background: color-mix(in srgb, var(--ok) 18%, var(--field));
+  color: var(--ok);
+}
+@media (hover: hover) {
+  .ob-step:not(.active):hover {
+    background: var(--hover);
+    color: var(--text2);
+  }
+}
+.ob-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 26px 18px;
+}
+.ob-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ob-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 4px 8px 6px;
+}
+.ob-hero.compact {
+  padding-top: 2px;
+}
+.ob-title {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.ob-desc {
+  margin: 0;
+  max-width: 460px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.ob-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--field));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.ob-callout-main {
+  flex: 1;
+  min-width: 0;
+}
+.ob-callout-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ob-callout .note {
+  margin-top: 3px;
+}
+.ob-list .mline {
+  gap: 12px;
+  padding: 12px 0;
+}
+.ob-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ob-row-info .note {
+  margin-top: 0;
+}
+.ob-inline-note {
+  padding: 2px 14px 10px;
+  font-size: 12.5px;
+}
+.ob-privacy {
+  margin-top: 2px;
+}
+.ob-privacy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+.ob-privacy-body p {
+  margin: 0;
+  line-height: 1.55;
+}
+.ob-connect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.ob-connect-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 18px 18px 16px;
+  border-radius: 18px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--t-fast) var(--ease-spring), background-color var(--t-fast) var(--ease-soft), box-shadow var(--t-fast) var(--ease-soft);
+}
+.ob-connect-card.primary {
+  background: color-mix(in srgb, var(--accent) 8%, var(--field));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+@media (hover: hover) {
+  .ob-connect-card:hover {
+    transform: translateY(-1px);
+    background: var(--sel);
+  }
+  .ob-connect-card.primary:hover {
+    background: color-mix(in srgb, var(--accent) 13%, var(--field));
+  }
+}
+.ob-connect-card:active {
+  transform: scale(0.985);
+}
+.ob-connect-ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+  margin-bottom: 2px;
+}
+.ob-connect-card.primary .ob-connect-ic {
+  background: var(--user);
+  color: var(--utext);
+  box-shadow: none;
+}
+.ob-connect-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ob-connect-card .note {
+  margin-top: 0;
+  line-height: 1.45;
+}
+.ob-prov-done {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ob-done-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ob-prov-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ob-prov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px 6px 8px;
+  border-radius: 11px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.ob-prov-chip .note {
+  margin-top: 0;
+  font-weight: 400;
+}
+.ob-style-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ob-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 22px 16px;
+  border-top: 0.5px solid var(--surface-hairline);
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+.ob-foot .sp {
+  flex: 1;
+}
+
+/* 关于页：macOS 应用内同步更新卡片 */
+.du-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  border-radius: 20px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+.du-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.du-head-main {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.du-head-main .note {
+  margin-top: 0;
+}
+.du-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.du-repo-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text2);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+.du-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 0;
+  font-size: 13px;
+}
+.du-release {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--surface-hairline);
+}
+.du-release .note {
+  margin-top: 0;
+}
+.du-release-top {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.du-new-ver {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.du-notes {
+  margin-top: 0;
+}
+.du-notes-body {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.du-notes-body > :first-child {
+  margin-top: 0;
+}
+.du-notes-body > :last-child {
+  margin-bottom: 0;
+}
+.du-notes-body ul,
+.du-notes-body ol {
+  padding-left: 18px;
+}
+.du-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.du-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--surface-hairline);
+}
+.du-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.du-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--card);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+.du-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 180ms linear;
+}
+.du-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.du-progress-foot .note {
+  margin-top: 0;
+}
+.du-error {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--surface-hairline);
+}
+.du-card .hob-btn:not(.hob-btn-primary) {
+  background: var(--card);
+}
+.du-card .disclosure-row {
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+@media (max-width: 600px) {
+  .ob-body { padding: 18px 16px 14px; }
+  .ob-callout { flex-direction: column; align-items: stretch; }
+}

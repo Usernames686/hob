@@ -11,7 +11,7 @@ import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { Panel } from "./Panel.tsx";
 import { usePinDrag } from "./PinDrag.ts";
-import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 
 /** 手机首页只关心这几位：切页（mobile/sel/gsel）变了不重画这一大片。 */
 const pickList = (s: State) => ({
@@ -27,7 +27,7 @@ const pickList = (s: State) => ({
 
 export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
-  const updateVersion = availableVersion(s.update, s.updateMuted);
+  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false, () => true);

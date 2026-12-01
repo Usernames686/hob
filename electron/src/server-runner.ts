@@ -59,7 +59,9 @@ export class ServerRunner {
   private child?: ChildProcess;
   managed = false;
 
-  constructor(private root: string, private packaged: boolean) {}
+  constructor(private root: string, private packaged: boolean, private onExit: () => void) {}
+
+  get managedExited() { return this.managed && !this.child; }
 
   async start(signal: AbortSignal): Promise<string> {
     const path = await loginPath();
@@ -105,7 +107,11 @@ export class ServerRunner {
       stderr = (stderr + chunk.toString()).slice(-3000);
       process.stderr.write(chunk);
     });
-    child.once("exit", () => { if (this.child === child) this.child = undefined; });
+    child.once("exit", () => {
+      if (this.child !== child) return;
+      this.child = undefined;
+      this.onExit();
+    });
     const startup = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     const ready = once(child, "message", { signal: startup });
     const exited = once(child, "exit", { signal: startup }).then(([code, reason]) => {

@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     root: ".",
-    include: ["server/test/**/*.test.ts", "web/test/**/*.test.ts", "web/src/**/*.test.tsx"],
+    include: ["server/test/**/*.test.ts", "web/test/**/*.test.ts", "web/src/**/*.test.tsx", "electron/test/**/*.test.ts"],
     testTimeout: 30_000,
     hookTimeout: 30_000,
     maxWorkers: 2,

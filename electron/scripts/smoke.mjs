@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,11 +15,9 @@ const executablePath = join(bundle, "Contents/MacOS/Hob");
 const runtime = join(bundle, "Contents/Resources/runtime");
 const scratch = await realpath(await mkdtemp(join(tmpdir(), "hob desktop smoke ")));
 const profile = join(scratch, "profile");
-const env = { ...process.env, HOB_HOME: join(scratch, "data"), HOB_HOST: "127.0.0.1", HOB_PORT: "0", PATH: "/usr/bin:/bin" };
-delete env.HOB_PASSWORD;
-delete env.NODE_PATH;
-delete env.NODE_OPTIONS;
-delete env.ELECTRON_RUN_AS_NODE;
+const home = join(scratch, "home");
+const env = { HOME: home, CFFIXED_USER_HOME: home, TMPDIR: scratch, SHELL: "/bin/sh", PATH: "/usr/bin:/bin",
+  HOB_HOME: join(scratch, "data"), HOB_HOST: "127.0.0.1", HOB_PORT: "0" };
 const args = [`--user-data-dir=${profile}`, "--use-mock-keychain"];
 let app;
 let external;
@@ -39,6 +37,7 @@ async function launch() {
 
 const occupied = createServer((_req, res) => res.writeHead(404).end());
 try {
+  await mkdir(home);
   occupied.listen(0, "127.0.0.1");
   await once(occupied, "listening");
   env.HOB_PORT = String(occupied.address().port);
@@ -46,11 +45,36 @@ try {
   assert.notEqual(new URL(url).port, env.HOB_PORT);
   assert.equal(await app.evaluate(({ app }) => app.isPackaged && process.arch === "arm64" && process.versions.node.startsWith("22.")), true);
   assert.equal(await app.evaluate(({ app }) => app.getPath("userData")), profile);
+  assert.equal(await realpath(await app.evaluate(({ app }) => app.getPath("home"))), home);
   assert.equal(await page.evaluate(() => typeof window.require), "undefined");
+
+  // First-launch desktop bridge, onboarding auto-open, persistence, and updater card in packaged app.
+  const desktopEnv = await page.evaluate(() => window.hobDesktop.getEnvironment());
+  assert.equal(desktopEnv.releaseRepo, "Usernames686/hob");
+  assert.equal(desktopEnv.homeDir, env.HOB_HOME);
+  const initialPrefs = await page.evaluate(() => window.hobDesktop.getPrefs());
+  assert.equal(initialPrefs.onboardingDone, false);
+  const updateInit = await page.evaluate(() => window.hobDesktop.getUpdateState());
+  assert.equal(updateInit.repo, "Usernames686/hob");
+  await page.locator(".ob-backdrop").waitFor({ timeout: 10_000 });
+  await page.locator(".ob-step").last().click();
+  await page.locator(".ob-style-card input").fill("Smoke test");
+  await page.route("**/api/settings", route => route.request().method() === "PUT"
+    ? route.fulfill({ status: 503, json: { error: "Test save failure" } }) : route.continue());
+  await page.locator(".ob-foot .hob-btn-primary").click();
+  await page.locator(".ob-foot [role=alert]").waitFor();
+  assert.equal((await page.evaluate(() => window.hobDesktop.getPrefs())).onboardingDone, false);
+  await page.unroute("**/api/settings");
+  await page.locator(".ob-foot .hob-btn-primary").click();
+  await page.locator(".ob-backdrop").waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal((await page.evaluate(() => window.hobDesktop.getPrefs())).onboardingDone, true);
+
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items[0].submenu.items.find(i => i.accelerator === "Cmd+,").click());
   await page.waitForURL("**/#/settings**");
   await page.evaluate(() => window.hobDesktop.setTheme("dark"));
   assert.equal(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource), "dark");
+  await page.goto(`${url}/#/settings/about`);
+  await page.locator(".du-card").waitFor({ timeout: 10_000 });
 
   // Cancel and select use the same IPC path as the real native chooser.
   await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });

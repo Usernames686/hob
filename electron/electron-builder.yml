@@ -16,9 +16,15 @@ extraResources:
       - trayTemplate.png
       - trayTemplate@2x.png
 afterPack: scripts/stage-runtime.mjs
+publish:
+  provider: github
+  owner: Usernames686
+  repo: hob
 mac:
   target:
     - target: dmg
+      arch: [arm64]
+    - target: zip
       arch: [arm64]
   category: public.app-category.productivity
   icon: build/icon.icns

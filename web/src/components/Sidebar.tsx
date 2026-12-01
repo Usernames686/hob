@@ -10,11 +10,11 @@ import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { usePinDrag } from "./PinDrag.ts";
-import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 
 export function Sidebar() {
   const s = useApp();
-  const updateVersion = availableVersion(s.update, s.updateMuted);
+  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false, () => true);

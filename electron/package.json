@@ -1,7 +1,8 @@
 {
   "name": "hob-desktop",
   "productName": "Hob",
-  "version": "1.20.0",
+  "version": "1.21.0",
+  "hobReleaseRepo": "Usernames686/hob",
   "description": "Hob for macOS",
   "author": "Hob contributors",
   "private": true,
@@ -12,7 +13,9 @@
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/make-icns.mjs",
     "dev": "npm run icons && npm run compile && electron .",
-    "build": "npm run icons && npm run compile && electron-builder --mac dmg --arm64 --config electron-builder.yml"
+    "test": "npm --prefix .. test -- electron/test/updater.test.ts",
+    "build": "npm run icons && npm run compile && electron-builder --mac dmg zip --arm64 --publish never",
+    "postbuild": "node scripts/checksums.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../shared/i18n.ts";
-import { desktopBridge } from "./desktop-bridge.ts";
+import { desktopBridge, desktopPrefsBridge } from "./desktop-bridge.ts";
+import { watchDesktopState } from "./desktop-state.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
 import { NewAssistantDialog } from "./components/AssistantCreate.tsx";
@@ -16,6 +17,7 @@ import { MobileList, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
+import { DesktopOnboarding } from "./components/DesktopOnboarding.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
@@ -24,7 +26,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, jumpToApproval, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openAssistantTopic, openGroup, openSettings, saveDesktopWidth, savePanelWidth, saveSideWidth, selectGroup, setAssistantCreateOpen, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, jumpToApproval, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openAssistantTopic, openGroup, openSettings, saveDesktopWidth, savePanelWidth, saveSideWidth, selectGroup, setAssistantCreateOpen, setSection, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -99,18 +101,23 @@ export function App() {
   useEffect(() => {
     void start();
   }, []);
+  useEffect(watchDesktopState, []);
 
   useEffect(() => {
     const bridge = desktopBridge();
     if (!bridge || s.phase !== "ready") return;
     const offSettings = bridge.onOpenSettings(openSettings);
+    const offAbout = bridge.onOpenAbout?.(() => {
+      openSettings();
+      setSection("about");
+    });
     const offClick = bridge.onNotificationClick(target => {
       if (target.kind === "approval") void jumpToApproval(target.id);
       else if (target.kind === "group") void selectGroup(target.id);
       else if (target.topicId) void openAssistantTopic(target.id, target.topicId);
       else void openAssistantMain(target.id);
     });
-    return () => { offSettings(); offClick(); };
+    return () => { offSettings(); offAbout?.(); offClick(); };
   }, [s.phase]);
 
   useEffect(() => {
@@ -350,6 +357,7 @@ export function App() {
     <CommandPalette />
     {s.sharedInbox && <ShareInboxDialog />}
     {s.assistantCreateOpen && <NewAssistantDialog onClose={() => setAssistantCreateOpen(false)} />}
+    {desktopPrefsBridge() && <DesktopOnboarding />}
   </>;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管

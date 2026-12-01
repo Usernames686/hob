@@ -2,12 +2,15 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, s
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { issueCookie } from "../../server/src/auth.ts";
-import type { NotificationTarget } from "../../web/src/desktop-bridge.ts";
+import type { DesktopEnvironment, DesktopPrefs, NotificationTarget } from "../../web/src/desktop-bridge.ts";
+import { hobReleaseRepo } from "../package.json";
+import { getDesktopPrefs, setDesktopPrefs } from "./prefs.ts";
 import { currentConfig, home, ServerRunner } from "./server-runner.ts";
 import { createTray } from "./tray.ts";
+import { canInstallInPlace, DesktopUpdater, resolveAppBundlePath } from "./updater.ts";
 
 const root = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
-const runner = new ServerRunner(root, app.isPackaged);
+const runner = new ServerRunner(root, app.isPackaged, () => { origin = ""; });
 const lifetime = new AbortController();
 let win: BrowserWindow | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
@@ -15,6 +18,25 @@ let origin = "";
 let busy = false;
 let isQuitting = false;
 let stopped = false;
+let scheduledCheck = false;
+const bundle = resolveAppBundlePath(process.execPath);
+const releaseRepo = process.env.HOB_RELEASE_REPO?.trim() || hobReleaseRepo;
+const updater = new DesktopUpdater({
+  currentVersion: app.getVersion(), repo: releaseRepo, home, userData: app.getPath("userData"),
+  appBundlePath: bundle, isPackaged: app.isPackaged,
+  onState: state => {
+    if (win && !win.isDestroyed() && trustedPage(win.webContents.getURL())) win.webContents.send("hob:update-state", state);
+  },
+  onBeforeRestart: () => app.quit(),
+});
+
+function desktopEnvironment(): DesktopEnvironment {
+  const packagedMac = process.platform === "darwin" && app.isPackaged;
+  const inApplications = packagedMac && app.isInApplicationsFolder();
+  return { inApplications, canMoveToApplications: packagedMac && !inApplications,
+    notificationsSupported: Notification.isSupported(), appVersion: app.getVersion(),
+    releaseRepo, homeDir: home, canInstallInPlace: canInstallInPlace(bundle, packagedMac) };
+}
 
 function focus() {
   if (!win || win.isDestroyed()) return;
@@ -26,6 +48,10 @@ function focus() {
 function trustedPage(raw: string) {
   const url = URL.parse(raw);
   return !!url && url.origin === origin && url.pathname === "/";
+}
+
+function prefsChanged(prefs: DesktopPrefs) {
+  if (win && !win.isDestroyed() && trustedPage(win.webContents.getURL())) win.webContents.send("hob:prefs-changed", prefs);
 }
 
 async function openExternal(raw: string) {
@@ -67,6 +93,53 @@ function registerIpc() {
     });
     notification.show();
   });
+  ipcMain.handle("hob:get-environment", event => { trusted(event); return desktopEnvironment(); });
+  ipcMain.handle("hob:get-prefs", event => { trusted(event); return getDesktopPrefs(); });
+  ipcMain.handle("hob:set-prefs", (event, patch: unknown) => {
+    trusted(event);
+    const prefs = setDesktopPrefs(patch);
+    prefsChanged(prefs);
+    tray?.update(!busy && runner.managed);
+    return prefs;
+  });
+  ipcMain.handle("hob:move-to-applications", event => {
+    const window = trusted(event);
+    try {
+      if (process.platform !== "darwin" || !app.isPackaged) return { ok: false, error: "仅已打包的 macOS 应用支持移动" };
+      if (app.isInApplicationsFolder()) return { ok: true };
+      const zh = app.getLocale().startsWith("zh");
+      const moved = app.moveToApplicationsFolder({ conflictHandler: conflict => {
+        const running = conflict === "existsAndRunning";
+        return dialog.showMessageBoxSync(window, {
+          type: "question", defaultId: 0, cancelId: 0,
+          message: running ? (zh ? "切换到正在运行的 Hob？" : "Switch to the running copy of Hob?")
+            : (zh ? "替换「应用程序」中的 Hob？" : "Replace the copy of Hob in Applications?"),
+          buttons: [zh ? "取消" : "Cancel", zh ? "继续" : "Continue"],
+        }) === 1;
+      } });
+      if (moved) return { ok: true };
+      return { ok: false, error: "已取消移动应用" };
+    } catch (error) { return { ok: false, error: String(error) }; }
+  });
+  ipcMain.handle("hob:open-system-privacy", (event, pane: unknown) => {
+    trusted(event);
+    if (pane === "all-files") return shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+    if (pane === "notifications") return shell.openExternal("x-apple.systempreferences:com.apple.preference.notifications");
+    throw new Error("无效的系统设置面板");
+  });
+  ipcMain.handle("hob:send-test-notification", event => {
+    trusted(event);
+    try {
+      if (!Notification.isSupported()) return { ok: false, error: "系统不支持通知" };
+      new Notification({ title: "Hob 通知已就绪", body: "任务完成或需要审批时，Hob 会通过系统通知提醒你。" }).show();
+      return { ok: true };
+    } catch (error) { return { ok: false, error: String(error) }; }
+  });
+  ipcMain.handle("hob:get-update-state", event => { trusted(event); return updater.getUpdateState(); });
+  ipcMain.handle("hob:check-for-updates", event => { trusted(event); return updater.checkForUpdates(); });
+  ipcMain.handle("hob:download-update", event => { trusted(event); return updater.downloadUpdate(); });
+  ipcMain.handle("hob:cancel-update-download", event => { trusted(event); return updater.cancelUpdateDownload(); });
+  ipcMain.handle("hob:install-update", event => { trusted(event); return updater.installUpdate(); });
 }
 
 const stateFile = () => join(app.getPath("userData"), "window-state.json");
@@ -119,7 +192,10 @@ function createWindow() {
   });
   window.on("close", (event) => {
     saveBounds();
-    if (!isQuitting) { event.preventDefault(); window.hide(); }
+    if (isQuitting) return;
+    event.preventDefault();
+    if (getDesktopPrefs().closeToTray) window.hide();
+    else app.quit();
   });
   window.on("moved", saveBounds);
   window.on("resized", saveBounds);
@@ -128,16 +204,23 @@ function createWindow() {
 }
 
 function installMenu() {
+  const zh = app.getLocale().startsWith("zh");
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: "Hob", submenu: [
-      { role: "about", label: "关于 Hob" }, { type: "separator" },
-      { label: "设置…", accelerator: "Cmd+,", click: () => { focus(); win?.webContents.send("hob:open-settings"); } },
-      { type: "separator" }, { role: "hide", label: "隐藏 Hob" }, { role: "hideOthers", label: "隐藏其他" },
-      { role: "unhide", label: "全部显示" }, { type: "separator" }, { role: "quit", label: "退出 Hob" },
+      { role: "about" },
+      { label: zh ? "检查更新…" : "Check for Updates…", click: () => {
+        focus();
+        if (win && trustedPage(win.webContents.getURL())) win.webContents.send("hob:open-about");
+        void updater.checkForUpdates();
+      } },
+      { type: "separator" },
+      { label: zh ? "设置…" : "Settings…", accelerator: "Cmd+,", click: () => { focus(); win?.webContents.send("hob:open-settings"); } },
+      { type: "separator" }, { role: "hide" }, { role: "hideOthers" },
+      { role: "unhide" }, { type: "separator" }, { role: "quit" },
     ] },
-    { label: "编辑", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: "视图", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" }] },
-    { role: "windowMenu", label: "窗口" },
+    { label: zh ? "编辑" : "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    { label: zh ? "视图" : "View", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" }] },
+    { role: "windowMenu" },
   ]));
 }
 
@@ -155,14 +238,22 @@ async function connect(restart = false) {
       headers: { Cookie: `hob=${cookie}` }, redirect: "error", signal: AbortSignal.timeout(3000),
     });
     if (!response.ok || (await response.json()).ok !== true) throw new Error("本地 Hob 服务与当前数据目录的登录凭据不匹配。");
-    lifetime.signal.throwIfAborted();
-    origin = url;
     await session.defaultSession.cookies.set({ url, name: "hob", value: cookie, httpOnly: true, sameSite: "lax", path: "/" });
+    lifetime.signal.throwIfAborted();
+    if (runner.managedExited) throw new Error("内置服务已退出");
+    origin = url;
     const window = win ?? createWindow();
     await window.loadURL(url);
     focus();
+    if (app.isPackaged && !scheduledCheck) {
+      scheduledCheck = true;
+      setTimeout(() => {
+        if (!isQuitting && updater.getUpdateState().status === "idle") void updater.checkForUpdates();
+      }, 8000).unref();
+    }
   } catch (error) {
     if (!isQuitting) {
+      origin = "";
       dialog.showErrorBox("无法打开 Hob", error instanceof Error ? error.message : String(error));
       if (!win) app.quit();
     }
@@ -182,9 +273,10 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (isQuitting) return;
     isQuitting = true;
+    origin = "";
     lifetime.abort();
     saveBounds();
-    void runner.stop().finally(() => { stopped = true; tray?.destroy(); app.quit(); });
+    void Promise.allSettled([runner.stop(), updater.cancelUpdateDownload()]).then(() => { stopped = true; tray?.destroy(); app.quit(); });
   });
   void app.whenReady().then(() => {
     // Cookies are host-scoped. Keep this credential off other loopback ports, including WebSockets.
@@ -203,7 +295,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     installMenu();
     nativeTheme.on("updated", updateBackground);
-    tray = createTray(app.isPackaged ? process.resourcesPath : join(root, "electron/build"), home, focus, () => { void connect(true); });
+    tray = createTray(app.isPackaged ? process.resourcesPath : join(root, "electron/build"), home, focus, () => { void connect(true); }, prefsChanged);
     return connect();
   });
 }

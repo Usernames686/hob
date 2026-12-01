@@ -33,7 +33,7 @@ import { JOB_STATUS } from "./status-meta.tsx";
 import { assistantTopicGroups, ownerGroup, topicFace, topicGroups, topicPreview } from "../topics.ts";
 import { GroupCluster, groupPreview } from "./Groups.tsx";
 import { todoStamp } from "./status-meta.tsx";
-import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { UpdateDot, useUpdateVersion } from "./SettingsParts.tsx";
 import { useContextBox, useHoldMenu } from "./hold-menu.ts";
 
 /** 群头部第二行：几个成员。 */
@@ -237,9 +237,9 @@ export function GroupSidebar({ groupId }: { groupId?: string }) {
   const g = ownerGroup(s.groups, groupId ?? s.gsel);
   const [creating, setCreating] = useState(false);
   const [showAllClosed, setShowAllClosed] = useState(false);
+  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   if (!g) return null;
   const groups = topicGroups(s.groups, g.id);
-  const updateVersion = availableVersion(s.update);
 
   return (
     <aside className="side gside">
@@ -395,8 +395,8 @@ function AssistantTopicRows({ a, mobile = false }: { a: AssistantSummary; mobile
 export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
   const s = useApp();
   const a = s.assistants.find((x) => x.id === (assistantId ?? s.sel));
+  const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   if (!a || !a.topics) return null;
-  const updateVersion = availableVersion(s.update);
   return (
     <aside className="side gside">
       <div className="gside-head">
