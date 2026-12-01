@@ -26,8 +26,14 @@ try {
   }
   const dest = join(out, runtimeZip);
   rmSync(dest, { force: true });
-  if (platform === "win32") execFileSync("tar.exe", ["-a", "-cf", dest, "-C", scratch, "."], { stdio: "inherit" });
-  else execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", scratch, dest], { stdio: "inherit" });
+  if (platform === "win32") {
+    execFileSync("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:HOB_ZIP_SRC, $env:HOB_ZIP_DST)",
+    ], { stdio: "inherit", env: { ...process.env, HOB_ZIP_SRC: scratch, HOB_ZIP_DST: dest } });
+  } else {
+    execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", scratch, dest], { stdio: "inherit" });
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

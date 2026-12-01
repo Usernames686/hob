@@ -93,7 +93,12 @@ export async function activateRuntimeBundle(
   bundledRuntime: string,
 ): Promise<{ root: string; version: string }> {
   const windows = process.platform === "win32";
-  const entries = await execute(windows ? "tar.exe" : "/usr/bin/unzip", [windows ? "-tf" : "-Z1", zipPath], { maxBuffer: 8 * 1024 * 1024 });
+  const entries = windows
+    ? await execute("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[System.IO.Compression.ZipFile]::OpenRead($env:HOB_ZIP_SRC); try { $z.Entries | ForEach-Object { $_.FullName } } finally { $z.Dispose() }",
+    ], { maxBuffer: 8 * 1024 * 1024, env: { ...process.env, HOB_ZIP_SRC: zipPath } })
+    : await execute("/usr/bin/unzip", ["-Z1", zipPath], { maxBuffer: 8 * 1024 * 1024 });
   if (!entries.stdout.split(/\r?\n/).every(isSafeZipEntry)) {
     throw new Error("ZIP 包含不安全的文件路径");
   }
@@ -101,8 +106,14 @@ export async function activateRuntimeBundle(
   await mkdir(baseDir, { recursive: true, mode: 0o700 });
   const targetDir = await mkdtemp(join(baseDir, `v${expectedVersion}-`));
   try {
-    if (windows) await execute("tar.exe", ["-xf", zipPath, "-C", targetDir]);
-    else await execute("/usr/bin/ditto", ["-xk", zipPath, targetDir]);
+    if (windows) {
+      await execute("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-Command",
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:HOB_ZIP_SRC, $env:HOB_ZIP_DST)",
+      ], { env: { ...process.env, HOB_ZIP_SRC: zipPath, HOB_ZIP_DST: targetDir } });
+    } else {
+      await execute("/usr/bin/ditto", ["-xk", zipPath, targetDir]);
+    }
     const pkg = JSON.parse(await readFile(join(targetDir, "package.json"), "utf8"));
     if (pkg?.version !== expectedVersion) throw new Error("更新包的应用版本与 Release 不一致");
     // 确保复用内置 node_modules 和 bin（不信任压缩包自带的同名条目）。
