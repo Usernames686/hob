@@ -20,6 +20,48 @@ beforeEach(async () => {
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
+it.each([
+  ["assistant", "hob", "/api/assistants/hob/messages"],
+  ["topic", "hob@tp-a", "/api/assistants/hob/topics/tp-a/messages"],
+  ["group", "group:team", "/api/groups/team/messages"],
+])("%s 未送达后重试沿用原请求头、正文和附件；重新发言生成新键", async (kind, key, path) => {
+  vi.mocked(api.sendMessage).mockRestore();
+  vi.mocked(api.sendGroupMessage).mockRestore();
+  vi.spyOn(api, "assistantTopicItems").mockResolvedValue({ items: [], jobs: [], approvals: [], drafts: [], hasMore: false });
+  if (kind === "topic") await store.openAssistantTopic("hob", "tp-a");
+  else if (kind === "group") await store.selectGroup("team");
+  else await store.select("hob");
+  const uploaded = vi.spyOn(api, "upload").mockResolvedValue("/uploads/notes.txt");
+  const quote = { itemId: "original", text: "引用的话" };
+  const requests: RequestInit[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    expect(url).toBe(path);
+    requests.push(init);
+    if (requests.length === 1) throw new Error("连接中断");
+    return Response.json({ item: { kind: "user", speaker: "user", text: "继续", id: String(requests.length), at: new Date().toISOString() } });
+  });
+  store.setQuote(quote);
+  store.attach([new File(["笔记"], "notes.txt")]);
+  store.setText("继续");
+  await store.send();
+  const [failed] = store.getState().pending[key];
+  expect(failed.status).toBe("failed");
+  await store.retryPending(failed);
+  expect(store.getState().pending[key]).toEqual([]);
+  expect(requests).toHaveLength(2);
+  for (const request of requests) {
+    expect(request.method).toBe("POST");
+    expect(new Headers(request.headers).get("Idempotency-Key")).toBe(failed.localId);
+    expect(JSON.parse(String(request.body))).toEqual({ text: "继续", quote, files: ["/uploads/notes.txt"], clientMessageId: failed.localId });
+  }
+  expect(uploaded).toHaveBeenCalledTimes(1);
+  await store.send("继续");
+  expect(requests).toHaveLength(3);
+  const nextId = JSON.parse(String(requests[2].body)).clientMessageId;
+  expect(new Headers(requests[2].headers).get("Idempotency-Key")).toBe(nextId);
+  expect(nextId).not.toBe(failed.localId);
+});
+
 it("助手、同 id 的群和话题分别保留草稿和引用，发送只清当前草稿", async () => {
   const quote = { itemId: "quoted", text: "原话" };
   await store.select("hob");
@@ -35,13 +77,13 @@ it("助手、同 id 的群和话题分别保留草稿和引用，发送只清当
 
   await store.selectGroup("hob");
   await store.send();
-  expect(api.sendGroupMessage).toHaveBeenCalledWith("hob", { text: "给群" });
+  expect(api.sendGroupMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "给群" });
   await store.select("hob");
   await store.send();
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "给助手", quote });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "给助手", quote });
   await store.selectGroup("topic");
   await store.send();
-  expect(api.sendGroupMessage).toHaveBeenCalledWith("topic", { text: "给话题" });
+  expect(api.sendGroupMessage).toHaveBeenCalledWith("topic", { clientMessageId: expect.any(String), text: "给话题" });
   await store.selectGroup("hob");
   await store.send();
   expect(api.sendGroupMessage).toHaveBeenCalledTimes(2);
@@ -58,12 +100,12 @@ it("切走后才完成的上传留在原话题，另一对话只发送自己输�
   const sending = store.send();
   upload.resolve("/topic/notes.txt");
   await sending;
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "另一件事" });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "另一件事" });
 
   await store.selectGroup("topic");
   expect(store.composerDraft(store.getState()).attachments).toMatchObject([{ status: "done", path: "/topic/notes.txt" }]);
   await store.send();
-  expect(api.sendGroupMessage).toHaveBeenCalledWith("topic", { text: "", files: ["/topic/notes.txt"] });
+  expect(api.sendGroupMessage).toHaveBeenCalledWith("topic", { clientMessageId: expect.any(String), text: "", files: ["/topic/notes.txt"] });
   expect(api.upload).toHaveBeenCalledExactlyOnceWith(file, { groupId: "topic" });
 });
 
@@ -77,9 +119,9 @@ it("从首页给主助手发消息时，只发送首页文字并保留主助手�
   store.goHome();
   await store.select("hob");
   await store.send("来自首页");
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "来自首页" });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "来自首页" });
   await store.send();
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "未写完", quote, files: ["/hob/draft.txt"] });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "未写完", quote, files: ["/hob/draft.txt"] });
 });
 
 it("首页挂载附件并发送时，发给主助手且不覆盖主助手原有的草稿和附件", async () => {
@@ -97,7 +139,7 @@ it("首页挂载附件并发送时，发给主助手且不覆盖主助手原有�
   expect(store.getState().homeAttachments).toHaveLength(1);
   await store.sendFromHome("");
   expect(store.getState().homeAttachments).toEqual([]);
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "", files: ["/hob/home.png"] });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "", files: ["/hob/home.png"] });
   expect(store.composerDraft(store.getState(), "hob").text).toBe("原草稿");
   expect(store.composerDraft(store.getState(), "hob").attachments).toHaveLength(1);
 });
@@ -114,7 +156,7 @@ it("切走后上传失败，回到原对话发送时用原文件重试", async (
   expect(store.composerDraft(store.getState()).attachments).toMatchObject([{ status: "failed" }]);
   await store.send();
   expect(api.upload).toHaveBeenNthCalledWith(2, file, { assistantId: "hob" });
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "", files: ["/hob/notes.txt"] });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "", files: ["/hob/notes.txt"] });
 });
 
 it("归档会话移除它的草稿，退出登录清理其余草稿", async () => {
@@ -145,7 +187,7 @@ it("系统分享始终发给主助手，即使等待时间线时切走；首页�
   await store.selectGroup("team");
   history.resolve({ items: [], drafts: [], approvals: [], jobs: [], hasMore: false });
   await sending;
-  expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "分享", files: ["/hob/share.txt"] });
+  expect(api.sendMessage).toHaveBeenCalledWith("hob", { clientMessageId: expect.any(String), text: "分享", files: ["/hob/share.txt"] });
   expect(store.getState().gsel).toBe("team");
   expect(store.getState().homeAttachments).toMatchObject([{ path: "/hob/home.txt", status: "done" }]);
 });

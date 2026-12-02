@@ -87,11 +87,12 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   for (const plugin of runtime.plugins.store.list()) retirePluginCards(runtime, plugin.id, restarted);
   runtime.groups.recoverHandovers();
   await runtime.router.recover();
-  // 重启后没有在跑的一轮（且不在等待自动续跑），任务按中断、转交按中断处理过了：手上没活的待办这时候收起
+  // 队列、转交和待续跑的会话已恢复，这时才收起手上没活的待办。
   releaseIdleTodosAtStartup(runtime);
   void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
   runtime.routines.start();
   runtime.jobs.startWatchdog();
+  runtime.jobs.pump();
   runtime.desktopEvents.restart();
   // 消耗统计第一次要扫一遍会话文件（几百 MB）：先异步跑起来，服务不等它
   runtime.usage.warmup();

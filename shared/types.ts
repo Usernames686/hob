@@ -911,7 +911,7 @@ export interface JobStep {
   durationMs?: number;
   /** tool：还在跑 */
   running?: boolean;
-  /** 你补的那句已经交给任务，但任务还在做当前这一步，做完才会读到 */
+  /** 补充已经受理，等待任务启动或当前步骤做完后读取 */
   queued?: boolean;
 }
 
@@ -934,6 +934,14 @@ export type SedimentStatus =
   | { status: "saved"; name: string; title: string; version: number; updated: boolean }
   | { status: "empty"; reason: string }
   | { status: "failed"; reason: string };
+
+/** 会话开好前收到的要求，按收到的顺序随任务存盘。续做的第一句用作本轮启动指令。 */
+export interface PendingJobReply {
+  id: string;
+  at: Iso;
+  text: string;
+  followUp?: true;
+}
 
 export interface Job {
   id: string; // "t-" + 4 位以上
@@ -960,6 +968,7 @@ export interface Job {
   inputs?: string[]; // 交给任务的附件（绝对路径）
   routineId?: string; // 由定时触发
   after?: string[]; // 前置任务：这些都做完了才开始，有一个没做成它就不开始
+  pendingReplies?: PendingJobReply[];
   sediment?: SedimentStatus; // 在原任务中沉淀技能，不改变任务状态
   skillsUsed?: string[]; // 这次读过的沉淀技能（AssistantSkill.name：助手自己的和群里沉淀的）
   delegationId?: string; // 转交回合创建的任务
@@ -1572,6 +1581,7 @@ export type HobEvent =
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {
   text: string;
+  clientMessageId?: string; // 同一次发送及其重试共用，按会话去重
   quote?: { itemId: string; text: string };
   files?: string[]; // /api/uploads 返回的路径
 }

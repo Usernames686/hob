@@ -33,6 +33,7 @@ import type {
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createAssistant, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { TopicError } from "./assistant-topics.ts";
+import { createChatMessageSender } from "./chat-messages.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { checkDesktopUrl } from "./desktop.ts";
@@ -86,7 +87,9 @@ const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
 
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
-  const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
+  const { store, bus, router, jobs, routines, config } = runtime;
+  const app = new Hono();
+  const sendMessage = createChatMessageSender();
   app.use("*", async (c, next) => {
     await next();
     if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
@@ -1428,20 +1431,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/assistants/:id/messages", async (c) => {
     const id = c.req.param("id");
     if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as {
-      text?: string;
-      quote?: { itemId: string; text: string };
-      files?: string[];
-    };
-    const text = (body.text ?? "").trim();
-    // 和 Telegram 一样，只发图片 / 文件不写字也行
-    if (!text && !body.files?.length) return c.json({ error: "消息内容为空" }, 400);
-    const item = await router.send(id, {
-      text,
-      ...(body.quote ? { quote: body.quote } : {}),
-      ...(body.files?.length ? { files: body.files } : {}),
-    });
-    return c.json({ item }, 202);
+    return sendMessage(c, ["assistant", id], (body) => router.send(id, body));
   });
 
   app.post("/api/assistants/:id/stop", async (c) => {
@@ -1577,24 +1567,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const tid = c.req.param("tid");
     try {
       runtime.assistantTopics.requireTopic(id, tid);
-      const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown };
-      const text = typeof body.text === "string" ? body.text.trim() : "";
-      const files = Array.isArray(body.files) ? body.files.filter((path): path is string => typeof path === "string" && !!path) : [];
-      if (!text && !files.length) return c.json({ error: "消息内容为空" }, 400);
-      const quote = body.quote as { itemId?: unknown; text?: unknown } | undefined;
-      if (quote !== undefined && (typeof quote?.itemId !== "string" || typeof quote?.text !== "string")) {
-        return c.json({ error: "引用的消息无效：要 itemId 和 text" }, 400);
-      }
-      const item = await router.send(
-        id,
-        {
-          text,
-          ...(quote ? { quote: { itemId: quote.itemId as string, text: quote.text as string } } : {}),
-          ...(files.length ? { files } : {}),
-        },
-        { topicId: tid },
-      );
-      return c.json({ item }, 202);
+      return await sendMessage(c, ["assistant", id, "topic", tid], (body) => router.send(id, body, { topicId: tid }));
     } catch (error) {
       return topicErr(c, error);
     }
@@ -2035,19 +2008,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/groups/:id/messages", async (c) => {
     const id = c.req.param("id");
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown };
-    const text = typeof body.text === "string" ? body.text.trim() : "";
-    const files = Array.isArray(body.files) ? body.files.filter((path): path is string => typeof path === "string" && !!path) : [];
-    if (!text && !files.length) return c.json({ error: "消息内容为空" }, 400);
-    const quote = body.quote as { itemId?: unknown; text?: unknown } | undefined;
-    if (quote !== undefined && (typeof quote?.itemId !== "string" || typeof quote?.text !== "string")) return c.json({ error: "引用的消息无效：要 itemId 和 text" }, 400);
     try {
-      const item = await runtime.groups.send(id, {
-        text,
-        ...(quote ? { quote: { itemId: quote.itemId as string, text: quote.text as string } } : {}),
-        ...(files.length ? { files } : {}),
-      });
-      return c.json({ item }, 202);
+      return await sendMessage(c, ["group", id], (body) => runtime.groups.send(id, body));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }

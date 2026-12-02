@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ThinkingLevelMap } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type JsonObject, type ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
@@ -148,7 +148,7 @@ export function call(name: string, args: Record<string, unknown>) {
   // 老用例写的 instruction 就是现在的交接说明 note（工具现在拒绝没声明的参数）
   const { instruction, ...rest } = args;
   const handoff = ["start_job", "message_assistant", "message_group", "open_topic"].includes(name) && !("note" in args) ? { ...rest, note: instruction ?? "测试交接说明" } : args;
-  return fauxAssistantMessage([fauxToolCall(name, handoff)], { stopReason: "toolUse" });
+  return fauxAssistantMessage([fauxToolCall(name, handoff as JsonObject)], { stopReason: "toolUse" });
 }
 
 export async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {

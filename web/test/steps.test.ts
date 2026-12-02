@@ -11,6 +11,15 @@ function tool(id: string, extra: Partial<JobStep> = {}): JobStep {
 }
 
 describe("任务过程合并", () => {
+  it("两条相同的排队补充各按自己的 id 确认，重复事件也不会提前划掉另一条", () => {
+    const first: JobStep = { id: "q-1", kind: "text", at: "2026-11-01", from: "user", text: "继续", queued: true };
+    const second = { ...first, id: "q-2" };
+    const read = { ...first, queued: undefined };
+    const list = mergeStep([first, second], read);
+    expect(mergeStep(list, read)).toEqual([read, second]);
+    expect(mergeStep(list, { ...second, queued: undefined })).toEqual([read, { ...second, queued: undefined }]);
+  });
+
   it("补充先显示为等待读取；被任务读到后换成正式的一行，重新拉 transcript 也不重复", () => {
     const mine = (id: string, extra: Partial<JobStep> = {}): JobStep => ({ id, kind: "text", at: "2026-11-01T01:00:00.000Z", from: "user", text: "改成只关私聊", ...extra });
     const waiting = mergeStep([tool("call-1", { running: true })], mine("q1", { queued: true }));
@@ -209,9 +218,10 @@ describe("任务详情分轮", () => {
       { status: "done", startedAt: "01", endedAt: "02", summary: "报告一", files: ["文件一"], followUp: "第二轮说明" },
       { status: "stuck", startedAt: "03", endedAt: "04", summary: "报告二", followUp: "第三轮说明" },
     ] };
-    const rounds = jobDetailRounds(job, [tool("a", { at: "01" }), tool("b", { at: "02" }), tool("c", { at: "03" }), tool("d", { at: "05" })]);
+    const queued: JobStep = { id: "q", kind: "text", at: "04", from: "user", text: "还没开跑时补的", queued: true };
+    const rounds = jobDetailRounds(job, [tool("a", { at: "01" }), tool("b", { at: "02" }), tool("c", { at: "03" }), tool("d", { at: "05" }), queued]);
     expect(rounds.map((round) => round.instruction)).toEqual(["初始说明", "第二轮说明", "第三轮说明"]);
-    expect(rounds.map((round) => round.steps?.map((step) => step.id))).toEqual([["a", "b"], ["c"], ["d"]]);
+    expect(rounds.map((round) => round.steps?.map((step) => step.id))).toEqual([["a", "b"], ["c"], ["d", "q"]]);
     expect(rounds.map((round) => round.job.summary)).toEqual(["报告一", "报告二", undefined]);
     expect(rounds.map((round) => round.job.files)).toEqual([["文件一"], undefined, undefined]);
     expect(jobDetailRounds(job, undefined)[0].steps).toBeUndefined();

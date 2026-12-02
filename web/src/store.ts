@@ -2761,7 +2761,7 @@ async function deliver(p: PendingMessage) {
   setPending(key, p.localId, { status: "sending", error: undefined });
   try {
     const files = await uploadedPaths(p);
-    const body = { text: p.text, quote: p.quote, files: files.length ? files : undefined };
+    const body = { clientMessageId: p.localId, text: p.text, quote: p.quote, files: files.length ? files : undefined };
     // 服务端那条顶替待发的这条：不再播入场动画（已经在屏幕上了）
     if (p.group) {
       const sent = await api.sendGroupMessage(p.to, body);
@@ -2850,7 +2850,7 @@ export async function send(standaloneText?: string) {
 async function enqueueMessage(to: string, groupId: string | null, topicId: string | null, text: string, draft: ComposerDraft, clearDraft: boolean) {
   const key = groupId ? `group:${groupId}` : assistantSessionKey(to, topicId);
   const p: PendingMessage = {
-    localId: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    localId: `local-${crypto.getRandomValues(new Uint32Array(4)).join("-")}`,
     to,
     ...(topicId ? { topicId } : {}),
     ...(groupId ? { group: true as const } : {}),
@@ -2872,8 +2872,9 @@ async function enqueueMessage(to: string, groupId: string | null, topicId: strin
   await deliver(p);
 }
 
-/** 点了「未送达」的重试。 */export function retryPending(p: PendingMessage) {
-  void deliver(p);
+/** 点了「未送达」的重试。 */
+export function retryPending(p: PendingMessage) {
+  return deliver(p);
 }
 
 export function discardPending(p: PendingMessage) {

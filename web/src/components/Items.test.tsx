@@ -17,6 +17,14 @@ import { ItemList, visibleItems } from "./Items.tsx";
 const card = () => renderToStaticMarkup(<ItemList items={[{ kind: "job", id: "item", at: "2026-01-01T00:00:00Z", jobId: "t-1" }]} />);
 
 describe("对话卡片出处", () => {
+  it.each(["queued", "waiting", "running", "done", "stopped", "stuck", "failed"] as const)("%s 任务卡按状态显示补充入口", (status) => {
+    state.status = status;
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    try {
+      expect(card().includes("补充要求")).toBe(["queued", "waiting", "running"].includes(status));
+    } finally { state.status = "done"; vi.unstubAllGlobals(); }
+  });
+
   it.each([
     [{ status: "running" }, "沉淀技能中…"],
     [{ status: "saved", name: "x", title: "写报告", version: 1, updated: false }, "已沉淀技能「写报告」"],

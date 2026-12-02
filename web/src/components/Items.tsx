@@ -326,7 +326,7 @@ function JobCard({ job: current, round, fresh, itemId }: { job: Job; round?: num
   const [swapped, setSwapped] = useState(false); // 状态刚变过：图标播淡出／弹一下
   const reply = useLeave(replying, 200);
   const running = job.status === "running";
-  const canReply = !past && (running || job.status === "waiting");
+  const canReply = !past && (running || job.status === "waiting" || job.status === "queued");
   const bad = job.status === "stuck" || job.status === "failed";
   const reason = jobReason(job);
   const owner = s.assistants.find((a) => a.id === job.assistantId);

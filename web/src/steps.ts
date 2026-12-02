@@ -4,16 +4,18 @@ import type { Job, JobStep } from "../../shared/types.ts";
 
 /** 同一个 id 到了就替换（工具输出流式更新、跑完补结果），否则接在末尾。 */
 export function mergeStep(list: JobStep[], step: JobStep): JobStep[] {
+  const index = list.findIndex((item) => item.id === step.id);
+  if (index >= 0) {
+    const next = list.slice();
+    next[index] = step;
+    return next;
+  }
   // 补的那句被任务读到了：去掉「等待读取」那行，正式的一行接在读到它的位置
   if (step.from === "user" && !step.queued) {
     const waiting = list.findIndex((item) => item.queued && item.text === step.text);
     if (waiting >= 0) list = list.filter((_, i) => i !== waiting);
   }
-  const index = list.findIndex((item) => item.id === step.id);
-  if (index < 0) return [...list, step];
-  const next = list.slice();
-  next[index] = step;
-  return next;
+  return [...list, step];
 }
 
 /** 拉回一整份 transcript 时，把还没落盘的实时步骤接在后面；同一个 id 以落盘的为准。 */
@@ -161,7 +163,10 @@ export function jobDetailRounds(job: Job, steps: JobStep[] | undefined) {
     // 沉淀是这一轮结束以后接着做的一段：有沉淀结果时，这一段的过程也算在它自己那一轮里
     const end = last ? undefined : round.sediment ? nextStart : round.endedAt;
     const instruction = index === 0 ? job.instruction : history[index - 1].followUp;
-    const own = steps?.filter((step) => (!start || step.at >= start) && (!end || step.at <= end) && (!nextStart || step.at < nextStart));
+    const own = steps?.filter((step) => {
+      if (step.queued) return last; // 排队时补的要求可能早于这一轮的 startedAt
+      return (!start || step.at >= start) && (!end || step.at <= end) && (!nextStart || step.at < nextStart);
+    });
     // 续做那一轮的第一句（「谁接着说（时间）：…」）就是上面的「这一轮的要求」，不再列一遍；轮中途补充的照常列
     const repeat = index > 0 && instruction ? own?.findIndex((step) => step.from === "user" && step.text?.endsWith(instruction.trim())) ?? -1 : -1;
     return {

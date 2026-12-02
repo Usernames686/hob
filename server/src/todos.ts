@@ -215,7 +215,7 @@ export function releaseIdleTodos(runtime: HobRuntime, assistantId: string, place
   publishTodos(runtime, assistantId, place);
 }
 
-/** 启动时把各会话手上已经没活的待办收起：任务和转交都按中断处理过了，再没有手上的活。 */
+/** 启动时根据恢复后的队列、转交和会话，收起手上已经没活的待办。 */
 export function releaseIdleTodosAtStartup(runtime: HobRuntime): void {
   for (const assistant of runtime.store.assistants()) {
     releaseIdleTodos(runtime, assistant.id);

@@ -114,8 +114,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-function json(body: unknown, method = "POST"): RequestInit {
-  return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+function json(body: unknown, method = "POST", headers?: Record<string, string>): RequestInit {
+  return { method, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) };
+}
+
+function messageRequest(body: SendMessageBody): RequestInit {
+  return json(body, "POST", body.clientMessageId ? { "Idempotency-Key": body.clientMessageId } : undefined);
 }
 
 export interface EventHandlers {
@@ -494,7 +498,7 @@ export const realApi: HobApi = {
     ),
   profile: (assistantId) => req<Profile>(`/api/assistants/${encodeURIComponent(assistantId)}/profile`),
   sendMessage: (assistantId, body) =>
-    req<{ item: Item }>(`/api/assistants/${encodeURIComponent(assistantId)}/messages`, json(body)),
+    req<{ item: Item }>(`/api/assistants/${encodeURIComponent(assistantId)}/messages`, messageRequest(body)),
   stopAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/stop`, { method: "POST" }),
   rewindAssistant: (assistantId, beforeItemId) =>
@@ -533,7 +537,7 @@ export const realApi: HobApi = {
   sendAssistantTopicMessage: (assistantId, topicId, body) =>
     req<{ item: Item }>(
       `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/messages`,
-      json(body),
+      messageRequest(body),
     ),
   readAssistantTopic: (assistantId, topicId) =>
     req<void>(
@@ -665,7 +669,7 @@ export const realApi: HobApi = {
     ),
   exportGroup: (groupId) => req<ExportedMarkdown>(`/api/groups/${encodeURIComponent(groupId)}/export`),
   sendGroupMessage: (groupId, body) =>
-    req<{ item: GroupItem }>(`/api/groups/${encodeURIComponent(groupId)}/messages`, json(body)),
+    req<{ item: GroupItem }>(`/api/groups/${encodeURIComponent(groupId)}/messages`, messageRequest(body)),
   markGroupRead: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/read`, { method: "POST" }),
   stopGroup: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/stop`, { method: "POST" }),
   groupQueueAction: (groupId, action) =>
