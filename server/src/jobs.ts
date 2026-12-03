@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
-import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { dirname, extname, join, relative, resolve } from "node:path";
+import { parseSessionEntries, type AgentSession, type SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { commandSummary } from "../../shared/command.ts";
 import { t } from "../../shared/i18n.ts";
@@ -22,6 +22,8 @@ import type {
   SavedSkill,
 } from "../../shared/types.ts";
 import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
+import { canonicalPath, writablePath } from "./write-protection.ts";
+import { checkSensitivePath } from "./files.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { resolveMovedPath } from "./layout.ts";
@@ -29,7 +31,7 @@ import { availableDesktopTools, browserShellEnv, type DesktopToolSession } from 
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
-import { engineDir } from "./config.ts";
+import { archiveAssistantsDir, assistantJobsDir, engineDir } from "./config.ts";
 import { jobModel, assistantForPlace } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
@@ -49,6 +51,7 @@ import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
+import { cleanupJobWorktree, createJobWorktree, gitRepoRoot, inspectJobWorktree, repairArchivedWorktree } from "./worktree.ts";
 
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const ACTIVITY_LIMIT = 200;
@@ -110,6 +113,7 @@ export interface StartJobInput {
   title: string;
   instruction: string;
   cwd?: string;
+  worktree?: boolean;
   /** 交给任务的附件（图片会当图片给模型，其他只在说明里列路径） */
   files?: string[];
   model?: string;
@@ -185,10 +189,29 @@ export function jobResultEvent(job: Job, prefix = jobResultHeader(job), skillTit
   const status = job.status === "done" ? "已完成" : job.status === "stuck" ? "受阻" : job.status === "stopped" ? "已停止" : "失败";
   const result = job.summary;
   const header = `${prefix}（${job.id}）${status}${job.durationMs !== undefined ? `，用时 ${duration(job.durationMs)}${job.expect ? `，预计 ${job.expect.minutes} 分钟` : ""}` : ""}。\n过程：工具操作 ${toolCount} 次，${skillTitles.length ? `用了技能${skillTitles.map((title) => `「${title}」`).join("")}` : "没用技能"}。${hint ? `\n${hint}` : ""}`;
-  if (!result) return `${header}\n${job.statusReason ?? "没有结果"}`;
-  return result.length > EVENT_SUMMARY_MAX
-    ? `${header}\n结果（共 ${result.length} 字，以下是前 3,000 字；全文：${job.reportPath}）：\n${result.slice(0, EVENT_SUMMARY_MAX)}`
-    : `${header}\n结果：\n${result}`;
+  const report = !result ? job.statusReason ?? "没有结果" : result.length > EVENT_SUMMARY_MAX
+    ? `结果（共 ${result.length} 字，以下是前 3,000 字；全文：${job.reportPath}）：\n${result.slice(0, EVENT_SUMMARY_MAX)}`
+    : `结果：\n${result}`;
+  const tree = job.worktree;
+  if (!tree) return `${header}\n${report}`;
+  const changes = tree.changedFiles === undefined ? t("无法读取改动数量") : t("{n} 个文件有改动", { n: tree.changedFiles });
+  return `${header}\n${report}\n${t("工作树：{branch} · {path} · {changes}", { branch: tree.branch, path: tree.path, changes })}`;
+}
+
+async function withWorktreeStatus(job: Job): Promise<Job> {
+  if (!job.worktree || job.worktree.cleanedUp) return job;
+  const { changedFiles, diffStat, ...worktree } = job.worktree;
+  try { return { ...job, worktree: { ...worktree, ...await inspectJobWorktree(worktree.path) } }; }
+  catch (error) {
+    console.error("读取任务工作树状态失败：", worktree.path, error);
+    return { ...job, worktree };
+  }
+}
+
+function requireJobWorktree(job: Job): void {
+  if (job.worktree && (job.worktree.cleanedUp || !existsSync(join(job.worktree.path, ".git")))) {
+    throw new Error("任务工作树已移除，请在项目仓库中创建新任务。");
+  }
 }
 
 /** 提示行和结果里要的那几项：哪份技能、叫什么、是不是从这个任务沉淀出来的。 */
@@ -227,6 +250,10 @@ function waitingStep({ id, at, text }: PendingJobReply): JobStep {
   return { id, at, text, kind: "text", from: "user", queued: true };
 }
 
+function workerReply(reply: PendingJobReply) {
+  return { customType: JOB_REPLY_TYPE, content: reply.text, display: false, details: reply.id };
+}
+
 function trim(value: string, max = 240): string {
   const oneLine = value.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
@@ -261,6 +288,8 @@ export class JobManager {
   private workers = new Map<string, WorkerState>();
   private queue: string[] = [];
   private replying = new Map<string, Promise<SavedSkill[] | undefined>>();
+  readonly archiving = new Set<string>();
+  private cleaning = new Set<string>();
   private finishing = new Map<string, Promise<void>>();
   private sediments = new Map<string, SedimentState>();
 
@@ -387,8 +416,16 @@ export class JobManager {
     const expect: NonNullable<Job["expect"]> = input.routineId && durations.length
       ? { minutes: Math.max(1, Math.ceil(median / 60_000)), source: "routine", runs: durations.length }
       : input.expectMinutes !== undefined ? { minutes: input.expectMinutes, source: "assistant" } : { minutes: 10, source: "default" };
-    // 任务自己的目录总是建好：指定了 cwd 的任务也用它放临时文件和隔离着的副本
-    const ownDir = this.store.workDir(id, assistantId);
+    let worktree: Job["worktree"];
+    if (input.worktree) {
+      const jobsDir = assistantJobsDir(this.runtime.home, assistantId);
+      mkdirSync(jobsDir, { recursive: true });
+      // A new job's default cwd inherits its repository from this parent directory.
+      const root = await gitRepoRoot(validatedCwd ?? jobsDir);
+      const subdir = validatedCwd ? relative(realpathSync(root), realpathSync(validatedCwd)) : "";
+      worktree = await createJobWorktree(root, id, join(this.runtime.home, "worktrees", id, "checkout"));
+      validatedCwd = join(worktree.path, subdir);
+    }
     const job: Job = {
       id,
       assistantId,
@@ -400,7 +437,8 @@ export class JobManager {
       createdAt: new Date().toISOString(),
       stats: { reads: 0, commands: 0, edits: 0 },
       activity: [],
-      cwd: validatedCwd ?? ownDir,
+      cwd: validatedCwd,
+      ...(worktree ? { worktree } : {}),
       model: picked.model.ref,
       thinking: picked.model.thinking,
       ...(picked.modelReason ? { modelReason: picked.modelReason } : {}),
@@ -412,9 +450,25 @@ export class JobManager {
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
     };
-    this.store.saveJob(job);
-    if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
-    await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    try {
+      if (worktree && validatedCwd && (!existsSync(validatedCwd) || !statSync(validatedCwd).isDirectory() || !isInside(realpathSync(worktree.path), realpathSync(validatedCwd)))) {
+        throw new Error(`工作目录不存在：${validatedCwd}`);
+      }
+      if (this.archiving.has(assistantId) || !this.store.assistant(assistantId)) throw new Error("助手不存在或已归档");
+      const ownDir = this.store.workDir(id, assistantId);
+      job.cwd ??= ownDir;
+      this.store.saveJob(job);
+    } catch (error) {
+      if (worktree) await cleanupJobWorktree(worktree.repoRoot, worktree.path, worktree.branch);
+      throw error;
+    }
+    try {
+      if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
+      await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    } catch (error) {
+      if (worktree) await this.finish(id, "failed", undefined, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
     if (signal?.aborted) {
       await this.finish(job.id, "stopped", undefined, t("创建任务调用已中止"));
       signal.throwIfAborted();
@@ -485,6 +539,14 @@ export class JobManager {
     return (job.after ?? []).every((id) => this.store.job(id)?.status === "done");
   }
 
+  private checkResumeDependencies(job: Job): void {
+    const blocked = (job.after ?? []).filter(id => {
+      const before = this.store.job(id);
+      return !before || (ENDED.includes(before.status) && before.status !== "done");
+    });
+    if (blocked.length) throw new Error(t("请先处理前置任务：{ids}", { ids: blocked.join(", ") }));
+  }
+
   /** 前置没做成：等它的任务结束为受阻，链上后面的一层一层跟着停，每层都按结果事件通知派它的助手。 */
   private async blockDependents(job: Job): Promise<void> {
     if (job.status === "done") return;
@@ -506,6 +568,7 @@ export class JobManager {
    * 停下沉淀的那一刻还在跑的调用也不会落到任务上。
    */
   private async openWorkerSession(job: Job, sediment = false): Promise<{ session: AgentSession; manager: SessionManager; mcpServers: Record<string, string>; scriptRevokes: Set<() => void>; desktop?: DesktopToolSession }> {
+    requireJobWorktree(job);
     const assistant = this.store.assistant(job.assistantId);
     // 生图要两头都满足：助手开着，而且设置里真配了图像模型
     const baseAbilities = assistant?.abilities ?? ALL_ABILITIES;
@@ -663,9 +726,9 @@ export class JobManager {
     const replies = latest.pendingReplies ?? [];
     Object.assign(worker, opened, { job: latest, queued: replies.map(waitingStep) });
     // 上次可能在开会话前就停了。没有原说明的会话先发原说明，续做和补充一起跟在后面。
-    const resumed = replies[0]?.followUp && session.messages.some((message) => message.role === "user") ? replies[0] : undefined;
+    const resumed = replies.some(reply => reply.followUp) && session.messages.some(message => message.role === "user") ? replies[0] : undefined;
     const images = resumed ? [] : imageContents(running.inputs);
-    let firstPrompt = true;
+    const delivered = new Set<string>();
 
     session.subscribe((event) => {
       if (worker.stopped) return;
@@ -722,6 +785,13 @@ export class JobManager {
           ? event.message.errorMessage ?? "模型服务出错"
           : undefined;
         worker.lastActivityAt = Date.now();
+        // Pi persists preceding custom messages after their message_end listeners return.
+        if (delivered.size) {
+          const current = this.store.job(job.id)!;
+          const pending = current.pendingReplies?.filter(reply => !delivered.has(reply.id));
+          if (current.pendingReplies) this.store.saveJob({ ...current, pendingReplies: pending?.length ? pending : undefined });
+          delivered.clear();
+        }
         this.recordSteps(running.id, event.message);
         this.addUsage(running.id, event.message);
         worker.job = this.store.job(running.id) ?? worker.job;
@@ -731,28 +801,14 @@ export class JobManager {
         worker.lastActivityAt = Date.now();
         if (event.type === "agent_start" && worker.starting) {
           worker.starting = false;
-          if (latest.pendingReplies?.length) {
-            const { pendingReplies, ...current } = this.store.job(job.id)!;
-            worker.job = current;
-            this.store.saveJob(current);
-          }
         }
         if (event.type === "message_start" && event.message.role === "custom" && event.message.customType === JOB_REPLY_TYPE) {
           const id = event.message.details;
           const index = worker.queued.findIndex((step) => step.id === id);
           if (index >= 0) {
             const [step] = worker.queued.splice(index, 1);
+            delivered.add(step.id);
             this.emitStep(job.id, { ...step, at: new Date(event.message.timestamp).toISOString(), queued: undefined });
-          }
-        }
-        if (event.type === "message_start" && event.message.role === "user") {
-          // 补的那句被任务读到了：id 和 transcript 推导出来的一样，前端拿它换掉「等待读取」那行
-          const text = textOfContent(event.message.content).trim();
-          const index = worker.queued.findIndex((step) => firstPrompt ? step.id === resumed?.id : step.text === text);
-          firstPrompt = false;
-          if (index >= 0) {
-            worker.queued.splice(index, 1);
-            this.emitStep(running.id, { id: `u${event.message.timestamp}`, kind: "text", at: new Date(event.message.timestamp).toISOString(), from: "user", text });
           }
         }
         return;
@@ -761,15 +817,17 @@ export class JobManager {
     });
 
     const inputFiles = running.inputs?.length ? `附带文件：\n${running.inputs.map((file) => `- ${file}`).join("\n")}` : "";
-    const instruction = resumed?.text ?? [running.instruction, inputFiles, this.afterBrief(running)].filter(Boolean).join("\n\n");
+    const instruction = [running.instruction, inputFiles, this.afterBrief(running)].filter(Boolean).join("\n\n");
     // nextTurn 把每条补充按顺序放在启动指令后，一次模型调用就能看到全部，且过程里仍是各自的一行。
     const supplements = resumed ? replies.slice(1) : replies;
     for (const reply of supplements) {
-      await session.sendCustomMessage({ customType: JOB_REPLY_TYPE, content: reply.text, display: false, details: reply.id }, { deliverAs: "nextTurn" });
+      await session.sendCustomMessage(workerReply(reply), { deliverAs: "nextTurn" });
     }
     if (worker.stopped || this.workers.get(job.id) !== worker) return;
-    void session
-      .prompt(instruction, images.length ? { images } : undefined)
+    const prompt = resumed
+      ? session.sendCustomMessage(workerReply(resumed), { triggerTurn: true })
+      : session.prompt(instruction, images.length ? { images } : undefined);
+    void prompt
       .catch(async (error: unknown) => {
         if (!worker.stopped) await this.finish(running.id, "failed", undefined, error instanceof Error ? error.message : String(error));
       });
@@ -915,7 +973,8 @@ export class JobManager {
   reportFromTool(jobId: string, data: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[] }): void {
     const worker = this.workers.get(jobId);
     if (!worker) return;
-    worker.reported = { ...data, ...(data.files ? { files: data.files.map((path) => resolve(worker.job.cwd ?? this.store.workDir(jobId), path)) } : {}) };
+    const files = data.files?.map(path => resolve(worker.job.cwd ?? this.store.workDir(jobId), path));
+    worker.reported = { ...data, files: this.preserveFiles(worker.job, files, worker.job.rounds?.length ?? 0) };
     worker.finishTimer ??= setTimeout(() => void this.applyReport(jobId), 200);
   }
 
@@ -982,7 +1041,7 @@ export class JobManager {
         job.instruction,
       ].join("\n"),
     );
-    const next: Job = {
+    const next = await withWorktreeStatus({
       ...job,
       pendingReplies: undefined,
       status,
@@ -992,7 +1051,7 @@ export class JobManager {
       ...(options.summary !== undefined ? { summary: cleanSummary } : {}),
       ...(options.reason ? { statusReason: options.reason } : {}),
       ...(options.summary !== undefined ? { files: options.files ?? [] } : {}),
-    };
+    });
     this.store.saveJob(next);
     for (const path of options.files ?? []) void this.runtime.knowledge.collect({ origin: "output", path, description: job.title, assistantId: job.assistantId, jobId: job.id, ...(job.topicId ? { topicId: job.topicId } : {}) }).catch((error) => console.error("知识库收集失败：", error));
     // 转交里的任务：先把转交重新打开，结果由目标助手接着处理完才回流 Hob（见 DelegationManager.resume）
@@ -1045,10 +1104,76 @@ export class JobManager {
     }
   }
 
-  async reply(jobId: string, text: string, source: "user" | "router" = "user"): Promise<SavedSkill[] | undefined> {
+  async resume(jobId: string, note?: string): Promise<Job> {
+    const job = this.store.job(jobId);
+    if (!job) throw new Error("任务不存在");
+    const instruction = note?.trim() || (job.interruptedByRestart
+      ? t("服务重启导致上一轮中断，请先检查当前工作目录中已有的改动和状态，接着完成剩余工作并用 report 汇报结果。")
+      : t("请先检查当前工作目录中已有的改动和状态，接着完成剩余工作并用 report 汇报结果。"));
+    await this.submitReply(jobId, instruction, "user", true);
+    return this.store.job(jobId)!;
+  }
+
+  private preserveFiles(job: Job, files: string[] | undefined, round: number): string[] | undefined {
+    const tree = job.worktree;
+    if (!tree || !files?.length) return files;
+    const root = canonicalPath(tree.path);
+    const outputs = join(this.runtime.home, "worktrees", job.id, "outputs");
+    return files.map(file => {
+      const inCheckout = isInside(tree.path, file);
+      if (!inCheckout && !existsSync(file)) return file;
+      const real = realpathSync(file);
+      if (!isInside(root, real)) {
+        if (inCheckout) throw new Error(t("这个文件不对页面开放"));
+        return file;
+      }
+      if (checkSensitivePath(file, this.runtime.home)) throw new Error(t("这个文件不对页面开放"));
+      if (!statSync(real).isFile()) throw new Error(t("交付件必须是普通文件：{path}", { path: file }));
+      const name = inCheckout ? relative(tree.path, file) : relative(root, real);
+      const target = writablePath(this.runtime.home, [outputs], join(outputs, String(round), name));
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(real, target);
+      return target;
+    });
+  }
+
+  worktreeBusy(jobId: string): boolean {
+    return this.cleaning.has(jobId) || this.sediments.has(jobId) || this.replying.has(jobId) || this.finishing.has(jobId);
+  }
+
+  async cleanupWorktree(jobId: string, force = false): Promise<Job> {
+    const job = this.store.job(jobId);
+    if (!job) throw new Error("任务不存在");
+    if (!job.worktree) throw new Error("这个任务没有独立工作树。");
+    if (job.worktree.cleanedUp) return job;
+    if (!ENDED.includes(job.status) || this.archiving.has(job.assistantId) || this.worktreeBusy(jobId)) throw new Error("任务仍在使用工作树，请等本轮结束后再清理。");
+    this.cleaning.add(jobId);
+    try {
+      // Older jobs still reference checkout files. Commit their durable paths before removal so a retry is safe.
+      const { repoRoot, path, branch } = job.worktree;
+      await repairArchivedWorktree(job.worktree, archiveAssistantsDir(this.runtime.home));
+      let preserved = job;
+      await cleanupJobWorktree(repoRoot, path, branch, force, () => {
+        if (!job.files?.length && !job.rounds?.some(round => round.files?.length)) return;
+        preserved = { ...job, files: this.preserveFiles(job, job.files, job.rounds?.length ?? 0),
+          rounds: job.rounds?.map((round, i) => ({ ...round, files: this.preserveFiles(job, round.files, i) })) };
+        this.store.saveJob(preserved);
+      });
+      const next = { ...preserved, worktree: { ...job.worktree, cleanedUp: true } };
+      this.store.saveJob(next);
+      this.bus.emit({ type: "job", job: next });
+      return next;
+    } finally { this.cleaning.delete(jobId); }
+  }
+
+  reply(jobId: string, text: string, source: "user" | "router" = "user"): Promise<SavedSkill[] | undefined> {
+    return this.submitReply(jobId, text, source);
+  }
+
+  private async submitReply(jobId: string, text: string, source: "user" | "router", resumeOnly = false): Promise<SavedSkill[] | undefined> {
     // 续做要异步把卡片写进对话。下一条等它受理完，以免卡片写入失败时回滚掉已确认的补充。
     const previous = this.replying.get(jobId);
-    const accept = () => this.acceptReply(jobId, text, source);
+    const accept = () => this.acceptReply(jobId, text, source, resumeOnly);
     const task = previous ? previous.then(accept, accept) : accept();
     this.replying.set(jobId, task);
     try {
@@ -1062,13 +1187,24 @@ export class JobManager {
     }
   }
 
-  private async acceptReply(jobId: string, text: string, source: "user" | "router"): Promise<SavedSkill[] | undefined> {
+  private async acceptReply(jobId: string, text: string, source: "user" | "router", resumeOnly: boolean): Promise<SavedSkill[] | undefined> {
     await this.finishing.get(jobId);
-    const interrupted = this.sediments.has(jobId) ? await this.stopSediment(jobId) : undefined;
-    const job = this.store.job(jobId);
+    if (this.cleaning.has(jobId)) throw new Error("工作树正在清理，请稍后重试。");
+    if (resumeOnly && !["failed", "stuck", "stopped"].includes(this.store.job(jobId)?.status ?? "")) {
+      throw new Error("只有失败、受阻或已停止的任务可以恢复。");
+    }
+    let job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
+    if (this.archiving.has(job.assistantId)) throw new Error("助手正在归档，请稍后重试。");
     if (ENDED.includes(job.status)) {
-      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, ...rest } = job;
+      requireJobWorktree(job);
+      this.checkResumeDependencies(job);
+      const interrupted = this.sediments.has(jobId) ? await this.stopSediment(jobId) : undefined;
+      if (interrupted) {
+        job = this.store.job(jobId)!;
+        this.checkResumeDependencies(job);
+      }
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, interruptedByRestart, ...rest } = job;
       const previous = job.rounds ?? [];
       // 这一轮的报告另存一份：下一轮写报告会覆盖原文件。原文件不在了就不存，不让续做因此失败
       const savedReport = reportPath && existsSync(reportPath) ? join(dirname(reportPath), `report.round-${previous.length + 1}.md`) : undefined;
@@ -1079,7 +1215,7 @@ export class JobManager {
       const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
       const rounds = [...previous, ended];
       const followUp = pendingReply(`${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
-      const queued: Job = { ...rest, rounds, status: "queued", pendingReplies: [{ ...followUp, followUp: true }], expect: { minutes: 10, source: "default" }, startedAt: undefined };
+      const queued: Job = { ...rest, rounds, status: "queued", pendingReplies: [...(job.pendingReplies ?? []), { ...followUp, followUp: true }], expect: { minutes: 10, source: "default" }, startedAt: undefined };
       this.store.saveJob(queued);
       try {
         await this.runtime.router.addItem(job.assistantId, { kind: "job", jobId, round: rounds.length }, placeOf(job));
@@ -1087,6 +1223,7 @@ export class JobManager {
         this.store.saveJob(job);
         throw error;
       }
+      if (this.store.job(jobId)?.status !== "queued") return interrupted;
       this.bus.emit({ type: "job", job: queued });
       this.emitStep(jobId, waitingStep(followUp));
       this.publishBusy(queued);
@@ -1115,19 +1252,32 @@ export class JobManager {
       return;
     }
     // 先显示出来：任务在跑命令时要等这一步做完才读到，界面上标着「等待读取」
-    const step = waitingStep(pendingReply(text));
+    const reply = pendingReply(text);
+    this.store.saveJob({ ...job, pendingReplies: [...(job.pendingReplies ?? []), reply] });
+    const step = waitingStep(reply);
     worker.queued.push(step);
-    this.emitStep(jobId, step);
     try {
-      if (worker.starting || session.isStreaming) await session.steer(text);
-      else {
-        // 只等引擎受理，不让 HTTP 等完整一轮；鉴权等启动错误仍能返回给提交者。
-        await new Promise<void>((resolve, reject) => {
-          void session.prompt(text, { streamingBehavior: "steer", preflightResult: () => resolve() }).then(resolve, reject);
-        });
+      const message = workerReply(reply);
+      if (worker.starting || session.isStreaming) {
+        // The agent's steering queue also accepts messages during the first prompt's preflight.
+        session.agent.steer({ role: "custom", ...message, timestamp: Date.now() });
+      } else {
+        let off: (() => void) | undefined;
+        try {
+          await new Promise<void>((accept, reject) => {
+            off = session.subscribe(event => { if (event.type === "agent_start") accept(); });
+            void session.sendCustomMessage(message, { triggerTurn: true }).then(accept, reject);
+          });
+        } finally { off?.(); }
       }
+      if (worker.queued.includes(step)) this.emitStep(jobId, step);
     } catch (error) {
       worker.queued = worker.queued.filter((item) => item !== step);
+      const current = this.store.job(jobId);
+      if (current?.pendingReplies?.some(item => item.id === reply.id)) {
+        const remaining = current.pendingReplies.filter(item => item.id !== reply.id);
+        this.store.saveJob({ ...current, pendingReplies: remaining.length ? remaining : undefined });
+      }
       throw error;
     }
   }
@@ -1149,6 +1299,9 @@ export class JobManager {
     if (!job) throw new Error("任务不存在");
     if (!ENDED.includes(job.status) || this.finishing.has(jobId) || this.workers.has(jobId)) throw new Error("任务还没结束，做完以后再让它回顾。");
     if (this.sediments.has(jobId)) throw new Error("任务正在回顾。");
+    if (this.archiving.has(job.assistantId)) throw new Error("助手正在归档，请稍后重试。");
+    if (this.cleaning.has(jobId)) throw new Error("工作树正在清理，请稍后重试。");
+    requireJobWorktree(job);
     const state: SedimentState = { jobId, cancelled: false, saved: [] };
     this.sediments.set(jobId, state);
     this.setSediment(jobId, { status: "running" });
@@ -1486,26 +1639,37 @@ export class JobManager {
   }
 
   /** 进程重启：中断的任务收尾，没开跑的按入队顺序恢复；等启动流程完成后再泵。 */
-  recover(): void {
+  async recover(): Promise<void> {
     const now = new Date().toISOString();
     const jobs = this.store.jobs();
     const queued: Job[] = [];
     const titles = new Map(jobs.map((job) => [job.id, job.title]));
     const blocked = new Set<string>();
     const dependents = new Map<string, Job[]>();
+    const inspections: Job[] = [];
     const save = (job: Job) => {
-      this.store.saveJob(job);
-      this.bus.emit({ type: "job", job });
+      if (job.worktree && !job.worktree.cleanedUp && ENDED.includes(job.status)) inspections.push(job);
+      else {
+        this.store.saveJob(job);
+        this.bus.emit({ type: "job", job });
+      }
     };
     for (const job of jobs) {
       let next = job;
       if (job.sediment?.status === "running") next = { ...job, sediment: undefined };
       if (job.status === "running" || job.status === "waiting") {
-        next = { ...next, status: "failed", endedAt: now, statusReason: "Hob 重启，任务中断", pendingReplies: undefined };
+        let pending = job.pendingReplies;
+        const file = this.store.workerFile(job.id);
+        if (pending?.length && existsSync(file)) {
+          const delivered = new Set(parseSessionEntries(readFileSync(file, "utf8")).flatMap(entry =>
+            entry?.type === "custom_message" && entry.customType === JOB_REPLY_TYPE ? [entry.details] : []));
+          pending = pending.filter(reply => !delivered.has(reply.id));
+        }
+        next = { ...next, status: "failed", endedAt: now, statusReason: t("Hob 重启，任务中断"), interruptedByRestart: true, pendingReplies: pending?.length ? pending : undefined };
       }
       // 旧版本只把续做原文存在上一轮的快照里，恢复成待发的第一句，排队期间也能看见。
       const previous = job.rounds?.at(-1);
-      if (next.status === "queued" && previous?.followUp && !job.pendingReplies?.[0]?.followUp) {
+      if (next.status === "queued" && previous?.followUp && !job.pendingReplies?.some(reply => reply.followUp)) {
         const followUp = { ...pendingReply(previous.followUp), at: previous.endedAt ?? job.createdAt, followUp: true as const };
         next = { ...next, pendingReplies: [followUp, ...(job.pendingReplies ?? [])] };
       }
@@ -1527,16 +1691,21 @@ export class JobManager {
       for (const job of dependents.get(id) ?? []) {
         if (blocked.has(job.id)) continue;
         blocked.add(job.id);
-        save({ ...job, status: "stuck", endedAt: now, statusReason: `前置任务「${titles.get(id) ?? id}」未完成`, pendingReplies: undefined });
+        save({ ...job, status: "stuck", endedAt: now, statusReason: `前置任务「${titles.get(id) ?? id}」未完成` });
       }
     }
-    const enqueuedAt = (job: Job) => job.pendingReplies?.[0]?.followUp ? job.pendingReplies[0].at : job.createdAt;
+    const enqueuedAt = (job: Job) => job.pendingReplies?.findLast(reply => reply.followUp)?.at ?? job.createdAt;
     this.queue = queued.filter((job) => !blocked.has(job.id))
       .sort((a, b) => enqueuedAt(a).localeCompare(enqueuedAt(b))).map((job) => job.id);
     for (const approval of this.store.approvals()) {
       if (approval.status === "pending" && approval.source === "job") {
         this.store.saveApproval({ ...approval, status: "expired" });
       }
+    }
+    for (const job of inspections) {
+      const updated = await withWorktreeStatus(job);
+      this.store.saveJob(updated);
+      this.bus.emit({ type: "job", job: updated });
     }
   }
 

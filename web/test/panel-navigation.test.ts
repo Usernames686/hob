@@ -31,6 +31,19 @@ describe("右栏状态切换", () => {
     expect(store.getState().panelStack.at(-1)).toEqual({ kind: "job", id: job.id });
   });
 
+  it("opens a tray job from Plugins and still accepts older assistant notification targets", async () => {
+    const store = await import("../src/store.ts");
+    const job = { id: "tray-job", assistantId: "hob", topicId: "topic", title: "task", instruction: "", status: "running",
+      createdAt: "2026-01-01", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] } as const;
+    Object.assign(store.getState(), { page: "plugins", jobs: { [job.id]: job } });
+    vi.spyOn(realApi, "assistantTopicItems").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "transcript").mockResolvedValue({ job, steps: [] });
+    await store.openDesktopTarget({ kind: "assistant", id: "hob", jobId: job.id });
+    expect(store.getState()).toMatchObject({ page: "main", sel: "hob", tsel: "topic", panelStack: [{ kind: "job", id: job.id }] });
+    await store.openDesktopTarget({ kind: "assistant", id: "hob" });
+    expect(store.getState()).toMatchObject({ page: "main", sel: "hob", tsel: null, panelStack: [] });
+  });
+
   it("切换助手清空，任务记录跨助手跳转可保留栈", async () => {
     const store = await import("../src/store.ts");
     store.openRoutine("r");

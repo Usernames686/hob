@@ -12,10 +12,26 @@ import { SMTPServer } from 'smtp-server';
 const certPath = fileURLToPath(new URL('./fixtures/email-test-cert.pem', import.meta.url));
 const cert = readFileSync(certPath), key = readFileSync(new URL('./fixtures/email-test-key.pem', import.meta.url));
 const run = promisify(execFile);
-const host = '127.0.0.2';
 const child = async (script: string, trust = true) => run(process.execPath, ['--input-type=module', '-e', script], {
   cwd: process.cwd(), env: { ...process.env, NODE_EXTRA_CA_CERTS: trust ? certPath : '' }, timeout: 10000,
 });
+
+/** Use 127.0.0.2 where routable (Linux); fall back to dual-stack loopback with LOCALHOST on macOS/Windows. */
+let loopbackTarget: Promise<{ host: string; bindAddress?: string }> | undefined;
+function resolveLoopback(): Promise<{ host: string; bindAddress?: string }> {
+  return (loopbackTarget ??= (async () => {
+    const probe = createNetServer();
+    try {
+      await new Promise<void>((resolve, reject) => probe.once('error', reject).listen(0, '127.0.0.2', () => resolve()));
+      return { host: '127.0.0.2', bindAddress: '127.0.0.2' };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EADDRNOTAVAIL') throw error;
+      return { host: 'LOCALHOST' };
+    } finally {
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
+  })());
+}
 
 function imapServer(implicit: boolean) {
   let authenticatedOverTls = false;
@@ -49,13 +65,13 @@ function imapServer(implicit: boolean) {
   return { server, authenticatedOverTls: () => authenticatedOverTls };
 }
 
-const imapChild = (port: number, socket: string) => `
+const imapChild = (host: string, port: number, socket: string) => `
   import { Email } from './server/mcp/email.mjs';
   const email = new Email({ address: 'sample@example.test', password: 'test', imapHost: '${host}', imapPort: ${port}, imapSocket: '${socket}' });
   try { await email.connect(); process.exitCode = 1; }
   catch (error) { if (!error.message.includes('test refusal')) { console.error(error.message); process.exitCode = 1; } }
 `;
-const smtpChild = (port: number, socket: string) => `
+const smtpChild = (host: string, port: number, socket: string) => `
   import { EventEmitter } from 'node:events';
   import { Email } from './server/mcp/email.mjs';
   class FakeImap extends EventEmitter {
@@ -71,20 +87,22 @@ const smtpChild = (port: number, socket: string) => `
 
 describe('email TLS connections', () => {
   it.each([['SSL'], ['STARTTLS']] as const)('IMAP %s performs a verified TLS handshake', async (mode) => {
+    const { host, bindAddress } = await resolveLoopback();
     const fixture = imapServer(mode === 'SSL');
-    const port = await new Promise<number>((resolve, reject) => fixture.server.once('error', reject).listen(0, host, () => resolve((fixture.server.address() as import('node:net').AddressInfo).port)));
+    const port = await new Promise<number>((resolve, reject) => fixture.server.once('error', reject).listen(0, bindAddress, () => resolve((fixture.server.address() as import('node:net').AddressInfo).port)));
     try {
-      if (mode === 'SSL') await expect(child(imapChild(port, mode), false)).rejects.toThrow();
-      await child(imapChild(port, mode));
+      if (mode === 'SSL') await expect(child(imapChild(host, port, mode), false)).rejects.toThrow();
+      await child(imapChild(host, port, mode));
       expect(fixture.authenticatedOverTls()).toBe(true);
     } finally { await new Promise<void>(resolve => fixture.server.close(() => resolve())); }
   });
   it.each([['SSL'], ['STARTTLS']] as const)('SMTP %s performs a verified TLS handshake', async (mode) => {
+    const { host, bindAddress } = await resolveLoopback();
     let secureAuth = false, received = false;
     const smtp = new SMTPServer({ cert, key, secure: mode === 'SSL', onAuth(_auth, session, done) { secureAuth = session.secure; done(null, { user: 'sample' }); }, onData(stream, _session, done) { stream.on('data', () => { received = true; }); stream.on('end', () => done()); } });
-    const port = await new Promise<number>((resolve, reject) => smtp.once('error', reject).listen(0, host, () => resolve((smtp.server.address() as import('node:net').AddressInfo).port)));
+    const port = await new Promise<number>((resolve, reject) => smtp.once('error', reject).listen(0, bindAddress, () => resolve((smtp.server.address() as import('node:net').AddressInfo).port)));
     try {
-      await child(smtpChild(port, mode));
+      await child(smtpChild(host, port, mode));
       expect(secureAuth).toBe(true);
       expect(received).toBe(true);
     } finally { await new Promise<void>(resolve => smtp.close(() => resolve())); }

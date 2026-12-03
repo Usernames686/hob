@@ -26,7 +26,7 @@ describe("回复时的停滞处理", () => {
       await waitFor(() => !hob.runtime.router.isBusy("hob"), 5000);
       const entries = readFileSync(join(hob.home, "assistants/hob/router.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
       const result = entries.find(entry => entry.message?.role === "toolResult" && entry.message.toolName === "bash")?.message;
-      expect(result.content.map((block: { text: string }) => block.text).join("\n")).toContain("started\n「bash」0.005 分钟没有结束，Hob 停掉了这次调用。到停下时的输出在上面。要跑得更久，调用时把 timeout 设成需要的秒数；不用等结果的，放到后台跑，把输出写进文件，之后再读。");
+      expect(result.content.map((block: { text: string }) => block.text).join("\n")).toContain("started\n「bash」在主对话中运行超过 0.3 秒，Hob 已中止这次调用。到停下时的输出在上面。主对话只做短平快检查；大文件清理、扫描、构建或需要等待进度的耗时操作，请改用 start_job 交给后台任务执行，不要在主对话里用 nohup 或 sleep 轮询，并立即回复用户。");
       expect(hob.runtime.router.items("hob").items.some(item => item.kind === "assistant" && item.text === "命令已中止，继续处理。")).toBe(true);
     } finally { hob.close(); }
   }, 10000);

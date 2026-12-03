@@ -935,12 +935,21 @@ export type SedimentStatus =
   | { status: "empty"; reason: string }
   | { status: "failed"; reason: string };
 
-/** 会话开好前收到的要求，按收到的顺序随任务存盘。续做的第一句用作本轮启动指令。 */
+/** 待投递的要求按接收顺序随任务存盘，worker 会话中的同一条回复以 id 确认。 */
 export interface PendingJobReply {
   id: string;
   at: Iso;
   text: string;
   followUp?: true;
+}
+
+export interface JobWorktree {
+  repoRoot: string;
+  branch: string;
+  path: string;
+  diffStat?: string;
+  changedFiles?: number;
+  cleanedUp?: boolean;
 }
 
 export interface Job {
@@ -951,6 +960,7 @@ export interface Job {
   instruction: string;
   status: JobStatus;
   statusReason?: string; // stuck/failed 的原因
+  interruptedByRestart?: boolean;
   createdAt: Iso;
   startedAt?: Iso;
   endedAt?: Iso;
@@ -962,6 +972,7 @@ export interface Job {
   reportPath?: string; // 完整报告
   files?: string[]; // 产出文件（绝对路径）
   cwd?: string; // 工作目录（缺省为 HOB_HOME/jobs/<id>/work）
+  worktree?: JobWorktree;
   model?: string; // 这个任务用的模型（"provider/id"）
   thinking?: ThinkingLevel; // 这个任务的思考档
   modelReason?: string; // 换了模型的原因，如「需要看图，换成了 X」

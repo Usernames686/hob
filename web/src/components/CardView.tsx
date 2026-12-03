@@ -5,6 +5,7 @@ import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
 import { answerCard } from "../store.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
+import { PluginIcon } from "./PluginIcon.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useMenu } from "./use-menu.ts";
@@ -70,13 +71,6 @@ function fieldDefinitions(card: CardRecord["card"]): Map<string, { signature: st
   visit(card.body.elements);
   return result;
 }
-/** 来源行的插件图标：用插件自己声明的图标（plugin.json 的 extensions.com.hob.plugins.icon），取不到就退回通用的插件图标。 */
-function PluginIcon({ pluginId }: { pluginId: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <Icon name="plugin" size={16} />;
-  return <img src={`/api/plugins/${encodeURIComponent(pluginId)}/icon`} alt="" width={16} height={16} onError={() => setFailed(true)} />;
-}
-
 function isFieldEmpty(element: any, values: Record<string, unknown>): boolean {
   const value = values[element.name];
   if (element.tag === "select_static" && value === CUSTOM_OPTION_VALUE) {
@@ -470,7 +464,7 @@ export function CardView({
   };
   const elements = record.card.body.elements;
   const body = <div className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
-    {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : t("插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : null}
+    {plugin ? <div className="hc-source"><PluginIcon id={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : t("插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : null}
     <div className="qt">{title}</div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {record.feedback?.unavailable ? <div className="hc-unavailable">{record.feedback.unavailable}</div> : null}

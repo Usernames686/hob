@@ -46,6 +46,20 @@ describe("地址 hash", () => {
     for (const h of ["#/chat/hob/nope", "#/chat/hob/job", "#/chat/hob/file/%E0"]) expect(parseRoute(h)).toEqual({ sel: "hob", settings: false, section: null });
   });
 
+  it("round-trips new and named artifacts in every panel location", () => {
+    for (const owner of [
+      { sel: null }, { sel: "hob" }, { sel: "hob", tsel: "topic" }, { sel: null, gsel: "group" },
+      { sel: null, page: "settings" as const, section: "work" as const },
+    ]) {
+      for (const name of [undefined, "设计/方案 #2.md"]) {
+        const panel = { kind: "artifact" as const, groupId: "g/2", ...(name ? { name } : {}) };
+        const hash = routeHash({ page: "main", section: null, mobile: "chat", ...owner, panelStack: [panel] }, false);
+        expect(parseRoute(hash).panel).toEqual(panel);
+      }
+    }
+    expect(parseRoute("#/artifact/%E0").panel).toBeUndefined();
+  });
+
   it("认不出的 hash 不改任何东西", () => {
     expect(parseRoute("#/settings/nope")).toEqual({ sel: null, settings: true, section: null });
     for (const h of ["", "#", "#/chat", "#/x/y", "#ops", "#/chat/%E0"]) expect(parseRoute(h)).toEqual({ sel: null, settings: false, section: null });

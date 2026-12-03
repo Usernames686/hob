@@ -15,21 +15,23 @@ function decode(arg: string | undefined): string | null {
 }
 
 /** 右栏的页：#/chat/<助手>/skills、/job/<id>、/file/<路径> 这样接在助手后面。 */
-function parsePanel(kind: string | undefined, arg: string | null): PanelPage | undefined {
+function parsePanel(kind: string | undefined, arg: string | null, name?: string): PanelPage | undefined {
   if (kind === "job" || kind === "routine" || kind === "groupSettings" || kind === "member") return arg ? { kind, id: arg } : undefined;
+  if (kind === "artifact" && arg) return { kind, groupId: arg, ...(name ? { name: decode(name) ?? undefined } : {}) };
   if (kind === "file") return arg ? { kind, path: arg, full: false } : undefined;
   if (kind === "routines" || kind === "skills" || kind === "knowledge" || kind === "rules" || kind === "topicRules" || kind === "topicModels" || kind === "assistant" || kind === "jobs" || kind === "newRoutine") return { kind };
 }
 
 function panelHash(page: PanelPage): string {
   if (page.kind === "job" || page.kind === "routine" || page.kind === "groupSettings" || page.kind === "member") return `/${page.kind}/${encodeURIComponent(page.id)}`;
+  if (page.kind === "artifact") return `/artifact/${encodeURIComponent(page.groupId)}${page.name ? `/${encodeURIComponent(page.name)}` : ""}`;
   if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
 }
 
 /** 地址里的 hash：刷新时据此回到原来那页。 */
 export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage } {
-  const [kind, arg, panel, panelArg, subPanel, subPanelArg] = hash.replace(/^#\/?/, "").split("/");
+  const [kind, arg, panel, panelArg, subPanel, subPanelArg, subPanelName] = hash.replace(/^#\/?/, "").split("/");
   const value = decode(arg);
   if (kind === "plugins") {
     if (value === "market" || value === "new") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: value };
@@ -37,23 +39,23 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
   }
   if (kind === "stars") return { sel: null, settings: false, section: null, stars: true };
   if (kind === "knowledge") return { sel: null, settings: false, section: null, knowledge: true };
-  if (kind === "jobs" || kind === "job" || kind === "file") {
-    const rootPanel = parsePanel(kind, value);
+  if (kind === "jobs" || kind === "job" || kind === "file" || kind === "artifact") {
+    const rootPanel = parsePanel(kind, value, panel);
     return rootPanel ? { sel: null, settings: false, section: null, panel: rootPanel } : { sel: null, settings: false, section: null };
   }
-  if (kind === "group" && value) return { sel: null, group: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg)) };
+  if (kind === "group" && value) return { sel: null, group: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg), subPanel) };
   if (kind === "chat" && value) {
     if (panel === "topic") {
       const topic = decode(panelArg);
       if (!topic) return { sel: value, settings: false, section: null };
-      return { sel: value, topic, settings: false, section: null, panel: parsePanel(subPanel, decode(subPanelArg)) };
+      return { sel: value, topic, settings: false, section: null, panel: parsePanel(subPanel, decode(subPanelArg), subPanelName) };
     }
-    return { sel: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg)) };
+    return { sel: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg), subPanel) };
   }
   if (kind === "settings") {
     if (value === "mcp") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: "installed" };
     const section = SETTINGS_SECTIONS.find((s) => s === value) ?? null;
-    const settingsPanel = section ? parsePanel(panel, decode(panelArg)) : undefined;
+    const settingsPanel = section ? parsePanel(panel, decode(panelArg), subPanel) : undefined;
     return settingsPanel ? { sel: null, settings: true, section, panel: settingsPanel } : { sel: null, settings: true, section };
   }
   return { sel: null, settings: false, section: null };
@@ -74,7 +76,7 @@ export function routeHash(s: RouteState, narrow: boolean): string {
     return !narrow && topHash ? `#/settings/${s.section ?? "general"}${topHash}` : base;
   }
   const conv = s.gsel ?? s.sel;
-  if (!conv) return !narrow && top && (top.kind === "jobs" || top.kind === "job" || top.kind === "file") && topHash ? `#${topHash}` : "";
+  if (!conv) return !narrow && top && (top.kind === "jobs" || top.kind === "job" || top.kind === "file" || top.kind === "artifact") && topHash ? `#${topHash}` : "";
   if (narrow && s.mobile !== "chat") return "";
   const topic = !s.gsel && s.tsel ? `/topic/${encodeURIComponent(s.tsel)}` : "";
   return `#/${s.gsel ? "group" : "chat"}/${encodeURIComponent(conv)}${topic}${topHash}`;

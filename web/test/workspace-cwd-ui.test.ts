@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./browser.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -13,7 +14,7 @@ beforeAll(async () => {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   baseUrl = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   page.setDefaultTimeout(30_000);
 });
@@ -53,7 +54,7 @@ describe("工作目录前端交互与只读展示", () => {
     }, { timeout: 15_000 }).toBe(true);
 
     // 沿用已绑定工作目录的「敏捷团队」创建：成员自动勾好，但工作目录输入框保持空白
-    await dialog.locator(".pick").click();
+    await dialog.locator(".pick").first().click();
     await page.getByRole("option", { name: /沿用「敏捷团队」创建/ }).click();
     const cwdInput = dialog.getByLabel("工作目录（可选）");
     expect(await cwdInput.inputValue()).toBe("");

@@ -75,7 +75,8 @@ import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from ".
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type HobApi } from "./api.ts";
-import { currentLocale, t } from "../../shared/i18n.ts";
+import { jobActionsEn } from "../../server/src/i18n/en/user-facing.ts";
+import { addEnglish, currentLocale, t } from "../../shared/i18n.ts";
 import { assistantAbilities, assistantDetails, assistantGreeting, assistantNameError, assistantNameTaken, assistantSlugBase, manualAssistantSprite } from "../../shared/assistant-create.ts";
 import { artifactNameKey, MAX_ARTIFACT_BYTES, normalizeArtifactName } from "../../shared/group-artifact.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
@@ -2660,6 +2661,47 @@ const MOCK_IMPORTED_PROVIDERS: Record<string, ProviderSettings> = {
 /** 假后端：和 realApi 同一套接口，操作真的改内存里的状态并发事件。 */
 const mockUploads = new Map<string, string>();
 
+addEnglish(jobActionsEn);
+
+export function mockJobActions(jobs: Record<string, Job>, emit: (event: HobEvent) => void): Pick<HobApi, "resumeJob" | "cleanupJobWorktree"> {
+  function get(id: string): Job {
+    if (!Object.hasOwn(jobs, id)) throw new ApiError(404, t("任务不存在"));
+    return jobs[id];
+  }
+  function publish(job: Job) {
+    jobs[job.id] = job;
+    emit({ type: "job", job: clone(job) });
+    return { job: clone(job) };
+  }
+  return {
+    resumeJob: async (id, text) => {
+      const job = get(id);
+      if (text !== undefined && typeof text !== "string") throw new ApiError(400, t("恢复说明必须是文字。"));
+      if (!["failed", "stuck", "stopped"].includes(job.status)) throw new ApiError(400, t("只有失败、受阻或已停止的任务可以恢复。"));
+      if (job.worktree?.cleanedUp) throw new ApiError(400, t("任务工作树已移除，请在项目仓库中创建新任务。"));
+      const blocked = (job.after ?? []).filter(id => !Object.hasOwn(jobs, id) || ["failed", "stuck", "stopped"].includes(jobs[id].status));
+      if (blocked.length) throw new ApiError(400, t("请先处理前置任务：{ids}", { ids: blocked.join(", ") }));
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, interruptedByRestart, ...rest } = job;
+      const followUp = text?.trim() || (interruptedByRestart
+        ? t("服务重启导致上一轮中断，请先检查当前工作目录中已有的改动和状态，接着完成剩余工作并用 report 汇报结果。")
+        : t("请先检查当前工作目录中已有的改动和状态，接着完成剩余工作并用 report 汇报结果。"));
+      const round = { status: job.status, startedAt: job.startedAt, endedAt, durationMs, statusReason, summary, files, reportPath, followUp,
+        ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
+      const queued = job.after?.some(id => jobs[id].status !== "done");
+      return publish({ ...rest, status: queued ? "queued" : "running", startedAt: queued ? undefined : new Date().toISOString(), rounds: [...(job.rounds ?? []), round] });
+    },
+    cleanupJobWorktree: async (id, force = false) => {
+      const job = get(id);
+      if (typeof force !== "boolean") throw new ApiError(400, t("force 必须是布尔值。"));
+      if (!job.worktree) throw new ApiError(400, t("这个任务没有独立工作树。"));
+      if (job.worktree.cleanedUp) return { job: clone(job) };
+      if (["queued", "running", "waiting"].includes(job.status) || job.sediment?.status === "running") throw new ApiError(400, t("任务仍在使用工作树，请等本轮结束后再清理。"));
+      if (!force && job.worktree.changedFiles) throw new ApiError(409, t("工作树有未提交的改动或本地文件（含 Git 忽略的文件）。强制清理会删除这些内容，并保留未合并的分支。"));
+      return publish({ ...job, worktree: { ...job.worktree, cleanedUp: true } });
+    },
+  };
+}
+
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
   const en = englishDemo(scene);
@@ -4108,7 +4150,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     addCustomPlugin: async id => { const p = makePlugin(id, "custom"); pluginViews.push(p); return clone(p); },
     startPluginOAuth: async (id, name) => { const service = mockPlugin(id).services.find(s => s.name === name); if (service?.oauth) { service.oauth.loggedIn = true; service.status = "connected"; } return { authorized: true, callbackUrl: `${globalThis.location?.origin ?? "http://localhost"}/api/plugins/oauth/callback` }; },
     disconnectPluginOAuth: async (id, name) => { const p = mockPlugin(id); const service = p.services.find(s => s.name === name); if (service?.oauth) { service.oauth.loggedIn = false; service.status = "needs_login"; } return clone(p); },
-    pluginLoginStatus: async (id) => clone(mockPlugin(id).login?.status ?? { signedIn: false }),
     startPluginToolLogin: async () => ({
       kind: "device_code" as const,
       url: "https://codeforge.example/login/device",
@@ -4127,7 +4168,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     pluginLoginSecret: async (_id, loginId) => ({ username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret" }),
     savePluginLogin: async (id, body) => { const p = mockPlugin(id); if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder }); else mockVaultLogins.push({ id: body.id ?? `vault-${mockVaultLogins.length + 1}`, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: false }); } return { id: body.id ?? `mock-${p.plugin.id}` }; },
     deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); return { ok: true as const }; },
-    pluginProviderHost: async () => clone({ status: "running" as const, bunVersion: "1.4.2", bunInstalled: true, pid: 41234, idleMs: 600_000 }),
     approvePlugin: async (id) => {
       const p = mockPlugin(id);
       p.plugin.needsApproval = false;
@@ -5644,6 +5684,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       job.endedAt = new Date().toISOString();
       emit({ type: "job", job: clone(job) });
     },
+    ...mockJobActions(db.jobs, emit),
     upload: async (file) => {
       // 和真服务器一样存成 u-xxxxxx-原名；图片在浏览器里直接用本地地址显示
       await new Promise((resolve) => setTimeout(resolve, 1200)); // 像真的上传一样要等一会儿
@@ -5703,7 +5744,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     visibility: async () => {},
     events: (handlers) => {
       listeners.add(handlers.onEvent);
-      const timers: ReturnType<typeof setTimeout>[] = [];
+      const timers: ReturnType<typeof setTimeout>[] = [setTimeout(() => handlers.onOpen?.(), 0)];
       if (scene === "provider-install-progress") {
         timers.push(setTimeout(() => emit({
           type: "plugin-install",

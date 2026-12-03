@@ -19,7 +19,7 @@ import { ArtifactPage } from "./ArtifactPage.tsx";
 import { PetPicker } from "./PetPicker.tsx";
 import type { PetActionId } from "../../../shared/pet.ts";
 import { PanelRootDetails } from "./PanelRootDetails.tsx";
-import { PluginIcon } from "./Plugins.tsx";
+import { PluginIcon } from "./PluginIcon.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { deriveChatMood, useJustFinished, useTypingPulse } from "../pet/pet-mood.ts";
 import { Avatar } from "../sprites.tsx";
@@ -121,10 +121,23 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const selectedAssistant = s.profiles[panelAssistant(s.panelStack, s.sel)]?.assistant ?? s.assistants.find((a) => a.id === (panelAssistant(s.panelStack, s.sel)));
   const desktop = useDesktopScreens();
   const focus = !mobile && kind === "now" && s.nowWide && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).running;
-  useEffect(() => setRootScrolled(false), [s.sel, s.gsel, s.tsel]);
+  const scrollRoot = useRef<HTMLElement>(null);
+  useEffect(() => {
+    setRootScrolled(false);
+    const root = scrollRoot.current;
+    if (!root || kind !== "now" || group || focus) return;
+    const card = root.querySelector(".sidebar-card");
+    const head = root.querySelector<HTMLElement>(".phead");
+    if (!card || !head) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setRootScrolled(!!entry.rootBounds && entry.boundingClientRect.bottom <= entry.rootBounds.top);
+    }, { root, rootMargin: `-${head.offsetHeight}px 0px 0px` });
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [kind, !!group, focus, s.sel, s.gsel, s.tsel]);
   const title = panel.kind === "artifact" ? (panel.name ?? t("新建文档")) : panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
-    <aside className={`panel${focus ? " desktop-focus" : ""}`} onScroll={(event) => { if (kind === "now") { const card = event.currentTarget.querySelector(".sidebar-card"); const head = event.currentTarget.querySelector(".phead"); setRootScrolled(!!card && !!head && card.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom); } }}>
+    <aside className={`panel${focus ? " desktop-focus" : ""}`} ref={scrollRoot}>
       {!focus ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar sprite={selectedAssistant.sprite} size={24} />{selectedAssistant.name}</span> : title}</span>}>
         {kind === "now" && !group && !assistantTopic ? <button className="hob-icon-btn" title={t("编辑助手")} onClick={openAssistantPanel}><Icon name="edit" size={17} /></button> : null}
         {kind === "now" && group ? <button className="hob-icon-btn" title={t("编辑群")} onClick={() => openGroupSettings(group.parentId ?? group.id)}><Icon name="edit" size={17} /></button> : null}
@@ -1585,7 +1598,7 @@ function AssistantPlugins({ aid }: { aid: string }) {
   return <div className="group-card sidebar-card-group">{error && <div className="badline">{error}</div>}{items.map(item => {
     const selected = item.plugin.assistants ?? assistants.map(a => a.id);
     const enabled = selected.includes(aid);
-    return <div className="ctl sidebar-plugin-row" key={item.plugin.id}><PluginIcon name={String(item.manifest.name ?? item.plugin.id)} id={item.plugin.id} manifest={item.manifest} /><span>{String(item.manifest.name ?? item.plugin.id)}</span><span className="sp" /><button className={`tog${enabled ? "" : " off"}`} role="switch" aria-label={String(item.manifest.name ?? item.plugin.id)} aria-checked={enabled} onClick={() => { const next = enabled ? selected.filter(id => id !== aid) : [...selected, aid]; void patchPlugin(item.plugin.id, { assistants: next }).then(updated => setItems(current => current.map(p => p.plugin.id === updated.plugin.id ? updated : p))).catch(e => setError(e instanceof Error ? e.message : String(e))); }} /></div>;
+    return <div className="ctl sidebar-plugin-row" key={item.plugin.id}><PluginIcon id={item.plugin.id} manifest={item.manifest} /><span>{String(item.manifest.name ?? item.plugin.id)}</span><span className="sp" /><button className={`tog${enabled ? "" : " off"}`} role="switch" aria-label={String(item.manifest.name ?? item.plugin.id)} aria-checked={enabled} onClick={() => { const next = enabled ? selected.filter(id => id !== aid) : [...selected, aid]; void patchPlugin(item.plugin.id, { assistants: next }).then(updated => setItems(current => current.map(p => p.plugin.id === updated.plugin.id ? updated : p))).catch(e => setError(e instanceof Error ? e.message : String(e))); }} /></div>;
   })}</div>;
 }
 

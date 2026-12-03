@@ -13,7 +13,7 @@ vi.mock("react-dom", async (original) => ({
   ...await original<typeof import("react-dom")>(), createPortal: (node: React.ReactNode) => node,
 }));
 
-const firstRun = { onboardingDone: false, closeToTray: true, openAtLogin: false };
+const firstRun = { onboardingDone: false, closeToTray: true, openAtLogin: false, globalShortcut: "Alt+Space" };
 const render = () => renderToStaticMarkup(<DesktopOnboarding />);
 beforeEach(() => {
   vi.stubGlobal("document", { body: {} });

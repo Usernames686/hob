@@ -14,14 +14,16 @@ import type { Model, Provider } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { t } from "../../shared/i18n.ts";
 import type { MemoryProvider } from "../../shared/types.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { MEMORY_TOOL_PATTERNS } from "./memory.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { protectedFileTools } from "./write-protection.ts";
+import { checkDangerousBashCommand } from "./bash-guard.ts";
 
 export interface PiHostOptions {
   /** Hob 自己的引擎目录（凭据、资源、记忆），通常在 HOB_HOME/engine */
@@ -477,11 +479,32 @@ export class PiHost {
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
     const memoryTools = MEMORY_TOOL_PATTERNS[options.memory ?? "off"];
-    const customTools = [
+    const customTools = toolFailureText([
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
       ...strictTools(options.customTools ?? []),
-    ];
+    ]);
+    const engineParent = this.engineDir && dirname(this.engineDir);
+    const home = options.writeGuard?.home ?? (basename(engineParent) === "system" ? dirname(engineParent) : engineParent);
+    // The SDK applies the session's tool allowlist (including wildcard entries) after registration.
+    if (home) {
+      const index = customTools.findLastIndex(tool => tool.name === "bash");
+      const bash: ToolDefinition<any, any> = index < 0 ? createBashTool(options.cwd) : customTools[index];
+      customTools[index < 0 ? customTools.length : index] = {
+        ...bash,
+        execute: async (id, params, signal, onUpdate, context) => {
+          const command = typeof (params as { command?: unknown } | undefined)?.command === "string"
+            ? (params as { command: string }).command
+            : "";
+          const check = checkDangerousBashCommand(command, { home, cwd: options.cwd });
+          if (check.blocked) return {
+            content: [{ type: "text", text: t("Hob 安全拦截：{reason} 如确实需要执行，请先用 ask_user 向用户说明风险并确认，或改用更安全的命令。", { reason: check.reason }) }],
+            details: undefined, isError: true,
+          };
+          return bash.execute(id, params, signal, onUpdate, context);
+        },
+      };
+    }
     const { session } = await createAgentSession({
       cwd: options.cwd,
       agentDir: this.engineDir,
@@ -492,7 +515,7 @@ export class PiHost {
       sessionManager: manager,
       settingsManager,
       tools: [...options.tools, ...memoryTools],
-      customTools: toolFailureText(customTools),
+      customTools,
     });
     if (options.stall) {
       const stall = options.stall;

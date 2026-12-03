@@ -13,7 +13,7 @@
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/make-icns.mjs",
     "dev": "npm run icons && npm run compile && electron .",
-    "test": "npm --prefix .. test -- electron/test/updater.test.ts",
+    "test": "npm --prefix .. test -- electron/test",
     "build": "npm run icons && npm run compile && electron-builder --mac dmg zip --arm64 --publish never",
     "postbuild": "node scripts/checksums.mjs",
     "build:win": "npm run icons && npm run compile && electron-builder --win nsis --x64 --publish never && node scripts/checksums.mjs --platform win"

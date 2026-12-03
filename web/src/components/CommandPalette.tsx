@@ -463,7 +463,7 @@ export function CommandPalette() {
 
   const localItems = useMemo(
     () => (leave.mounted ? buildLocalPaletteItems(s, query) : []),
-    [leave.mounted, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.jobs, s.routines, s.theme, s.page, s.sel, s.gsel, s.sideCollapsed, s.collapsed, query],
+    [leave.mounted, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.jobs, s.routines, s.theme, s.page, s.sel, s.gsel, s.tsel, s.sideCollapsed, s.collapsed, query],
   );
 
   const messageItems = useMemo<PaletteItem[]>(() => {

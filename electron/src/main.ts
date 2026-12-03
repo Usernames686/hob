@@ -1,13 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, powerMonitor, screen, session, shell } from "electron";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { issueCookie } from "../../server/src/auth.ts";
 import type { DesktopEnvironment, DesktopPrefs, NotificationTarget } from "../../web/src/desktop-bridge.ts";
 import { hobReleaseRepo } from "../package.json";
-import { getDesktopPrefs, setDesktopPrefs } from "./prefs.ts";
+import { createShortcutBinding, getDesktopPrefs, setDesktopPrefs } from "./prefs.ts";
 import { clearActiveRuntime, readBundledShellCompat, resolveActiveRuntime } from "./runtime-override.ts";
 import { currentConfig, home, ServerRunner } from "./server-runner.ts";
-import { createTray } from "./tray.ts";
+import { createTray, dockBadgeText, sanitizeTrayStatus } from "./tray.ts";
 import { canInstallInPlace, DesktopUpdater, resolveAppBundlePath } from "./updater.ts";
 
 const bundledRoot = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
@@ -50,9 +50,7 @@ const updater = new DesktopUpdater({
       throw error;
     }
   },
-  onState: state => {
-    if (win && !win.isDestroyed() && trustedPage(win.webContents.getURL())) win.webContents.send("hob:update-state", state);
-  },
+  onState: state => sendToRenderer("hob:update-state", state),
   onBeforeRestart: () => app.quit(),
 });
 
@@ -69,6 +67,7 @@ function focus() {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show();
+  if (mac) app.focus({ steal: true });
   win.focus();
 }
 
@@ -77,8 +76,30 @@ function trustedPage(raw: string) {
   return !!url && url.origin === origin && url.pathname === "/";
 }
 
+function sendToRenderer(channel: string, ...args: unknown[]) {
+  if (!win || win.isDestroyed()) return;
+  const contents = win.webContents;
+  if (!contents.isDestroyed() && trustedPage(contents.getURL())) contents.send(channel, ...args);
+}
+
+function openTarget(target: NotificationTarget) {
+  focus();
+  sendToRenderer("hob:notification-click", target);
+}
+
+const shortcut = createShortcutBinding(globalShortcut, () => {
+  focus();
+  sendToRenderer("hob:quick-focus");
+});
+
+function onSystemResume() {
+  sendToRenderer("hob:system-resume");
+}
+
 function prefsChanged(prefs: DesktopPrefs) {
-  if (win && !win.isDestroyed() && trustedPage(win.webContents.getURL())) win.webContents.send("hob:prefs-changed", prefs);
+  const result = shortcut.status(prefs);
+  sendToRenderer("hob:prefs-changed", result);
+  return result;
 }
 
 async function openExternal(raw: string) {
@@ -114,20 +135,24 @@ function registerIpc() {
         typeof body !== "string" || !target || typeof target.id !== "string" ||
         !["assistant", "group", "approval"].includes(target.kind)) return;
     const notification = new Notification({ title: title.slice(0, 160), body: body.slice(0, 320) });
-    notification.on("click", () => {
-      focus();
-      if (win && trustedPage(win.webContents.getURL())) win.webContents.send("hob:notification-click", target);
-    });
+    notification.on("click", () => openTarget(target));
     notification.show();
   });
+  ipcMain.handle("hob:tray-status", (event, raw: unknown) => {
+    trusted(event);
+    const status = sanitizeTrayStatus(raw);
+    tray?.setStatus(status);
+    if (mac) app.dock?.setBadge(dockBadgeText(status));
+  });
   ipcMain.handle("hob:get-environment", event => { trusted(event); return desktopEnvironment(); });
-  ipcMain.handle("hob:get-prefs", event => { trusted(event); return getDesktopPrefs(); });
+  ipcMain.handle("hob:get-prefs", event => { trusted(event); return shortcut.status(getDesktopPrefs()); });
   ipcMain.handle("hob:set-prefs", (event, patch: unknown) => {
     trusted(event);
-    const prefs = setDesktopPrefs(patch);
-    prefsChanged(prefs);
+    const save = () => setDesktopPrefs(patch);
+    const prefs = patch && typeof patch === "object" && Object.hasOwn(patch, "globalShortcut")
+      ? shortcut.change((patch as Partial<DesktopPrefs>).globalShortcut, save) : save();
     tray?.update(!busy && runner.managed);
-    return prefs;
+    return prefsChanged(prefs);
   });
   ipcMain.handle("hob:move-to-applications", event => {
     const window = trusted(event);
@@ -239,11 +264,11 @@ function installMenu() {
       { role: "about" },
       { label: zh ? "检查更新…" : "Check for Updates…", click: () => {
         focus();
-        if (win && trustedPage(win.webContents.getURL())) win.webContents.send("hob:open-about");
+        sendToRenderer("hob:open-about");
         void updater.checkForUpdates();
       } },
       { type: "separator" },
-      { label: zh ? "设置…" : "Settings…", accelerator: "CmdOrCtrl+,", click: () => { focus(); win?.webContents.send("hob:open-settings"); } },
+      { label: zh ? "设置…" : "Settings…", accelerator: "CmdOrCtrl+,", click: () => { focus(); sendToRenderer("hob:open-settings"); } },
       { type: "separator" },
       ...(mac ? [{ role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }] as const : []),
       { role: "quit" },
@@ -340,7 +365,14 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     installMenu();
     nativeTheme.on("updated", updateBackground);
-    tray = createTray(assets, home, focus, () => { void connect(true); }, prefsChanged);
+    tray = createTray(assets, home, focus, () => { void connect(true); }, prefsChanged, openTarget);
+    try { shortcut.change(getDesktopPrefs().globalShortcut, () => {}); }
+    catch (error) { console.warn("Global shortcut unavailable", error); }
+    powerMonitor.on("resume", onSystemResume);
+    app.once("will-quit", () => {
+      powerMonitor.removeListener("resume", onSystemResume);
+      globalShortcut.unregisterAll();
+    });
     return connect();
   });
 }

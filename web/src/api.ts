@@ -36,6 +36,7 @@ import type {
   ImageTestResult,
   Item,
   ItemsPage,
+  Job,
   JobFilesView,
   JobsPage,
   JobStatus,
@@ -202,7 +203,6 @@ export interface HobApi {
   addCustomPlugin(id: string, server: Record<string, unknown>): Promise<PluginView>;
   startPluginOAuth(id: string, service: string): Promise<{ callbackUrl: string; authorizationUrl?: string; authorized?: boolean }>;
   disconnectPluginOAuth(id: string, service: string): Promise<PluginView>;
-  pluginLoginStatus(id: string, service?: string): Promise<PluginToolLoginStatus>;
   startPluginToolLogin(id: string, service?: string): Promise<PluginToolLoginStartResult>;
   pollPluginToolLogin(id: string, service?: string): Promise<PluginToolLoginPollResult>;
   logoutPluginToolLogin(id: string, service?: string): Promise<{ ok: true; status?: PluginToolLoginStatus }>;
@@ -211,7 +211,6 @@ export interface HobApi {
   pluginLoginSecret(id: string, loginId: string, service?: string): Promise<{ username: string; password: string; totp?: string }>;
   savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string }): Promise<{ id: string; folder?: string }>;
   deletePluginLogin(id: string, loginId: string, service?: string): Promise<{ ok: true }>;
-  pluginProviderHost(): Promise<ProviderHostStatusView>;
   approvePlugin(id: string): Promise<PluginView>;
   pluginProviders(id: string, load?: boolean): Promise<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>;
   refreshPluginModels(id: string, providerId: string, accountId?: string): Promise<{ models: PluginProviderModelView[]; plugin: PluginView }>;
@@ -303,6 +302,8 @@ export interface HobApi {
   deleteRoutine(routineId: string): Promise<void>;
   runRoutine(routineId: string): Promise<RoutineTick | undefined>;
   replyJob(jobId: string, text: string): Promise<void>;
+  resumeJob(jobId: string, text?: string): Promise<{ job: Job }>;
+  cleanupJobWorktree(jobId: string, force?: boolean): Promise<{ job: Job }>;
   stopJob(jobId: string): Promise<void>;
   transcript(jobId: string): Promise<JobTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
@@ -424,7 +425,6 @@ export const realApi: HobApi = {
   addCustomPlugin: (id, server) => req<PluginView>("/api/plugins/custom", json({ id, server })),
   startPluginOAuth: (id, service) => req<{ callbackUrl: string; authorizationUrl?: string; authorized?: boolean }>(`/api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, json({})),
   disconnectPluginOAuth: (id, service) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, { method: "DELETE" }),
-  pluginLoginStatus: (id, service) => req<PluginToolLoginStatus>(`/api/plugins/${encodeURIComponent(id)}/login/status${service ? `?service=${encodeURIComponent(service)}` : ""}`),
   startPluginToolLogin: (id, service) => req<PluginToolLoginStartResult>(`/api/plugins/${encodeURIComponent(id)}/login/start`, json(service ? { service } : {})),
   pollPluginToolLogin: (id, service) => req<PluginToolLoginPollResult>(`/api/plugins/${encodeURIComponent(id)}/login/poll`, json(service ? { service } : {})),
   logoutPluginToolLogin: (id, service) => req<{ ok: true; status?: PluginToolLoginStatus }>(`/api/plugins/${encodeURIComponent(id)}/login/logout`, json(service ? { service } : {})),
@@ -433,7 +433,6 @@ export const realApi: HobApi = {
   pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
   savePluginLogin: (id, body) => req<{ id: string; folder?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins`, json(body)),
   deletePluginLogin: (id, loginId, service) => req<{ ok: true }>(`/api/plugins/${encodeURIComponent(id)}/logins/${encodeURIComponent(loginId)}${service ? `?service=${encodeURIComponent(service)}` : ""}`, { method: "DELETE" }),
-  pluginProviderHost: () => req<ProviderHostStatusView>("/api/plugins/provider-host"),
   approvePlugin: (id) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/approve`, json({})),
   pluginProviders: (id, load) => req<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>(`/api/plugins/${encodeURIComponent(id)}/providers${load ? "?load=1" : ""}`),
   refreshPluginModels: (id, providerId, accountId) => req<{ models: PluginProviderModelView[]; plugin: PluginView }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/models/refresh`, json(accountId ? { accountId } : {})),
@@ -618,6 +617,8 @@ export const realApi: HobApi = {
   runRoutine: (routineId) =>
     req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
   replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
+  resumeJob: (jobId, text) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/resume`, json(text ? { text } : {})),
+  cleanupJobWorktree: (jobId, force = false) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/worktree/cleanup`, json({ force })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`/api/jobs/${encodeURIComponent(jobId)}/transcript`),
   jobs: (query = {}) => {

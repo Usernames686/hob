@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http.ts";
 import { renderPage, pageTool } from "../src/pages.ts";
@@ -72,6 +74,7 @@ describe("展示页面", () => {
 
   it("套上 Hob 页面外壳，文件接口隔离内联", async () => {
     const hob = makeHob();
+    const outsideDir = mkdtempSync(join(tmpdir(), "hob-pages-outside-"));
     try {
       const path = await renderPage(hob.home, "hob", "TCP <握手>", "三次交换", html);
       const page = readFileSync(path, "utf8");
@@ -88,9 +91,14 @@ describe("展示页面", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-security-policy")).toBe("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox");
       expect(response.headers.get("content-disposition")).toMatch(/^inline;/);
-      const outside = await app.request(`/api/files?path=${encodeURIComponent("/etc/hostname")}`, { headers: { cookie } });
+      const outsideFile = join(outsideDir, "outside.txt");
+      writeFileSync(outsideFile, "outside");
+      const outside = await app.request(`/api/files?path=${encodeURIComponent(outsideFile)}`, { headers: { cookie } });
       expect(outside.status).toBe(403);
-    } finally { hob.close(); }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+      hob.close();
+    }
   });
 
   it("助手出卡后结束，send_file 发页面带标题和摘要", async () => {

@@ -1,35 +1,18 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { newerPluginVersion } from "../../../shared/plugin-version.ts";
-import type { PluginCatalogView, PluginServiceStatus, PluginUpdate, PluginsView } from "../../../shared/types.ts";
-import { BrandIcon } from "../brand-icons.tsx";
-import type { Brand } from "../brand-recognition.ts";
+import type { PluginCatalogView, PluginUpdate, PluginsView } from "../../../shared/types.ts";
+import { PluginIcon, pluginDescription, pluginName } from "./PluginIcon.tsx";
 import { SetNavHead, UpdateDot } from "./SettingsParts.tsx";
-import { Icon, type IconName } from "../icons.tsx";
+import { Icon } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
-import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openPlugins, useApp, MOCK, type PluginPage } from "../store.ts";
+import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openPlugins, useApp, type PluginPage } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { Select } from "./Select.tsx";
 import { PluginDetail } from "./PluginDetail.tsx";
 import { PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
 import "./plugins.css";
-
-export function pluginName(manifest: Record<string, unknown>, id: string) {
-  return typeof manifest.displayName === "string" ? manifest.displayName : typeof manifest.name === "string" ? manifest.name : id;
-}
-
-export function pluginDescription(manifest: Record<string, unknown>, id: string): string {
-  return id === "vault" ? t("存网站的账号和密码。助手只看得到存了哪些账号，看不到密码；要登录、注册时，由 Hob 核对网址、请你批准后直接填进网页。") : String(manifest.description ?? "");
-}
-
-export function pluginStatus(status: PluginServiceStatus) {
-  return ({ pending_config: t("待配置"), connecting: t("连接中"), idle: t("已连接"), connected: t("已连接"), needs_login: t("需要登录"), needs_relogin: t("需要重新登录"), error: t("出错") })[status];
-}
-
-export function PluginStatus({ status }: { status: PluginServiceStatus }) {
-  return <span className={`plugin-state ${status}`}><span className="plugin-state-dot" />{pluginStatus(status)}</span>;
-}
 
 export function PluginBadge({ badge }: { badge: PluginBadgeStatus }) {
   return <span className={`plugin-state ${badge.tone}`}><span className="plugin-state-dot" />{badge.label}</span>;
@@ -39,20 +22,6 @@ export function PluginBadge({ badge }: { badge: PluginBadgeStatus }) {
 function sortInstalled(plugins: PluginsView["plugins"]) {
   const rank = (item: PluginsView["plugins"][number]) => pluginOverallStatus(item)?.rank ?? 9;
   return [...plugins].sort((a, b) => rank(a) - rank(b));
-}
-
-export function PluginIcon({ name: _name, id, manifest, source }: { name: string; id: string; manifest: Record<string, unknown>; source?: string }) {
-  const [failed, setFailed] = useState(false);
-  const hob = hobExtension(manifest);
-  const mockBrand = MOCK && typeof manifest.mockBrand === "string" ? manifest.mockBrand : "";
-  const src = MOCK && typeof manifest.mockIcon === "string" ? manifest.mockIcon : typeof hob?.icon === "string" ? `/api/plugins/${encodeURIComponent(id)}/icon${source ? `?source=${encodeURIComponent(source)}` : ""}` : "";
-  if (mockBrand === "github" || mockBrand === "mem" || mockBrand === "key") {
-    return <div className="plugin-icon plugin-icon-brand"><Icon name={mockBrand as IconName} size={22} /></div>;
-  }
-  if (mockBrand) {
-    return <div className="plugin-icon plugin-icon-brand"><BrandIcon brand={mockBrand as Brand} size={22} plain /></div>;
-  }
-  return <div className="plugin-icon">{src && !failed ? <img alt="" src={src} onError={() => setFailed(true)} /> : <Icon name={id === "vault" ? "key" : "plugin"} size={22} />}</div>;
 }
 
 export function PluginNav({ narrow, page, pluginId, view, catalog, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
@@ -71,7 +40,7 @@ export function PluginNav({ narrow, page, pluginId, view, catalog, pluginUpdates
       const badge = pluginOverallStatus(item);
       const updateVersion = pluginUpdateVersion(item, catalog, pluginUpdates);
       return <button className={`navrow plugin-navrow${pluginId === item.plugin.id ? " sel" : ""}`} key={item.plugin.id} onClick={() => { onSelectMarket?.(); openPlugins(item.plugin.id); }}>
-        <PluginIcon name={name} id={item.plugin.id} manifest={item.manifest} />
+        <PluginIcon id={item.plugin.id} manifest={item.manifest} />
         <span className="plugin-nav-text"><span className="plugin-nav-name">{name}</span>{badge ? <PluginBadge badge={badge} /> : null}</span>
         {updateVersion ? <UpdateDot version={updateVersion} /> : null}
       </button>;
@@ -143,7 +112,7 @@ export function PluginRow({
       onClick={onOpen}
       onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}
     >
-      <PluginIcon name={name} id={id} manifest={manifest} source={source} />
+      <PluginIcon id={id} manifest={manifest} source={source} />
       <div className="info">
         <div className="name">{name}</div>
         <div className="desc">{description}</div>
@@ -181,7 +150,7 @@ function PluginCard({ item, sourceLabel, update, onOpen, onInstall, onUpdate }: 
   const button = (label: string, onClick: () => void) => <button className="hob-btn plugin-install" onClick={(event) => { event.stopPropagation(); onClick(); }}>{label}</button>;
   return <div className={`plugin-card${onOpen ? " clickable" : ""}`} role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}>
     <div className="plugin-card-head">
-      <PluginIcon name={name} id={item.id} manifest={item.manifest} source={item.source} />
+      <PluginIcon id={item.id} manifest={item.manifest} source={item.source} />
       <div className="plugin-card-title"><div className="name">{name}</div>{meta && <div className="plugin-card-meta">{meta}</div>}</div>
       {item.error ? null : update ? button(t("更新"), onUpdate) : item.installed ? <span className="plugin-state">{t("已安装")}</span> : button(t("安装"), onInstall)}
     </div>

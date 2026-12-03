@@ -200,7 +200,7 @@ describe("任务", () => {
       expect(hob.runtime.jobs.transcript(job.id)).toContainEqual(expect.objectContaining({ queued: true, text: "只改私聊" }));
       release();
       await hob.runtime.jobs.waitIdle();
-      expect(steps[1]).toMatchObject({ id: expect.stringMatching(/^u/), text: "只改私聊" });
+      expect(steps[1]).toMatchObject({ id: steps[0].id, text: "只改私聊" });
       expect(steps[1].queued).toBeUndefined();
       expect(hob.runtime.jobs.transcript(job.id).filter((step) => step.text === "只改私聊")).toEqual([expect.objectContaining({ id: steps[1].id })]);
     } finally {

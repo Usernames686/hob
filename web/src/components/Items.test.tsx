@@ -5,10 +5,13 @@ import { ROUTINE_DUE_TEXT_LEGACY } from "../../../shared/routine-note.ts";
 
 const state = vi.hoisted(() => ({ sediment: undefined as SedimentStatus | undefined, status: "done" as JobStatus, statusReason: undefined as string | undefined, approvals: {} as Record<string, Approval>, drafts: {} as Record<string, Draft> }));
 
-vi.mock("../store.ts", () => ({
-  useApp: () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, sel: "hob", jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } }),
-  photoUrl: (path: string) => path, fileUrl: (path: string) => path,
-}));
+vi.mock("../store.ts", () => {
+  const useApp = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, sel: "hob", jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
+  return {
+    useApp, useAppSelect: (pick: (s: ReturnType<typeof useApp>) => unknown) => pick(useApp()), shallow: Object.is,
+    photoUrl: (path: string) => path, fileUrl: (path: string) => path,
+  };
+});
 vi.mock("./ImageGen.tsx", () => ({ ImageGenCard: ({ itemId }: { itemId: string }) => <div data-item-id={itemId}>生成的图片</div> }));
 vi.mock("./Markdown.tsx", () => ({ Markdown: () => null }));
 

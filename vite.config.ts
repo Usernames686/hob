@@ -7,7 +7,21 @@ export default defineConfig({
   plugins: [react()],
   // 预打包依赖用 es2022：@novnc/novnc 顶层有 await，默认目标（chrome87 等）编不过
   optimizeDeps: { esbuildOptions: { target: "es2022" } },
-  build: { outDir: "../dist/web", emptyOutDir: true, target: "es2022" },
+  build: {
+    outDir: "../dist/web",
+    emptyOutDir: true,
+    target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/")) return "react-vendor";
+          if (id.includes("/node_modules/highlight.js/")) return "highlight";
+          if (id.includes("/node_modules/katex/")) return "katex";
+          if (id.includes("/node_modules/marked")) return "marked";
+        },
+      },
+    },
+  },
   server: {
     port: Number(process.env.HOB_WEB_PORT ?? 5173),
     proxy: {

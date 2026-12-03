@@ -38,7 +38,9 @@ import {
   useApp,
 } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
-import { formatContextWindow, keylessOnly, permissionMeta, pluginPermissions, pluginReviewedVersion } from "./plugin-meta.ts";
+import { contextText } from "../../../shared/model-note.ts";
+import { copyText } from "../clipboard.ts";
+import { keylessOnly, permissionMeta, pluginPermissions, pluginReviewedVersion } from "./plugin-meta.ts";
 import { Seg } from "./SettingsParts.tsx";
 import { ModelParamsEditor, ThinkingLevels } from "./ModelParams.tsx";
 
@@ -397,7 +399,7 @@ function PluginModelRow({
         <span className="plugin-model-caps">
           {model.input.includes("image") ? <Icon name="image" size={14} /> : null}
           {model.reasoning ? <Icon name="bulb" size={14} /> : null}
-          {model.contextWindow > 0 ? <span>{formatContextWindow(model.contextWindow)}</span> : null}
+          {model.contextWindow > 0 ? <span>{contextText(model.contextWindow)}</span> : null}
         </span>
         <Icon name="down" size={14} className="disclosure-arrow" />
       </button>
@@ -526,14 +528,21 @@ export function DeviceCodeLoginCard({
   onCancel: () => void;
 }) {
   const [copiedField, setCopiedField] = useState<"code" | "url" | null>(null);
-  const copyText = (field: "code" | "url", text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedField(field);
-    window.setTimeout(() => setCopiedField((cur) => (cur === field ? null : cur)), 1800);
+  const [copyError, setCopyError] = useState(false);
+  useEffect(() => {
+    if (!copiedField) return;
+    const timer = window.setTimeout(() => setCopiedField(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedField]);
+  const copyField = async (field: "code" | "url", text: string) => {
+    const ok = await copyText(text);
+    setCopyError(!ok);
+    setCopiedField(ok ? field : null);
   };
   const minsLeft = remainingMinutes(expiresAt);
   return (
     <div className="plugin-login-card">
+      {copyError && <span className="badline" role="status">{t("复制失败：浏览器不允许写入剪贴板")}</span>}
       <div className="plugin-login-title">{t("通过设备码登录")}</div>
       <div className="plugin-login-desc">
         {t("在浏览器中打开下方网址并输入设备码完成授权。成功后会自动变成已登录状态，远程部署的 Hob 也可直接使用。")}
@@ -550,7 +559,7 @@ export function DeviceCodeLoginCard({
               className="hob-icon-btn"
               title={copiedField === "code" ? t("已复制") : t("复制设备码")}
               aria-label={t("复制设备码")}
-              onClick={() => copyText("code", userCode)}
+              onClick={() => void copyField("code", userCode)}
             >
               <Icon name={copiedField === "code" ? "check" : "copy"} size={15} />
             </button>
@@ -567,7 +576,7 @@ export function DeviceCodeLoginCard({
               className="hob-icon-btn"
               title={copiedField === "url" ? t("已复制") : t("复制网址")}
               aria-label={t("复制网址")}
-              onClick={() => copyText("url", url)}
+              onClick={() => void copyField("url", url)}
             >
               <Icon name={copiedField === "url" ? "check" : "copy"} size={15} />
             </button>
@@ -651,10 +660,8 @@ export function ProviderSignInCard({
   const [prompt, setPrompt] = useState<PluginAuthPromptView | null>(null);
   const [promptInputs, setPromptInputs] = useState<Record<string, string>>({});
   const [promptVal, setPromptVal] = useState("");
-  const [copiedField, setCopiedField] = useState<"code" | "url" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
     if (session && session.methodIndex !== methodIdx) {
@@ -662,20 +669,10 @@ export function ProviderSignInCard({
     }
   }, [session?.sessionId]);
 
-  useEffect(() => () => {
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-  }, []);
 
   const method = methods[methodIdx];
   const isCliProvider = Boolean(cli?.declared || provider.cli?.declared || session?.kind === "local_cli");
   const effectiveCli = cli ?? provider.cli;
-
-  const copyText = (field: "code" | "url", value: string) => {
-    void navigator.clipboard?.writeText(value).catch(() => {});
-    setCopiedField(field);
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopiedField(null), 1600);
-  };
 
   const handleCancel = async () => {
     setError("");

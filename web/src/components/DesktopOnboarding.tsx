@@ -31,6 +31,8 @@ export function DesktopOnboarding() {
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const prefs = useDesktopPrefs();
   const [providersView, setProvidersView] = useState<ProvidersView | null>(null);
+  const [providerError, setProviderError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [importView, setImportView] = useState<ProviderImportView | null>(null);
 
   const [moving, setMoving] = useState(false);
@@ -57,16 +59,30 @@ export function DesktopOnboarding() {
     setMoveMsg(null);
     setNotifyMsg(null);
     setNameInput(getState().settings.settings.general.aboutYou.name);
+    setShowAdd(false);
+    setShowImport(false);
     let active = true;
-    void Promise.all([loadProviders(), loadProviderImports()]).then(
-      ([prov, imp]) => {
-        if (!active) return;
-        if (prov.ok) setProvidersView(prov.view);
-        if (imp.ok) setImportView(imp.view);
-      },
-    ).catch(() => {});
+    setImportView(null);
+    void loadProviderImports().then((result) => {
+      if (active && result.ok) setImportView(result.view);
+    }).catch(() => {});
     return () => { active = false; };
   }, [visible, bridge]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    setProvidersView(null);
+    setProviderError("");
+    void loadProviders().then((result) => {
+      if (!active) return;
+      if (result.ok) setProvidersView(result.view);
+      else setProviderError(result.error);
+    }).catch((error: unknown) => {
+      if (active) setProviderError(error instanceof Error ? error.message : String(error));
+    });
+    return () => { active = false; };
+  }, [visible, attempt]);
 
   if (!visible || !bridge) return null;
   const closeLabel = windows ? t("关闭窗口时最小化到系统托盘") : t("关闭窗口时驻留菜单栏");
@@ -306,11 +322,14 @@ export function DesktopOnboarding() {
                 <p className="ob-desc">{t("支持 OpenAI Chat、OpenAI Responses、Anthropic、Google Gemini 协议及 40+ 官方内置目录。API Key 仅保存在本机。")}</p>
               </div>
 
+              {!providersView && (providerError
+                ? <div className="badline" role="alert">{t("加载失败：{error}", { error: providerError })} <button className="hob-btn" onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</button></div>
+                : <div className="note" role="status">{t("正在加载…")}</div>)}
               {configuredProviders.length ? (
                 <div className="group-card settings-card ob-prov-done">
                   <div className="ob-done-head">
                     <span className="okline">{t("已配置 {n} 个服务商，可以开始对话", { n: configuredProviders.length })}</span>
-                    <button type="button" className="hob-btn" onClick={() => setShowAdd(true)}>
+                    <button type="button" className="hob-btn" disabled={!providersView} onClick={() => setShowAdd(true)}>
                       <Icon name="plus" size={14} />
                       {t("再添加一个")}
                     </button>
@@ -330,7 +349,7 @@ export function DesktopOnboarding() {
                 </div>
               ) : (
                 <div className="ob-connect-grid">
-                  <button type="button" className="ob-connect-card primary" onClick={() => setShowAdd(true)}>
+                  <button type="button" className="ob-connect-card primary" disabled={!providersView} onClick={() => setShowAdd(true)}>
                     <div className="ob-connect-ic"><Icon name="plus" size={20} /></div>
                     <div className="ob-connect-title">{t("添加模型服务商")}</div>
                     <div className="note">{t("填写官方 API Key 或配置中转站（含预设模板与自动拉取模型）")}</div>

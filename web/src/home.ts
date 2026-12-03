@@ -164,7 +164,7 @@ export function minuteOfDay(r: Routine): number {
   return s.kind === "raw" ? 24 * 60 : s.hour * 60 + s.minute;
 }
 
-function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation[]): "done" | "stuck" | undefined {
+export function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation[]): "done" | "stuck" | undefined {
   const ended: { at: string; mark: "done" | "stuck" }[] = [];
   for (const job of jobs) {
     if (job.assistantId !== a.id || !job.endedAt) continue;
@@ -180,14 +180,12 @@ function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation
   return last?.mark;
 }
 
-/** 首页第一节：useMark 会挂到头像上的 ask / stuck / done。 */
-function needsAttention(a: AssistantSummary, jobs: Job[], approvals: Approval[], delegations: Delegation[]): boolean {
-  const status = assistantStatus(a, jobs, approvals, delegations);
+/** 首页第一节：头像上的 ask / stuck / done。 */
+function needsAttention(a: AssistantSummary, status: ReturnType<typeof assistantStatus>, jobs: Job[], delegations: Delegation[]): boolean {
   if (status === "等你确认") return true;
+  if (!a.unread) return false;
   const ended = lastEndedMark(a, jobs, delegations);
-  if (a.unread > 0 && ended === "stuck") return true;
-  if (status !== "空闲") return false;
-  return a.unread > 0 && ended === "done";
+  return ended === "stuck" || (status === "空闲" && ended === "done");
 }
 /** 分组要看的那几份数据（State 里都有）。 */
 export interface HomeSource {
@@ -234,27 +232,34 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const jobs = Object.values(s.jobs);
   const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, s.assistantTopics ?? []);
   const pins = pinList(all, s.query);
-  const statusOf = (row: ConversationEntry): "attention" | "assistant" => {
+  const approvals = Object.values(s.approvals);
+  const delegations = Object.values(s.delegations ?? {});
+  const attention: ConversationEntry[] = [];
+  const remaining: ConversationEntry[] = [];
+  const running = new Set<ConversationEntry>();
+  for (const row of all) {
+    if (row.pinned || !matches(row, s.query)) continue;
+    let needsUser: boolean;
     if (row.kind === "group") {
-      if (row.g.waiting || (!row.g.busy.length && row.g.unread > 0)) return "attention";
-      return "assistant";
+      if (row.g.busy.length) running.add(row);
+      needsUser = Boolean(row.g.waiting || (!row.g.busy.length && row.g.unread > 0));
+    } else {
+      const status = assistantStatus(row.a, jobs, approvals, delegations);
+      if (status === "执行中" || status === "排队中") running.add(row);
+      needsUser = !searching && needsAttention(row.a, status, jobs, delegations);
     }
-    return needsAttention(row.a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations ?? {})) ? "attention" : "assistant";
-  };
-  const activeRows = all.filter((row) => !row.pinned && matches(row, s.query));
-  const attention = searching ? [] : activeRows.filter((row) => statusOf(row) === "attention").sort(byLast);
-  const remaining = activeRows.filter((row) => searching || statusOf(row) === "assistant");
-  // 最近活跃：正在运行的算「现在」排最前，其余按最近一条消息；置顶时留下的位置数字不再参与（那是置顶区的先后）
-  const running = (row: ConversationEntry) =>
-    row.kind === "group" ? row.g.busy.length > 0 : ["执行中", "排队中"].includes(assistantStatus(row.a, jobs, Object.values(s.approvals), Object.values(s.delegations ?? {})));
+    if (!searching && needsUser) attention.push(row);
+    else remaining.push(row);
+  }
+  attention.sort(byLast);
   const byRecent = (a: ConversationEntry, b: ConversationEntry) =>
-    Number(running(b)) - Number(running(a)) || byLast(a, b) || (a.since ?? "").localeCompare(b.since ?? "") || a.id.localeCompare(b.id);
+    Number(running.has(b)) - Number(running.has(a)) || byLast(a, b) || a.since.localeCompare(b.since) || a.id.localeCompare(b.id);
   const sortRows = (items: ConversationEntry[]) => [...items].sort(order === "custom" && !searching ? byListOrder : byRecent);
   const rows = sortRows(remaining.filter((row) => !row.hidden));
   const hidden = remaining.filter((row): row is Extract<ConversationEntry, { kind: "assistant" }> => row.kind === "assistant" && row.hidden).map((row) => row.a);
   const asks: Approval[] = searching
     ? []
-    : Object.values(s.approvals)
+    : approvals
         .filter((a) => a.status === "pending" && a.source !== "job")
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const live = searching ? [] : jobs.filter(isLive).sort(byStarted);

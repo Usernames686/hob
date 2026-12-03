@@ -3,7 +3,7 @@ import {
   PET_EXPRESSIONS, PET_SHAPES, PET_STATES, Spring, clamp, rgba, ringToPath, smoothRing,
   type PetActionId, type PetExpressionId, type PetShapeId, type PetStateId, type Point2,
 } from "../../../shared/pet.ts";
-import { subscribePetFrame, subscribePetPointer } from "./pet-ticker.ts";
+import { petLayoutVersion, subscribePetFrame, subscribePetPointer } from "./pet-ticker.ts";
 
 type Look = readonly [turn: number, gazeY: number];
 const CENTER = 114.5;
@@ -269,6 +269,7 @@ export function LivePet({
   const engineRef = useRef<Engine | null>(null);
   const e = engineRef.current ??= createEngine(shape, state, defaultLook, focusLook);
 
+  const wake = useRef<(() => void) | undefined>(undefined);
   const zoneRef = useRef(followZone);
   zoneRef.current = followZone;
   const zoneElement = followZone?.current ?? null;
@@ -277,7 +278,7 @@ export function LivePet({
     const zone = zoneElement ?? followZone?.current;
     if (!zone) return;
     const onLeave = () => {
-      if (e.dragPointer === undefined) clearPointerLook(e);
+      if (e.dragPointer === undefined && e.pointerInZone) { clearPointerLook(e); wake.current?.(); }
     };
     zone.addEventListener("pointerleave", onLeave);
     return () => zone.removeEventListener("pointerleave", onLeave);
@@ -300,6 +301,7 @@ export function LivePet({
       e.sx.impulse(0.32);
       e.sy.impulse(-0.32);
     }
+    wake.current?.();
   }, [e, defaultLook, focusLook, follow, interactive, draggable, glowEnabled, ambient]);
 
   useEffect(() => {
@@ -314,6 +316,7 @@ export function LivePet({
       e.sy.impulse(-2.2);
       e.rot.impulse(next.tilt * 0.28);
     }
+    wake.current?.();
   }, [e, shape, morphBounce]);
 
   const previousBody = useRef(body);
@@ -324,6 +327,7 @@ export function LivePet({
       e.sx.impulse(1.8);
       e.sy.impulse(-1.8);
     }
+    wake.current?.();
   }, [e, body, morphBounce]);
 
   useEffect(() => {
@@ -353,14 +357,17 @@ export function LivePet({
       e.sx.impulse(1.5);
       e.sy.impulse(-1.3);
     }
+    wake.current?.();
   }, [e, state]);
 
   useEffect(() => {
     if (action && actionSeq) triggerAction(e, action, performance.now());
+    wake.current?.();
   }, [e, action, actionSeq]);
 
   useEffect(() => {
     e.nextPeekAt = peekDelay === undefined ? Infinity : performance.now() + peekDelay;
+    wake.current?.();
   }, [e, peekDelay]);
 
   useEffect(() => {
@@ -372,37 +379,33 @@ export function LivePet({
     const leftEye = leftEyeRef.current!;
     const rightEye = rightEyeRef.current!;
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let visible = true;
-    let reducedIdle = false;
+    let visible = false;
+    let intersecting = typeof IntersectionObserver === "undefined";
+    let hostRect: DOMRect | undefined;
+    let zoneRect: DOMRect | undefined;
+    let measuredAt = -1;
+    let unsubscribePointer: (() => void) | undefined;
     let lastShape: PetShapeId | null = e.shapeKey;
     let lastExpression: PetExpressionId | null = e.exprKey;
     e.lastTime = performance.now();
 
-    const observer = typeof IntersectionObserver !== "undefined"
-      ? new IntersectionObserver((entries) => {
-          visible = entries[0]?.isIntersecting ?? true;
-        }, { rootMargin: "80px" })
-      : null;
-    observer?.observe(host);
-
     const onFrame = (now: number) => {
       const dragging = e.dragPointer !== undefined;
-      if (!visible && !dragging) {
-        e.lastTime = now;
-        return;
-      }
       const reduced = motionPreference.matches;
+      const busy = e.stateKey === "thinking" || e.stateKey === "listening";
+      const spontaneous = !reduced && (busy || e.ambient || !!e.focusLook);
       const dt = clamp((now - e.lastTime) / 1000, 0.001, 0.05);
       e.lastTime = now;
-      const phaseNow = now + e.phaseOffset;
+      const ambientMotion = !reduced && e.ambient && e.stateKey !== "idle" && !busy;
+      const phaseNow = busy || ambientMotion ? now + e.phaseOffset : 0;
 
-      if (e.pointerInZone && !dragging && !zoneRef.current?.current && now - e.lastPointerAt > 2200) clearPointerLook(e);
+      if (e.pointerInZone && !dragging && !zoneRef.current?.current && now - e.lastPointerAt >= 2200) clearPointerLook(e);
       if (e.flashUntil && now >= e.flashUntil) {
         e.flashUntil = 0;
         if (!dragging) setExpression(e, PET_STATES[e.stateKey].expression);
       }
 
-      if (!reduced && now >= e.nextBlinkAt) {
+      if (spontaneous && now >= e.nextBlinkAt) {
         if (e.exprKey !== "happy" && e.exprKey !== "wink" && e.exprKey !== "sleeping" && e.exprKey !== "squeeze") {
           e.blinkStart = now;
         }
@@ -451,7 +454,7 @@ export function LivePet({
         e.nextFocusBeatAt = 0;
       }
 
-      if (!reduced && now >= e.nextGlanceAt) {
+      if (spontaneous && now >= e.nextGlanceAt) {
         const idle = e.stateKey === "idle" && !e.pointerInZone && !e.activeAction && !e.focusLook;
         if (idle && Math.abs(e.idleGlanceTurn) <= 1 && Math.random() >= 0.35) {
           const biased = e.defaultLook[0] !== 0 || e.defaultLook[1] !== 0;
@@ -469,8 +472,8 @@ export function LivePet({
       const biasY = e.stateKey === "idle" ? e.defaultLook[1] : stateCfg.lookBias[1];
 
       let baseTx = e.dragOffsetX;
-      const breathe = reduced ? 0 : Math.sin(phaseNow * 0.0024 + 0.7) * 0.016;
-      let baseTy = e.dragOffsetY + (reduced ? 0 : Math.sin(phaseNow * 0.0024) * 3.4);
+      const breathe = reduced || !busy ? 0 : Math.sin(phaseNow * 0.0024 + 0.7) * 0.016;
+      let baseTy = e.dragOffsetY + (reduced || !busy ? 0 : Math.sin(phaseNow * 0.0024) * 3.4);
       let baseSx = 1 + breathe;
       let baseSy = 1 - breathe;
       if (dragging && !reduced) {
@@ -616,20 +619,12 @@ export function LivePet({
       const shapeMoving = isMorphing(e.shapeMorph);
       const expressionMoving = isMorphing(e.exprMorph);
 
-      if (
-        reduced && !dragging && !e.activeAction && !shapeMoving && !expressionMoving
+      const settled = (reduced || !busy) && !e.blinkStart && !e.activeAction && !shapeMoving && !expressionMoving
         && lastShape === e.shapeKey && lastExpression === e.exprKey
         && isSettled(e.sx, baseSx) && isSettled(e.sy, baseSy)
         && isSettled(e.tx, baseTx) && isSettled(e.ty, baseTy)
         && isSettled(e.rot, baseRot) && isSettled(e.turn, clampedTurn) && isSettled(e.gazeY, clampedGazeY)
-        && isSettled(e.eyeScale, eyeShape.scale) && isSettled(e.eyeShiftY, eyeShape.shiftY)
-      ) {
-        if (reducedIdle) return;
-        reducedIdle = true;
-      } else {
-        reducedIdle = false;
-      }
-
+        && isSettled(e.eyeScale, eyeShape.scale) && isSettled(e.eyeShiftY, eyeShape.shiftY);
       const sx = e.sx.step(baseSx, dt);
       const sy = e.sy.step(baseSy, dt);
       const tx = e.tx.step(baseTx, dt);
@@ -674,38 +669,53 @@ export function LivePet({
         rightEye.setAttribute("d", expressionMoving ? ringToPath(face.right) : spec.rightD);
         lastExpression = expressionMoving ? null : e.exprKey;
       }
-      const blink = reduced ? 1 : blinkScale(e, now);
+      const blink = blinkScale(e, now);
       leftEye.setAttribute("transform", eyeTransform(-1, face, eyeScale, eyeShiftY, look, blink));
       rightEye.setAttribute("transform", eyeTransform(1, face, eyeScale, eyeShiftY, look, blink));
+      if (ambientMotion && !dragging && !e.activeAction && !e.blinkStart && !e.focusLook && !e.pointerInZone && !shapeMoving && !expressionMoving) return now + 50;
+      if (!settled) return 0;
+      return Math.min(
+        spontaneous ? e.nextBlinkAt : Infinity,
+        spontaneous && e.stateKey === "idle" ? e.nextGlanceAt : Infinity,
+        !reduced && e.ambient ? e.nextDramaAt : Infinity,
+        reduced ? Infinity : e.nextPeekAt,
+        e.nextFocusBeatAt || Infinity, e.flashUntil || Infinity,
+        e.pointerInZone && !dragging && !zoneRef.current?.current ? e.lastPointerAt + 2200 : Infinity,
+      );
     };
 
-    const onPointer = ({ clientX, clientY, pointerId }: PointerEvent) => {
-      if (e.dragPointer !== undefined) {
-        if (e.dragPointer !== pointerId) return;
-        const dx = clientX - e.dragStartX;
-        const dy = clientY - e.dragStartY;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 6) e.dragMoved = true;
-        if (dist > 16 && !e.dragSurprised) {
-          e.dragSurprised = true;
-          setExpression(e, "surprised");
-        }
-        const vx = clientX - e.lastDragX;
-        e.lastDragX = clientX;
-        e.dragOffsetX = clamp(dx * 0.45, -54, 54);
-        e.dragOffsetY = clamp(dy * 0.45, -44, 44);
-        e.targetTilt = clamp(vx * 1.15 + dx * 0.1, -24, 24);
-        e.targetTurn = clamp(dx * 0.24, -22, 22);
-        e.targetGazeY = clamp(dy * 0.14, -12, 12);
-        e.pointerInZone = true;
-        e.lastPointerAt = performance.now();
-        return;
+    const frames = subscribePetFrame(onFrame);
+    wake.current = () => { if (visible) frames.wake(); };
+    const onDrag = ({ clientX, clientY, pointerId }: PointerEvent) => {
+      if (!visible || e.dragPointer !== pointerId) return;
+      frames.wake();
+      const dx = clientX - e.dragStartX;
+      const dy = clientY - e.dragStartY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 6) e.dragMoved = true;
+      if (dist > 16 && !e.dragSurprised) {
+        e.dragSurprised = true;
+        setExpression(e, "surprised");
       }
-
-      if (!e.follow || !visible) return;
+      const vx = clientX - e.lastDragX;
+      e.lastDragX = clientX;
+      e.dragOffsetX = clamp(dx * 0.45, -54, 54);
+      e.dragOffsetY = clamp(dy * 0.45, -44, 44);
+      e.targetTilt = clamp(vx * 1.15 + dx * 0.1, -24, 24);
+      e.targetTurn = clamp(dx * 0.24, -22, 22);
+      e.targetGazeY = clamp(dy * 0.14, -12, 12);
+      e.pointerInZone = true;
+      e.lastPointerAt = performance.now();
+    };
+    const onPointer = ({ clientX, clientY }: PointerEvent) => {
+      if (!e.follow || !visible || e.dragPointer !== undefined) return;
+      if (measuredAt !== petLayoutVersion()) {
+        measuredAt = petLayoutVersion();
+        hostRect = zoneRect = undefined;
+      }
       const zone = zoneRef.current?.current;
       if (zone) {
-        const zRect = zone.getBoundingClientRect();
+        const zRect = zoneRect ??= zone.getBoundingClientRect();
         if (!zRect.width || !zRect.height) return;
         const inside =
           clientX >= zRect.left &&
@@ -713,11 +723,12 @@ export function LivePet({
           clientY >= zRect.top &&
           clientY <= zRect.bottom;
         if (!inside) {
-          clearPointerLook(e);
+          if (e.pointerInZone) { clearPointerLook(e); frames.wake(); }
           return;
         }
-        const rect = host.getBoundingClientRect();
+        const rect = hostRect ??= host.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
+        frames.wake();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
         const dx = clientX - cx;
@@ -733,7 +744,7 @@ export function LivePet({
         e.lastPointerAt = performance.now();
         return;
       }
-      const rect = host.getBoundingClientRect();
+      const rect = hostRect ??= host.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       // 离开可视视口外较远时跳过视线追踪
       if (rect.bottom < -80 || rect.top > window.innerHeight + 80 || rect.right < -80 || rect.left > window.innerWidth + 80) return;
@@ -744,6 +755,7 @@ export function LivePet({
       const proxR = Math.max(rect.width * 5, 520);
       const dist = Math.hypot(dx, dy);
       if (dist <= proxR) {
+        frames.wake();
         const nx = clamp(dx / proxR, -1, 1);
         const ny = clamp(dy / proxR, -1, 1);
         e.targetTurn = nx * 21;
@@ -776,13 +788,15 @@ export function LivePet({
             e.rubLastX = clientX;
           }
         }
-      } else {
+      } else if (e.pointerInZone) {
         clearPointerLook(e);
+        frames.wake();
       }
     };
 
     const onDown = (event: PointerEvent) => {
       if (!e.interactive || e.dragPointer !== undefined || event.button !== 0) return;
+      wake.current?.();
       if (!e.draggable) {
         e.sx.impulse(3.9);
         e.sy.impulse(-3.9);
@@ -804,6 +818,7 @@ export function LivePet({
 
     const onUp = (event: PointerEvent) => {
       if (e.dragPointer !== event.pointerId) return;
+      wake.current?.();
       const now = performance.now();
       e.dragPointer = undefined;
       host.classList.remove("pet-dragging");
@@ -840,8 +855,43 @@ export function LivePet({
       event.stopPropagation();
     };
 
-    const unsubscribeFrame = subscribePetFrame(onFrame);
-    const unsubscribePointer = subscribePetPointer(onPointer);
+    function checkVisibility() {
+      hostRect = zoneRect = undefined;
+      const shown = intersecting && !host.closest("[hidden], [inert], .expand:not(.open), .sidepane.home.away, .side-collapsed .sidestack, .panelwrap.off, .mpane.list.back")
+        && getComputedStyle(host).visibility === "visible" && host.clientWidth > 0 && host.clientHeight > 0;
+      if (shown === visible) return;
+      visible = shown;
+      if (shown) {
+        e.lastTime = performance.now();
+        if (follow) unsubscribePointer = subscribePetPointer(onPointer, zone);
+        frames.wake();
+      } else {
+        unsubscribePointer?.();
+        unsubscribePointer = undefined;
+        clearPointerLook(e);
+        frames.sleep();
+      }
+    }
+    const zone = zoneRef.current?.current;
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+      intersecting = entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
+      checkVisibility();
+    }, { threshold: [0, 0.001] });
+    observer?.observe(host);
+    const resize = new ResizeObserver(checkVisibility);
+    resize.observe(host);
+    if (zone) resize.observe(zone);
+    // Pane state can change without moving the SVG across an intersection threshold.
+    const ancestors = new MutationObserver(checkVisibility);
+    for (let el: HTMLElement | null = host.parentElement; el; el = el.parentElement) {
+      ancestors.observe(el, { attributes: true, attributeFilter: ["class", "style", "hidden", "inert"] });
+    }
+    const invalidateRect = () => { hostRect = zoneRect = undefined; };
+    const onMotionChange = () => { e.blinkStart = 0; wake.current?.(); };
+    motionPreference.addEventListener("change", onMotionChange);
+    (zone ?? host).addEventListener("pointerenter", invalidateRect);
+    checkVisibility();
+    host.addEventListener("pointermove", onDrag);
     host.addEventListener("pointerdown", onDown);
     host.addEventListener("pointerup", onUp);
     host.addEventListener("pointercancel", onUp);
@@ -850,15 +900,21 @@ export function LivePet({
 
     return () => {
       observer?.disconnect();
-      unsubscribeFrame();
-      unsubscribePointer();
+      ancestors.disconnect();
+      resize.disconnect();
+      wake.current = undefined;
+      unsubscribePointer?.();
+      frames.dispose();
+      motionPreference.removeEventListener("change", onMotionChange);
+      (zone ?? host).removeEventListener("pointerenter", invalidateRect);
+      host.removeEventListener("pointermove", onDrag);
       host.removeEventListener("pointerdown", onDown);
       host.removeEventListener("pointerup", onUp);
       host.removeEventListener("pointercancel", onUp);
       host.removeEventListener("lostpointercapture", onUp);
       host.removeEventListener("click", onClickCapture, true);
     };
-  }, [e]);
+  }, [e, follow, followZone]);
 
   const canDrag = interactive && draggable;
   return (

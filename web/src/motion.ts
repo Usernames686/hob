@@ -52,6 +52,8 @@ export function useLeave(show: boolean, ms = 180): { mounted: boolean; leaving: 
   return { mounted, leaving: !show && staying };
 }
 
+export const rowId = (item: { id: string }) => item.id;
+
 export interface Row<T> {
   item: T;
   key: string;

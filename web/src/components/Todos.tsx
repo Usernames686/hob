@@ -1,6 +1,6 @@
 // 待办：会话输入框上方那一条（连同在跑的任务）和只读清单。待办只归助手，任务没有；界面只显示进度，改由模型调 update_todos。
 import { t } from "../../../shared/i18n.ts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TodoItem } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { fmtElapsed } from "../util.ts";
@@ -68,10 +68,13 @@ export function TodoStrip({ items, jobs = [], busy = false, onOpenJob }: { items
   const [open, setOpen] = useState(false);
   // 收起时先播完收起的动画再卸掉清单
   const [closing, setClosing] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   const toggle = () => {
-    if (!open) { setOpen(true); setClosing(false); return; }
+    window.clearTimeout(timer.current);
+    if (!open || closing) { setOpen(true); setClosing(false); return; }
     setClosing(true);
-    window.setTimeout(() => { setOpen(false); setClosing(false); }, 260);
+    timer.current = window.setTimeout(() => { setOpen(false); setClosing(false); }, 260);
   };
   const list = items ?? [];
   const todos = todoUnfinished(list);

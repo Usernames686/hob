@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   archiveAssistantsDir,
   archiveGroupsDir,
@@ -14,6 +14,9 @@ import {
   groupFilesDir,
   groupsDir,
 } from "./config.ts";
+import { isInside } from "./workspace.ts";
+import { moveJobWorktree } from "./worktree.ts";
+import { canonicalPath } from "./write-protection.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
 import {
@@ -48,6 +51,19 @@ import type {
   StarredMessage,
   ConversationRef,
 } from "../../shared/types.ts";
+
+/** Rebase only paths actually moved with the directory. External inputs keep their location. */
+function movedJob(job: Job, from: string, to: string): Job {
+  const physical = canonicalPath(from);
+  const moved = (path: string) => {
+    if (isInside(from, path)) return join(to, relative(from, path));
+    return isInside(physical, path) ? join(to, relative(physical, path)) : path;
+  };
+  return { ...job, cwd: job.cwd && moved(job.cwd), files: job.files?.map(moved), inputs: job.inputs?.map(moved),
+    reportPath: job.reportPath && moved(job.reportPath),
+    worktree: job.worktree && { ...job.worktree, path: moved(job.worktree.path), repoRoot: moved(job.worktree.repoRoot) },
+    rounds: job.rounds?.map(round => ({ ...round, reportPath: round.reportPath && moved(round.reportPath), files: round.files?.map(moved) })) };
+}
 
 function cleanRule(rule: Rule): Rule {
   return { id: rule.id, text: rule.text, changedAt: rule.changedAt };
@@ -293,6 +309,24 @@ export class Store {
 
   deleteAssistant(id: string): void {
     rmSync(this.assistantDir(id), { recursive: true, force: true });
+  }
+
+  /** 移走旧布局中跟着助手目录归档的 checkout，同时更新 Git 登记。 */
+  async moveAssistantWorktrees(id: string): Promise<void> {
+    const source = canonicalPath(this.assistantDir(id));
+    for (const job of this.jobs()) {
+      const tree = job.worktree;
+      if (job.assistantId !== id || !tree || tree.cleanedUp || !isInside(source, canonicalPath(tree.path))) continue;
+      const target = join(this.home, "worktrees", job.id, "checkout");
+      mkdirSync(dirname(target), { recursive: true });
+      const next = movedJob(job, tree.path, target);
+      await moveJobWorktree(tree, target);
+      try { this.saveJob(next); }
+      catch (error) {
+        await moveJobWorktree({ ...tree, path: target }, tree.path);
+        throw error;
+      }
+    }
   }
 
   /**
@@ -938,11 +972,18 @@ export class Store {
     return this.findJobDir(id) ?? join(this.home, "assistants", "hob", "jobs", id);
   }
 
+  private readJob(dir: string): Job | undefined {
+    const job = readJson<Job | null>(join(dir, "job.json"), null);
+    if (!job) return undefined;
+    if (!job.worktree || !isInside(archiveAssistantsDir(this.home), dir)) return job;
+    return movedJob(job, this.assistantDir(job.assistantId), dirname(dirname(dir)));
+  }
+
   jobs(): Job[] {
     const out: Job[] = [];
     for (const dir of this.rebuildJobIndex().values()) {
       try {
-        const job = readJson<Job | null>(join(dir, "job.json"), null);
+        const job = this.readJob(dir);
         if (job) out.push(job);
       } catch (error) {
         console.error(error);
@@ -953,7 +994,7 @@ export class Store {
 
   job(id: string): Job | undefined {
     const dir = this.findJobDir(id);
-    return dir ? readJson<Job | null>(join(dir, "job.json"), null) ?? undefined : undefined;
+    return dir ? this.readJob(dir) : undefined;
   }
 
   saveJob(job: Job): void {

@@ -2,7 +2,7 @@
 import { Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { HomeSections } from "../src/components/HomeSections.tsx";
-import { applyEvent, getState, leaveChat, leaveTopicList, setQuery, useAppSelect } from "../src/store.ts";
+import { applyEvent, getState, leaveChat, leaveTopicList, selectGroup, setQuery, useAppSelect } from "../src/store.ts";
 import type { State } from "../src/store.ts";
 
 const renders = { home: 0, picked: 0 };
@@ -32,6 +32,7 @@ applyEvent({ type: "assistant", assistant: { id: "a1", name: "写手", duty: "�
 applyEvent({ type: "assistant", assistant: { id: "a2", name: "排版", duty: "整理版面", sprite: "hob", pinned: false, hidden: false, unread: 0, busy: false, createdAt: "2026-01-01T00:01:00Z" } as never });
 applyEvent({ type: "assistant", assistant: { id: "a3", name: "收着的", duty: "打杂", sprite: "hob", pinned: false, hidden: true, unread: 0, busy: false, createdAt: "2026-01-01T00:02:00Z" } as never });
 applyEvent({ type: "group", group: { id: "g1", name: "编辑部", purpose: "出新一期", ownerId: "a1", members: ["a1", "a2"], createdAt: "2026-01-01T00:03:00Z", unread: 0, busy: [] } as never });
+await selectGroup("g-home", true, false, true).catch(() => {});
 
 createRoot(document.getElementById("root")!).render(
   <>

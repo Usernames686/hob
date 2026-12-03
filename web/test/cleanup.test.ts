@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./browser.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -21,7 +22,7 @@ beforeAll(async () => {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   base = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ locale: "zh-CN" });
   page.setDefaultTimeout(60_000);
   page.setDefaultNavigationTimeout(60_000);
@@ -34,12 +35,12 @@ async function calls(key: string) { return page.evaluate((k) => (window as unkno
 describe("前端失败路径", () => {
   it("云桌面展开默认 720，拖到最宽按视口、左栏和高度封顶，刷新恢复左栏偏好和宽度", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${base}/?mock=1&a=hob&desktop=ready&lang=zh-CN`);
+    await page.goto(`${base}/?mock=1&a=hob&desktop=ready&collapsed=0&lang=zh-CN`);
     const prompt = page.getByRole("button", { name: "暂不开启" });
     if (await prompt.isVisible()) await prompt.click();
     await page.getByRole("button", { name: "在侧栏展开", exact: true }).first().click();
     const panel = page.locator(".panelwrap.focus");
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(720);
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0), { timeout: 5_000 }).toBe(720);
     expect(await panel.locator(".sidebar-card").count()).toBe(0);
     // 拖动左边缘：往左拖很远也只到上限（对话区留 420px）
     const handle = (await page.locator(".panel-resize").boundingBox())!;
@@ -47,19 +48,19 @@ describe("前端失败路径", () => {
     await page.mouse.down();
     await page.mouse.move(handle.x - 2000, 400, { steps: 5 });
     await page.mouse.up();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(724);
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0), { timeout: 5_000 }).toBe(724);
     // 左栏收起后上限变大，拖过的宽度不变；再拖才变宽
     await page.getByRole("button", { name: "收起左栏" }).click();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(724);
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0), { timeout: 5_000 }).toBe(724);
     const wider = (await page.locator(".panel-resize").boundingBox())!;
     await page.mouse.move(wider.x + 4, 400);
     await page.mouse.down();
     await page.mouse.move(wider.x - 2000, 400, { steps: 5 });
     await page.mouse.up();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(1020);
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0), { timeout: 5_000 }).toBe(1020);
     // 矮一些的屏幕：按画面放满高度封顶
     await page.setViewportSize({ width: 1920, height: 700 });
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(976);
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0), { timeout: 5_000 }).toBe(976);
     await page.reload();
     await expect.poll(() => page.getByRole("button", { name: "展开左栏" }).isVisible()).toBe(true);
     await page.getByRole("button", { name: "展开左栏" }).click();
@@ -118,7 +119,7 @@ describe("前端失败路径", () => {
       expect(await head.locator('button[title="关闭"]:visible').count()).toBe(0);
     };
     const back = async () => { await top.getByTitle("返回").click(); };
-    await go("?mock=1&a=hob&desktop=ready&lang=zh-CN");
+    await go("?mock=1&a=hob&desktop=ready&collapsed=0&lang=zh-CN");
     await check(root);
     await page.locator('.now-acts button[title="在侧栏展开"]').click();
     await check(page.locator(".focus-head"));
@@ -174,8 +175,9 @@ describe("前端失败路径", () => {
     expect(await page.getByRole("button", { name: "收起右栏" }).count()).toBe(0);
     await page.getByTitle("编辑助手").last().click();
     expect(await page.getByRole("button", { name: "收起右栏" }).count()).toBe(0);
-    await page.getByTitle("返回").last().click();
-    await page.getByTitle("返回").last().click();
+    await page.locator(".mlayer:not(.leaving)").getByTitle("返回").last().click();
+    await page.locator(".mfull.sheet-drawer:not(.leaving)").getByTitle("返回").last().click();
+    await expect.poll(() => page.locator(".mfull.sheet-drawer").count(), { timeout: 5_000 }).toBe(0);
     await page.locator(".chat").getByText("排查页面卡顿").first().click();
     expect(await page.getByRole("button", { name: "收起右栏" }).count()).toBe(0);
   }, BROWSER_TEST_TIMEOUT);
@@ -250,6 +252,9 @@ describe("前端失败路径", () => {
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
+    const sideBox = (await page.locator("aside.side").boundingBox())!;
+    await page.mouse.move(sideBox.x + sideBox.width / 2, sideBox.y + sideBox.height - 16);
+    await expect.poll(() => page.locator(".side-foot.open").count(), { timeout: 5_000 }).toBe(1);
     await page.getByRole("button", { name: "插件", exact: true }).first().click();
     await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");

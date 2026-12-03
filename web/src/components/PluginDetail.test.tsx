@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { PluginView } from '../../../shared/types.ts';
 vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) }));
-vi.mock('./Plugins.tsx', () => ({}));
 import { configGroups, FileField, MoreSettings, ToolPluginLoginRow } from './PluginDetail.tsx';
 import { DeviceCodeLoginCard } from './PluginProviders.tsx';
 import { pluginOverallStatus } from './plugin-meta.ts';

@@ -203,14 +203,14 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `ask_user(title, detail?, options[]?, questions[])` | 出选择题卡片（不阻塞）；`options` 最多 3 个，可标 `always`；一张卡问几个问题用 `questions`（每个问题 2 到 3 个选项，可标推荐哪个），用户答完答案一起回来 |
 | `set_rule(text, scope?)` / `remove_rule(ruleId, scope?)` | 记下或删除一条一行文字规则；在群话题和助手话题里 `scope` 为必填二选一（`"topic"` 写或停用本话题规则覆盖层，`"group"` 或 `"assistant"` 写回或删自上级，仅当用户明确要求整个群或助手以后都这样时选）；综合、主对话和单聊没有 `scope`。主助手单聊多一个可选 `assistantId`，改那个助手的 |
 | `create_routine` / `update_routine` / `delete_routine` | 改定时；在群话题或助手话题里创建的归该话题（记 `groupId` 或 `topicId`），修改/删除和列表返回写明所在会话。主助手单聊多一个可选 `assistantId` |
-| `create_assistant(...)` | 所有助手都能用：存草稿、落助手卡，然后立刻按草稿建好（卡片直接是「已创建」）；建失败把原因返回，草稿留着让用户在卡上点。可选 `cwd`、`topics`（是否建成多话题助手）；助手管什么、不管什么写在 `dutyLong`（sprite 可填 custom + prop_art 自画一件道具） |
+| `create_assistant(...)` | 所有助手都能用：存草稿、落助手卡，然后立刻按草稿建好（卡片直接是「已创建」）；建失败把原因返回，草稿留着让用户在卡上点。可选 `cwd`、`topics`（是否建成多话题助手）；助手管什么、不管什么写在 `dutyLong`（`sprite` 从 `shared/pet.ts` 的 20 种果冻宠物造型与配色中选择，也支持 `#rrggbb`） |
 | `show_assistant(assistantId?, topic?, query?, page?)` | 所有助手都能用：不填 id 且不填 `topic` 列出全部助手（含收起的、按左栏顺序）；填 `assistantId` 看完整资料（多话题助手另列进行中的全部话题与最近关闭的 5 个话题）以及单聊/主对话消息；填 `topic` 查看指定话题的状态、工作目录与分页消息（只读；第 1 页是最近 20 条，省略 `assistantId` 时默认查当前助手自己的话题） |
 | `update_assistant(...)` | 主助手可改别的助手资料（名字、职责、详细职责、模型、知识库、置顶、收起、通知），不改能力；普通助手只有不带 assistantId 的自我修改工具，只能改自己的名字、职责和详细职责；和 `PATCH /api/assistants/:id` 共用 `updateAssistant()`。换头像不在这里，用 `set_avatar` |
 | `show_group(groupId?, query?, page?)` | 所有助手都能用：不填 id 列出全部群（群主、成员、进行中的话题数），填了看群或话题的详情和消息，带 query 在消息里找。每页 20 条 |
 | `create_group(name, purpose, members, ownerId)` | 所有助手都能用：创建群 |
 | `update_group(groupId, ...)` / `manage_topic(action, groupId?, topicId?, title?, note?)` | 仅 Hob：改群、开关重命名群话题 |
 | `save_skill(name, from?, edits?, general?, assistantId?)` / `delete_skill(name, replaced_by?, assistantId?)` | 助手和任务都用 `save_skill` 从工作目录整份保存技能或替换已有文本；`general` 换范围，主助手单聊可指定 `assistantId`。删除会检查正在使用的任务；`replaced_by` 指定接替的技能 |
-| `set_avatar(sprite, color?, prop_art?, assistant?)` | 换头像：内置道具/颜色，或 custom（+ prop_art 自画）；主助手可传 assistant 给其他助手换；成功后推 assistant 事件，对话里出一行「已换头像」 |
+| `set_avatar(sprite, color?, assistant?)` | 换头像：选择 `shared/pet.ts` 内置 20 种果冻宠物造型与 11 套配色或 `#rrggbb` 自定义颜色（支持中英文别名容错）；主助手可传 `assistant` 给其他助手换；成功后推 `assistant` 事件，对话里出一行「已换头像」 |
 | `overview(sinceHours = 24)` | 只读，各助手这段时间的工作日志、结束的任务、在跑的任务、未答审批（写早报/汇总用） |
 | `message_assistant(assistantId, note, files?)` | 所有助手都能用：只把助手写的交接说明和显式文件交给另一个助手（默认落到对方主对话），创建持久化委派卡并在发起方会话显示转交记录，目标回合及关联任务结束后只向发起方原会话（含助手话题）回流一次结果，本轮结束；转交回合中不能再转交；普通助手不能转给主助手（主助手没法再往下转），要交给它用 `hand_back` |
 | `message_group(groupId, title? / topic?, note, files?, cwd?)` | 所有助手都能用：只把助手写的交接说明和显式文件交给一个群。`title` 与 `topic` 二选一：填 `title` 在群里开新话题并由群主接手；填 `topic` 转到自己交给过这个群的已有话题（已关闭则重开且不恢复定时任务，并清空上次的 `handover.result` / `resultFiles` / `deliveredAt` 并刷新 `handover.at`，下次关闭再次送回结论与已交付文件），结论回到发起方原会话（含助手话题） |
@@ -309,10 +309,10 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - 任务用 `ask_user` 提问后，问题送到所属助手的会话；助手收到这条提问的那一轮（或之后的某一轮）结束时，如果没有用 `reply_job` 接住，也没有留下 Router 的用户确认或登录卡，就把任务结束为 `stuck`，原因是「提问没有得到答复：问题」。提问卡标为 `expired`，结束事件照常送回助手。助手转问用户时任务继续等；用户答卡后下一轮助手仍未接住，照同一规则结束。单聊、群会话和转交给别的助手的任务都按任务实际回流的会话判断；问题没送到会话时直接结束为受阻，并写清投递失败。
 - 活动流：从 Worker 的工具事件生成 ActivityLine（`读 路径` / `跑 命令` / `改 路径` / `搜 模式`），统计 reads / commands / edits，实时推给前端，Job 里保留最近 200 行。
 - report 的 summary 进卡片和 Router 事件（≤ 600 字）；完整的最后一条回复和 summary 写 `report.md`。
-- 看门狗和工具时限：单聊、群、话题使用 `settings.work.routerStallMinutes`（默认 6 分钟），任务使用 `settings.work.jobStallMinutes`（默认 15 分钟）。一次工具调用到时后中止该调用，把已有输出和中止原因交回模型，继续这一轮；命令显式传了 `timeout` 时按它指定的秒数等待。工具运行期间不按模型无响应计时，任务的工具输出也算活动。模型请求在时限内没有事件时中止该请求并用原上下文重试一次，状态行显示「模型没有响应，正在重试」；再无响应才停下对话并提示可重新发送，或把任务记为 `stuck`，原因是「模型没有响应」。工具等待用户答复时暂停本次工具计时，答复或取消等待后继续计算剩余时间；任务提问和登录交接在等答复时可以一直等。
+- 看门狗和工具时限：单聊、群、话题使用 `settings.work.routerStallMinutes`（默认 6 分钟，但主对话 `bash` 调用硬封顶 30 秒并引导改用 `start_job`），任务使用 `settings.work.jobStallMinutes`（默认 15 分钟）。一次工具调用到时后中止该调用，把已有输出和中止原因交回模型，继续这一轮；后台任务里命令显式传了 `timeout` 时按它指定的秒数等待。工具运行期间不按模型无响应计时，任务的工具输出也算活动。模型请求在时限内没有事件时中止该请求并用原上下文重试一次，状态行显示「模型没有响应，正在重试」；再无响应才停下对话并提示可重新发送，或把任务记为 `stuck`，原因是「模型没有响应」。工具等待用户答复时暂停本次工具计时，答复或取消等待后继续计算剩余时间；任务提问和登录交接在等答复时可以一直等。
 - Watchdog：
   - 一轮结束没 report → 自动追问一次，再不报 → `stuck`（"没交代结果"）；
-  - 进程重启时还在 running/queued/waiting 的 Job → `failed`（"Hob 重启，任务中断"）。
+  - 进程重启时还在 running/waiting 的 Job → `failed`（"Hob 重启，任务中断"）；仍在 `queued` 的排队任务及其排队期间的补充回复（`pendingReplies`）会在重启后保留并继续调度。
 
 ## 定时（`server/src/routines.ts`）
 
@@ -610,7 +610,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 ## 前端
 
 - 照 `docs/design/v2/index.html` 做（那是唯一的视觉真相源：CSS 变量、尺寸、组件都直接搬）。截图 `s1~s6.png` 是验收对照。
-- 头像：都是 Hob 的像素小火苗，换一种颜色、带一件职责道具（安全帽、放大镜、Wi-Fi…），数据和画法在 `shared/sprites.ts`，前端画成 SVG。sprite 记成「道具」或「道具:颜色」；库里没有贴合职责的道具时，AI 可以自己画一件：sprite 记成 `custom` 或 `custom:颜色`，画法存在 `Assistant.prop`（`{ art, pal, dx }`，格式和 PROPS 里的一项相同；校验在 `shared/sprites.ts` 的 `validateCustomProp`，前后端共用，最多 16 行 × 16 字符、最多 6 种颜色、不能动火苗的 o y e 和描边 k、不能盖住眼睛、至少 6 个像素），草稿同样能带一份；自画道具在头像选择器里排第一个，换成内置道具后画法保留、能换回来；建助手时模型按职责挑道具（道具表同时生成提示词里的那行说明），和已有助手撞了就自动换颜色（自画的图案各不相同，不算撞）；助手设置里可以换道具和颜色。
+- 头像：采用 `shared/pet.ts` 定义的果冻宠物动态头像体系（20 种 48 点平滑形变造型 × 11 套配色 + 自定义 `#rrggbb` HEX），前端由 `web/src/sprites.tsx` 驱动 60fps 阻尼弹簧物理引擎渲染并支持互动动作。`sprite` 记成「造型」或「造型:颜色」，并兼容历史旧道具名映射；建助手时按职责挑造型且与已有助手冲突时自动换色，聊天里可用 `set_avatar` 直接改造型和颜色。
 - 桌面三栏与多话题二级页：左栏首页（置顶大头像可按住拖动换位置，先后存助手的 `pinOrder`，下面是分组列表、收起的助手、底部设置）、中间对话、右栏（正在做 + 定时 / 定时编辑 / 规则 / 模型 / 助手与群设置，可收起）。多话题助手和群共用二级页交互（桌面左栏切为 `AssistantSidebar` / `GroupSidebar`，手机在列表页和对话页之间增加 `"topics"` 话题列表页 `MobileAssistantTopics` / `MobileTopics`），列出主对话/综合、进行中话题（群话题置顶的排前）和已关闭话题；多话题助手新建话题先进入空白输入页、发出首句才真正创建。首页列表不展开话题行，由 `web/src/home.ts` 把主对话与各话题的未读数、忙闲、待答审批和最近一条汇总到首页助手行（单会话助手行为不变）。助手设置页提供单向「对话方式」切换及确认框，草稿卡显示对话方式。
 - 路由（`web/src/route.ts`）：`#/chat/<aid>[/<右栏页>]`、`#/chat/<aid>/topic/<tid>[/<右栏页>]`、`#/group/<gid>[/<右栏页>]`、`#/settings[/<分栏>]`、`#/plugins[/<id|market|new>]`、`#/knowledge`、`#/stars`；右栏子页支持 `topicRules`、`topicModels` 等。
 - 右栏按当前会话呈现：群综合与多话题助手主对话汇总全部话题（标注话题名），在这里改设置改的是上级；群话题与助手话题右栏仅显示本话题的任务、定时、知识库产出（`exact` / `topicId`）、规则页（`topicRules`，展示跟随/改过/本话题及停用的上级规则并支持恢复跟随）、模型页（`topicModels`）和云桌面状态（`panelDesk`）。群右栏成员行显示头像忙闲圆点与生效的任务模型下拉框；成员详情页（`GroupMemberModels`）只编辑任务模型，对话模型为只读显示及来源提示。

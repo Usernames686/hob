@@ -1,20 +1,14 @@
 // 桌面端设置与 GitHub Releases 更新。
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { desktopPrefsBridge, desktopUpdateBridge, type DesktopPrefs } from "../desktop-bridge.ts";
+import { SHORTCUT_UNAVAILABLE, desktopPrefsBridge, desktopUpdateBridge, type DesktopPrefs } from "../desktop-bridge.ts";
 import { openDesktopOnboarding, syncDesktopPrefs, useDesktopEnvironment, useDesktopPrefs, useDesktopUpdate } from "../desktop-state.ts";
+import { fmtBytes } from "../util.ts";
 import { Icon } from "../icons.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { Select } from "./Select.tsx";
 import { Group } from "./SettingsParts.tsx";
-
-function fmtBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
 
 function fmtDate(iso?: string): string {
   if (!iso) return "";
@@ -34,11 +28,15 @@ export function DesktopGeneralCard() {
   if (!bridge || !env) return null;
   const windows = env.platform === "win32";
   const closeLabel = windows ? t("关闭窗口时最小化到系统托盘") : t("关闭窗口时驻留菜单栏");
+  const status = msg ?? (prefs?.globalShortcutUnavailable ? { ok: false, text: t("无法注册此快捷键，请选择其他组合。") } : null);
 
   const updatePref = async (patch: Partial<DesktopPrefs>) => {
     setMsg(null);
     try { syncDesktopPrefs(await bridge.setPrefs(patch)); }
-    catch { setMsg({ ok: false, text: t("保存失败，请重试。") }); }
+    catch (error) {
+      setMsg({ ok: false, text: error instanceof Error && error.message.includes(SHORTCUT_UNAVAILABLE)
+        ? t("无法注册此快捷键，请选择其他组合。") : t("保存失败，请重试。") });
+    }
   };
 
   const handleMove = async () => {
@@ -96,6 +94,22 @@ export function DesktopGeneralCard() {
             onClick={() => void updatePref({ closeToTray: !(prefs?.closeToTray !== false) })}
           />
         </div>
+        {typeof prefs?.globalShortcut === "string" && <div className="mline">
+          <span className="k">{t("全局唤起快捷键")}</span>
+          <Select
+            className="pick"
+            aria-label={t("全局唤起快捷键")}
+            value={prefs.globalShortcut}
+            options={[
+              { value: "Alt+Space", label: windows ? "Alt + Space" : "⌥ + Space" },
+              { value: "CommandOrControl+Shift+Space", label: windows ? "Ctrl + Shift + Space" : "⇧⌘ Space" },
+              ...(prefs?.globalShortcut && !["Alt+Space", "CommandOrControl+Shift+Space", "Alt+Shift+H"].includes(prefs.globalShortcut) ? [{ value: prefs.globalShortcut, label: prefs.globalShortcut, disabled: true }] : []),
+              { value: "Alt+Shift+H", label: windows ? "Alt + Shift + H" : "⌥⇧H" },
+              { value: "", label: t("不启用") },
+            ]}
+            onChange={(value) => void updatePref({ globalShortcut: value })}
+          />
+        </div>}
         {!windows && env.canMoveToApplications ? (
           <div className="mline">
             <span className="k">{t("移至「应用程序」文件夹")}</span>
@@ -121,7 +135,7 @@ export function DesktopGeneralCard() {
           {t("重新查看新手引导")}
         </button>
       </div>
-      {msg ? <div className={msg.ok ? "okline" : "badline"} role="status">{msg.text}</div> : null}
+      {status ? <div className={status.ok ? "okline" : "badline"} role="status">{status.text}</div> : null}
       <div className="note">{windows ? t("后台任务会继续运行，单击系统托盘图标可重新打开 Hob。") : t("关闭窗口驻留菜单栏后，后台任务仍会继续执行；可随时从顶部菜单栏图标重新打开或退出。")}</div>
     </Group>
   );

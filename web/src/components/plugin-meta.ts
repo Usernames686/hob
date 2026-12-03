@@ -217,15 +217,6 @@ export function pluginUpdateVersion(
   return candidate && newerPluginVersion(candidate, item.plugin.version) ? candidate : null;
 }
 
-export function formatContextWindow(tokens: number): string {
-  if (!tokens || tokens <= 0) return "";
-  if (tokens >= 1_000_000) {
-    const m = tokens / 1_000_000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
-  }
-  return `${Math.round(tokens / 1000)}K`;
-}
-
 export function formatBytesMb(bytes?: number): string {
   if (bytes === undefined || bytes < 0) return "";
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

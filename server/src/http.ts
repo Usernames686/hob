@@ -81,10 +81,21 @@ import {
   updateLongTermMemory,
   updateScratchpadItem,
 } from "./local-memory.ts";
+import { DirtyWorktreeError } from "./worktree.ts";
 
 const COOKIE = "hob";
 const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
+
+async function optionalJobOptions(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (!text.trim()) return {};
+  try {
+    const body: unknown = JSON.parse(text);
+    if (body && typeof body === "object" && !Array.isArray(body)) return body as Record<string, unknown>;
+  } catch { /* Report the same validation error for malformed JSON. */ }
+  throw new Error("请求体必须是 JSON 对象。");
+}
 
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;
@@ -2210,6 +2221,30 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ ok: true });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
+  });
+
+  app.post("/api/jobs/:id/resume", async (c) => {
+    const id = c.req.param("id");
+    if (!store.job(id)) return c.json({ error: "任务不存在" }, 404);
+    try {
+      const { text } = await optionalJobOptions(c.req.raw);
+      if (text !== undefined && typeof text !== "string") return c.json({ error: "恢复说明必须是文字。" }, 400);
+      return c.json({ job: await jobs.resume(id, text) }, 202);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post("/api/jobs/:id/worktree/cleanup", async (c) => {
+    const id = c.req.param("id");
+    if (!store.job(id)) return c.json({ error: "任务不存在" }, 404);
+    try {
+      const { force } = await optionalJobOptions(c.req.raw);
+      if (force !== undefined && typeof force !== "boolean") return c.json({ error: "force 必须是布尔值。" }, 400);
+      return c.json({ job: await jobs.cleanupWorktree(id, force) });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, error instanceof DirtyWorktreeError ? 409 : 400);
     }
   });
 

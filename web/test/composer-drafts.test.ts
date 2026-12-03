@@ -1,3 +1,4 @@
+import { localPath } from "../src/outbox.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 let store: typeof import("../src/store.ts");
@@ -246,4 +247,64 @@ it("主对话、群和群话题各自调用回退接口，并恢复到各自输�
     expect(spy).toHaveBeenCalledExactlyOnceWith(id, "m");
     expect(store.composerDraft(store.getState(), key).text).toBe(id);
   }
+});
+
+it("releases removed uploads once, including late results and an image still open in the viewer", async () => {
+  vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:removed").mockReturnValueOnce("blob:viewed");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const late = Promise.withResolvers<string>();
+  vi.spyOn(api, "upload").mockReturnValueOnce(late.promise).mockResolvedValueOnce("/hob/viewed.png");
+  await store.select("hob");
+  const file = new File(["image"], "demo.png");
+  store.attach([file]);
+  const [removed] = store.composerDraft(store.getState()).attachments;
+  store.removeAttachment(removed.id);
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:removed");
+  late.resolve("/hob/removed.png");
+  await late.promise;
+  expect(store.localImage("/hob/removed.png")).toBeUndefined();
+
+  store.attach([file]);
+  await Promise.resolve();
+  const [viewed] = store.composerDraft(store.getState()).attachments;
+  store.openFilePreview(viewed.path!);
+  store.removeAttachment(viewed.id);
+  expect(store.localImage(localPath(viewed))).toBeUndefined();
+  expect(store.localImage(viewed.path!)).toBe("blob:viewed");
+  expect(revoke).toHaveBeenCalledTimes(1);
+  store.closeImageViewer();
+  expect(revoke.mock.calls).toEqual([["blob:removed"], ["blob:viewed"]]);
+  expect(store.localImage(viewed.path!)).toBeUndefined();
+});
+
+it("releases outbox previews on realtime acknowledgement, discard, and logout", async () => {
+  vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:sent").mockReturnValueOnce("blob:failed").mockReturnValueOnce("blob:logout");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(api, "upload").mockResolvedValue("/hob/sent.png");
+  vi.spyOn(api, "logout").mockResolvedValue();
+  const ack = Promise.withResolvers<Awaited<ReturnType<typeof api.sendMessage>>>();
+  vi.mocked(api.sendMessage).mockReturnValueOnce(ack.promise).mockRejectedValueOnce(new Error("offline"));
+  await store.select("hob");
+  const file = new File(["image"], "sent.png");
+  store.attach([file]);
+  const photo = { kind: "user" as const, id: "server-photo", at: new Date().toISOString(), text: "", files: ["/hob/sent.png"] };
+  const posting = store.send();
+  await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+  store.applyEvent({ type: "item", assistantId: "hob", item: photo });
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:sent");
+  ack.resolve({ item: photo });
+  await posting;
+  expect(revoke).toHaveBeenCalledTimes(1);
+
+  store.attach([file]);
+  await store.send();
+  const [failed] = store.getState().pending.hob;
+  expect(failed.status).toBe("failed");
+  expect(store.localImage("/hob/sent.png")).toBe("blob:failed");
+  store.discardPending(failed);
+  expect(revoke).toHaveBeenCalledWith("blob:failed");
+  store.attach([file]);
+  await store.logout();
+  expect(revoke.mock.calls).toEqual([["blob:sent"], ["blob:failed"], ["blob:logout"]]);
+  expect(store.getState()).toMatchObject({ pending: {}, items: {}, groupProfiles: {}, sidebarFiles: {}, delegations: {}, steps: {}, worklog: null, viewer: null });
 });

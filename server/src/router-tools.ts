@@ -551,6 +551,7 @@ export function buildRouterTools(
               : "可选。填了，任务的命令默认就在这个目录里运行，改动直接落在这里，适合直接修改一个现成的项目。不填，任务在自己的目录里执行；只是读取某个项目，或者要另拉一份隔离着执行，不用填。相对路径以你的工作目录为准。",
           }),
         ),
+        worktree: Type.Optional(Type.Boolean({ description: "设为 true 时，从 cwd 所在 Git 仓库的 HEAD 创建独立分支和工作树，任务在其中执行。适合并行修改同一项目；已绑定项目目录时可省略 cwd。" })),
         files: Type.Optional(
           Type.Array(Type.String(), {
             description: "要交给任务的文件路径；相对路径以你的工作目录为准，图片会直接给模型查看",
@@ -588,6 +589,7 @@ export function buildRouterTools(
             instruction: note,
             ...(Array.isArray(params.after) && params.after.length ? { after: params.after.map(String) } : {}),
             ...(explicitCwd ? { cwd: explicitCwd } : {}),
+            ...(params.worktree === true ? { worktree: true } : {}),
             ...(files.length ? { files } : {}),
             ...(params.model ? { model: String(params.model) } : {}),
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),

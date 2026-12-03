@@ -93,9 +93,10 @@ async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server
   let replyIndex = 0;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer | string) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); });
     req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
       if (url.pathname === "/models") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({

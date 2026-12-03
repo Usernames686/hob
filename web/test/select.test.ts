@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./browser.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -10,7 +11,7 @@ const BROWSER_TEST_TIMEOUT = 90_000;
 beforeAll(async () => {
   server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   // 全仓库并行时浏览器和约 155 个 Vitest worker 竞争 CPU，模块渲染可能超过 15 秒。
   page.setDefaultTimeout(60_000);
@@ -45,12 +46,12 @@ describe("Select", () => {
     await page.waitForTimeout(600);
     await page.getByTitle("新建助手或建群").click();
     await page.getByRole("menuitem", { name: "建群" }).click();
-    await page.locator('.gcreate .select-trigger').click();
+    await page.locator('.gcreate .select-trigger').first().click();
     const menu = page.getByRole("listbox");
     expect(await menu.getByRole("option", { name: /Hob 开发/ }).isVisible()).toBe(true);
     expect(await menu.getByRole("option", { name: /登录页加/ }).count()).toBe(0);
     await menu.getByRole("option", { name: /Hob 开发/ }).click();
-    expect(await page.locator('.gcreate .select-trigger').textContent()).toContain('沿用「Hob 开发」创建');
+    expect(await page.locator('.gcreate .select-trigger').first().textContent()).toContain('沿用「Hob 开发」创建');
   }, BROWSER_TEST_TIMEOUT);
   it("在当前按钮和选项中显示可选图标", async () => {
     await fixture();

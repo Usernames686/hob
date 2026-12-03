@@ -1,16 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { pngToIco, renderXiaoheiPng } from "../../scripts/make-icons.mjs";
 
 const source = fileURLToPath(new URL("../../web/public/icons/icon-512.png", import.meta.url));
 const build = fileURLToPath(new URL("../build/", import.meta.url));
-mkdirSync(build, { recursive: true });
-writeFileSync(join(build, "icon.ico"), pngToIco(renderXiaoheiPng(256, { ratio: 0.74, shadow: true }), 256));
-copyFileSync(new URL("../../web/public/icons/favicon-32.png", import.meta.url), join(build, "tray.png"));
+export function writePortableIcons(directory) {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "icon.ico"), pngToIco(renderXiaoheiPng(256, { ratio: 0.74, shadow: true }), 256));
+  copyFileSync(new URL("../../web/public/icons/favicon-32.png", import.meta.url), join(directory, "tray.png"));
+}
 
 /**
  * 绘制 macOS 菜单栏模板图标（小黑圆球 + 镂空双椭圆眼，纯黑 + 抗锯齿透明通道）。
@@ -67,7 +69,7 @@ function writeIcns(iconset) {
   execFileSync("/usr/bin/iconutil", ["-c", "icns", iconset, "-o", join(build, "icon.icns")]);
 }
 
-if (process.platform === "darwin") {
+function writeMacIcons() {
   writeTrayTemplate(22, join(build, "trayTemplate.png"));
   writeTrayTemplate(44, join(build, "trayTemplate@2x.png"));
   const temp = mkdtempSync(join(tmpdir(), "hob-icons-"));
@@ -78,4 +80,9 @@ if (process.platform === "darwin") {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  writePortableIcons(build);
+  if (process.platform === "darwin") writeMacIcons();
 }

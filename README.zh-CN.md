@@ -4,18 +4,18 @@
 
 # Hob
 
-**自托管多智能体个人助手工作台 —— 融合 Liquid Glass 液态玻璃界面、20 种可交互果冻宠物头像、本地 Markdown 记忆与 macOS 原生桌面端。**
+**自托管多智能体个人助手工作台 —— 融合 Liquid Glass 液态玻璃界面、20 种可交互果冻宠物头像、本地 Markdown 记忆与 macOS / Windows 桌面端。**
 
 [![基于上游](https://img.shields.io/badge/基于上游-FFatTiger%2Fhob%20v1.20-111827?style=flat-square)](https://github.com/FFatTiger/hob)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A5%2022-16a34a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
-[![macOS 桌面端](https://img.shields.io/badge/macOS-Electron%20桌面端-0071e3?style=flat-square&logo=apple&logoColor=white)](#macos-桌面端)
+[![桌面端](https://img.shields.io/badge/桌面端-macOS%20%26%20Windows-0071e3?style=flat-square)](#桌面端macos--windows)
 [![许可证](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
-[English](README.md) · [定制版特性](#本定制版核心增强) · [界面预览](#界面预览) · [快速开始](#快速开始) · [macOS 桌面端](#macos-桌面端) · [上游与致谢](#上游声明与致谢)
+[English](README.md) · [定制版特性](#本定制版核心增强) · [界面预览](#界面预览) · [快速开始](#快速开始) · [桌面端](#桌面端macos--windows) · [上游与致谢](#上游声明与致谢)
 
 </div>
 
-> **上游说明**：本项目基于开源项目 **[FFatTiger/hob](https://github.com/FFatTiger/hob)**（已同步至 `v1.20.0`）二次开发定制而成。核心多智能体运行时、后台任务调度、群聊话题、规则审批、技能沉淀与插件生态均源自上游 Hob；在此基础上深度重构了 Liquid Glass 视觉体验、果冻宠物动态头像体系、本地记忆与消息回溯、多助手协作控制以及 macOS 桌面应用。
+> **上游说明**：本项目基于开源项目 **[FFatTiger/hob](https://github.com/FFatTiger/hob)**（已同步至 `v1.20.0`）二次开发定制而成。核心多智能体运行时、后台任务调度、群聊话题、规则审批、技能沉淀与插件生态均源自上游 Hob；在此基础上深度重构了 Liquid Glass 视觉体验、果冻宠物动态头像体系、本地记忆与消息回溯、多助手协作控制以及 macOS / Windows Electron 桌面应用（含应用内轻量热更新）。
 
 <p align="center">
   <picture>
@@ -33,7 +33,7 @@
 | --- | --- |
 | **Liquid Glass UI v4** | 液态玻璃磨砂质感侧栏、双行悬浮输入岛、浅色 / 深色双主题自适应、可拖拽调节左右栏宽度、置顶头像拖放排序与取消置顶、`⌘K` / `Ctrl+K` 全局命令面板。 |
 | **果冻宠物动态头像体系** | 彻底告别旧像素小火苗，升级为 **20 种 48 点平滑形变剪影 × 11 套官方高饱和色板 + 自定义 `#rrggbb` 调色盘**。内置 60fps 阻尼弹簧物理引擎，支持眼神随动、眨眼、打字点头、撸一撸、拖拽回弹与 6 种互动动作。 |
-| **macOS 原生桌面端** | 内置 Electron 桌面壳（`electron/`），支持原生窗口、小黑镂空菜单栏托盘图标、自动拉起并托管本地后端服务、原生文件夹选择器与系统通知。 |
+| **跨平台桌面端与热更新** | 内置 Electron 桌面壳（`electron/`），支持 **macOS arm64** 与 **Windows x64** 双平台原生窗口、托盘图标、自动托管本地后端、引导流程、以及 **~2.9MB 轻量运行层热更新**（支持 SHA-256 校验与整包回退）。 |
 | **本地记忆与对话回溯** | 开箱即用的本地 Markdown 记忆检查器（`MEMORY.md`），无需额外外部记忆服务；支持消息一键回溯（自动备份）与离开期间的离线摘要。 |
 | **更顺手的多 Bot 协同** | 单聊和群聊均支持直接叫智能体通过 `set_avatar` 改造型和颜色（内置中英文形状别名容错）；主助手支持在 `show_assistant` 查看头像、通过 `update_assistant` 调整思考档；群聊支持共享 Markdown 白板（`write_artifact` / `read_artifact`）、按序点名（`call_members`）以及 `owner` / `auto` / `all` 智能路由。 |
 | **高频效率细节** | 输入框内联模型切换开关、服务商一键批量连通性检测、手动创建助手弹窗、以及完整对话导出 Markdown。 |
@@ -117,7 +117,7 @@ HOB_PASSWORD='设一个密码' npm start
 
 打开 <http://127.0.0.1:30148> 即可。`HOB_PASSWORD` 仅首次启动时需要，之后以哈希形式保存在数据目录（默认 `~/.hob`）中。
 
-### macOS 桌面端
+### 桌面端（macOS & Windows）
 
 ```bash
 npm --prefix electron install
@@ -125,8 +125,11 @@ npm --prefix electron install
 # 基于当前源码直接启动本地 Electron 桌面窗口
 npm run desktop:dev
 
-# 打包 macOS arm64 .app / .dmg 安装包
+# 打包 macOS arm64 (.app / .dmg / .zip / runtime 热更新包)
 npm run desktop:build
+
+# 打包 Windows x64 (NSIS 安装包 / runtime 热更新包)
+npm run build && npm --prefix electron run build:win
 ```
 
 ---

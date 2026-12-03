@@ -92,6 +92,7 @@ export function routineRunUsage(run: RoutineRun, locale?: Locale): string {
 
 /** 文件大小：3.2 KB / 1.4 MB。 */
 export function fmtBytes(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return "0 B";
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${size < 10240 ? (size / 1024).toFixed(1) : Math.round(size / 1024)} KB`;
   if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`;

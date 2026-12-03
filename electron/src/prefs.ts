@@ -1,17 +1,24 @@
 import { app } from "electron";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DesktopPrefs } from "../../web/src/desktop-bridge.ts";
+import { SHORTCUT_UNAVAILABLE, type DesktopPrefs } from "../../web/src/desktop-bridge.ts";
 
-const defaults: DesktopPrefs = { onboardingDone: false, openAtLogin: false, closeToTray: true };
+const defaults: DesktopPrefs = { onboardingDone: false, openAtLogin: false, closeToTray: true, globalShortcut: "Alt+Space" };
+
+export function normalizeGlobalShortcut(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const shortcut = raw.trim();
+  return shortcut.length <= 64 ? shortcut : undefined;
+}
 
 function applyPatch(base: DesktopPrefs, raw: unknown): DesktopPrefs {
   const prefs = { ...base };
   if (!raw || typeof raw !== "object") return prefs;
   for (const key of Object.keys(defaults) as (keyof DesktopPrefs)[]) {
     if (!Object.hasOwn(raw, key)) continue;
-    const value = (raw as Partial<DesktopPrefs>)[key];
-    if (typeof value === "boolean") prefs[key] = value;
+    const value = (raw as Record<string, unknown>)[key];
+    if (key === "globalShortcut") prefs.globalShortcut = normalizeGlobalShortcut(value) ?? base.globalShortcut;
+    else if (typeof value === "boolean") prefs[key] = value;
   }
   return prefs;
 }
@@ -53,4 +60,32 @@ export function setDesktopPrefs(patch: unknown): DesktopPrefs {
     rmSync(path + ".tmp", { force: true });
   }
   return prefs;
+}
+
+/** Keep the previous binding live until both registration and the preference write succeed. */
+export function createShortcutBinding(shortcuts: Pick<Electron.GlobalShortcut, "register" | "unregister">, focus: () => void) {
+  let current = "";
+  function change<T>(raw: unknown, save: () => T): T {
+    const next = normalizeGlobalShortcut(raw);
+    if (next === undefined) throw new Error(SHORTCUT_UNAVAILABLE);
+    if (next === current) return save();
+    if (next) {
+      let registered = false;
+      try { registered = shortcuts.register(next, focus); }
+      catch { /* Electron throws for invalid accelerators. */ }
+      if (!registered) throw new Error(SHORTCUT_UNAVAILABLE);
+    }
+    let result: T;
+    try { result = save(); }
+    catch (error) {
+      if (next) shortcuts.unregister(next);
+      throw error;
+    }
+    if (current) shortcuts.unregister(current);
+    current = next;
+    return result;
+  }
+  return { change, status(prefs: DesktopPrefs): DesktopPrefs {
+    return prefs.globalShortcut === current ? prefs : { ...prefs, globalShortcutUnavailable: true };
+  } };
 }

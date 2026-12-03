@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../shared/i18n.ts";
-import { desktopBridge, desktopPrefsBridge } from "./desktop-bridge.ts";
+import { desktopBridge, desktopPrefsBridge, desktopTrayBridge } from "./desktop-bridge.ts";
 import { watchDesktopState } from "./desktop-state.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
@@ -10,15 +10,12 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DropFiles } from "./components/DropFiles.tsx";
 import { FilePreviewOverlay } from "./components/FilePreview.tsx";
 import { JobOverlay } from "./components/JobDetail.tsx";
+import { LazyPageBoundary } from "./components/LazyPageBoundary.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
-import { Plugins } from "./components/Plugins.tsx";
 import { MobileList, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
-import { SettingsPage } from "./components/Settings.tsx";
-import { DesktopOnboarding } from "./components/DesktopOnboarding.tsx";
-import { Stars } from "./components/Stars.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
@@ -26,7 +23,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, goHome, jumpToApproval, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openAssistantTopic, openGroup, openSettings, saveDesktopWidth, savePanelWidth, saveSideWidth, selectGroup, setAssistantCreateOpen, setSection, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, getState, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openDesktopTarget, openGroup, openSettings, reconnectOnResume, saveDesktopWidth, savePanelWidth, saveSideWidth, setAssistantCreateOpen, setSection, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -35,6 +32,10 @@ import { useDesktopScreens } from "./desktop-screens.ts";
 import { Avatar } from "./sprites.tsx";
 
 const LoginDesktop = lazy(() => import("./components/DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
+const Plugins = lazy(() => import("./components/Plugins.tsx").then((module) => ({ default: module.Plugins })));
+const SettingsPage = lazy(() => import("./components/Settings.tsx").then((module) => ({ default: module.SettingsPage })));
+const Stars = lazy(() => import("./components/Stars.tsx").then((module) => ({ default: module.Stars })));
+const DesktopOnboarding = lazy(() => import("./components/DesktopOnboarding.tsx").then((module) => ({ default: module.DesktopOnboarding })));
 
 /** 右栏的页一层层盖上去：新页从右边滑进来，下面的页不动也不隐藏；退掉的页滑出去以后再卸。换了助手直接换，不滑。 */
 function useLayers(stack: PanelPage[], owner: string | null) {
@@ -182,6 +183,16 @@ export function App() {
   }, []);
   useEffect(watchDesktopState, []);
 
+  const [quickFocus, setQuickFocus] = useState(false);
+  const leavingPage = settings.mounted || knowledge.mounted || plugins.mounted || stars.mounted;
+  useLayoutEffect(() => {
+    if (!quickFocus || leavingPage) return;
+    if (s.phase === "ready" && s.page === "main") {
+      document.querySelector<HTMLTextAreaElement>(".comp textarea, .mcomp textarea")?.focus();
+    }
+    setQuickFocus(false);
+  }, [quickFocus, leavingPage, s.phase, s.page]);
+
   useEffect(() => {
     const bridge = desktopBridge();
     if (!bridge || s.phase !== "ready") return;
@@ -190,14 +201,69 @@ export function App() {
       openSettings();
       setSection("about");
     });
-    const offClick = bridge.onNotificationClick(target => {
-      if (target.kind === "approval") void jumpToApproval(target.id);
-      else if (target.kind === "group") void selectGroup(target.id);
-      else if (target.topicId) void openAssistantTopic(target.id, target.topicId);
-      else void openAssistantMain(target.id);
+    const offClick = bridge.onNotificationClick(target => { void openDesktopTarget(target); });
+    const offQuickFocus = bridge.onQuickFocus?.(() => {
+      const current = getState();
+      const field = document.querySelector<HTMLTextAreaElement>(".comp textarea, .mcomp textarea");
+      if (current.page === "main" && field?.getClientRects().length && !field.closest("[inert], .mpane.out") && !current.sheet) {
+        field.focus();
+        return;
+      }
+      goHome();
+      if (isNarrow()) {
+        const primary = current.assistants.find((a) => a.primary) ?? current.assistants[0];
+        if (primary) void openAssistantMain(primary.id);
+      }
+      setQuickFocus(true);
     });
-    return () => { offSettings(); offAbout?.(); offClick(); };
+    const offResume = bridge.onSystemResume?.(() => {
+      reconnectOnResume();
+    });
+    return () => { offSettings(); offAbout?.(); offClick(); offQuickFocus?.(); offResume?.(); };
   }, [s.phase]);
+
+  const lastTrayJson = useRef("");
+  useEffect(() => {
+    const tray = desktopTrayBridge();
+    if (!tray) return;
+    if (s.phase !== "ready") {
+      if (lastTrayJson.current) {
+        lastTrayJson.current = "";
+        void tray.updateTrayStatus({ runningJobs: 0, pendingApprovals: 0, unreadCount: 0, approvals: [], jobs: [] }).catch(() => {});
+      }
+      return;
+    }
+    const running = Object.values(s.jobs)
+      .filter((job) => job.status === "running" || job.status === "waiting")
+      .sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt));
+    const pendingApprovals = Object.values(s.approvals)
+      .filter((item) => item.status === "pending" && item.source !== "job")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const unreadCount =
+      s.assistants.reduce((sum, a) => sum + a.unread, 0) +
+      s.assistantTopics.reduce((sum, topic) => sum + topic.unread, 0) +
+      s.groups.reduce((sum, g) => sum + g.unread, 0);
+    const assistantNames = new Map(s.assistants.map((a) => [a.id, a.name]));
+    const payload = {
+      runningJobs: running.length,
+      pendingApprovals: pendingApprovals.length,
+      unreadCount,
+      approvals: pendingApprovals.slice(0, 5).map((item) => ({
+        id: item.id,
+        title: item.title,
+        assistantName: assistantNames.get(item.assistantId) ?? item.assistantId,
+      })),
+      jobs: running.slice(0, 5).map((job) => ({
+        id: job.id,
+        title: job.title,
+        assistantId: job.assistantId,
+      })),
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastTrayJson.current) return;
+    lastTrayJson.current = serialized;
+    void tray.updateTrayStatus(payload).catch(() => {});
+  }, [s.phase, s.jobs, s.approvals, s.assistants, s.assistantTopics, s.groups]);
 
   useEffect(() => {
     const login = s.desktopLogin;
@@ -213,7 +279,7 @@ export function App() {
   const loginApproval = s.desktopLogin ? s.approvals[s.desktopLogin.approvalId] : undefined;
   const loginProfile = s.desktopLogin ? desktop.profiles[s.desktopLogin.assistantId] ?? s.desktopLogin.assistantId : undefined;
   const loginOverlay = s.desktopLogin && loginApproval?.status === "pending" && loginProfile ? (
-    <Suspense fallback={null}><LoginDesktop initialScreen={loginProfile} takeOver login onClose={finishLogin} /></Suspense>
+    <LazyPageBoundary key="LoginDesktop"><LoginDesktop initialScreen={loginProfile} takeOver login onClose={finishLogin} /></LazyPageBoundary>
   ) : null;
 
 
@@ -381,7 +447,7 @@ export function App() {
     <CommandPalette />
     {s.sharedInbox && <ShareInboxDialog />}
     {s.assistantCreateOpen && <NewAssistantDialog onClose={() => setAssistantCreateOpen(false)} />}
-    {desktopPrefsBridge() && <DesktopOnboarding />}
+    {desktopPrefsBridge() && <LazyPageBoundary key="DesktopOnboarding"><DesktopOnboarding /></LazyPageBoundary>}
   </>;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
@@ -390,7 +456,9 @@ export function App() {
   if (settings.mounted) {
     return (
       <>
-        <SettingsPage narrow={narrow} leaving={settings.leaving} />
+        <LazyPageBoundary key="SettingsPage">
+          <SettingsPage narrow={narrow} leaving={settings.leaving} />
+        </LazyPageBoundary>
         {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
         {drop}
@@ -403,8 +471,8 @@ export function App() {
     );
   }
 
-  if (stars.mounted) return <><Stars narrow={narrow} leaving={stars.leaving} />{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
-  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (stars.mounted) return <><LazyPageBoundary key="Stars"><Stars narrow={narrow} leaving={stars.leaving} /></LazyPageBoundary>{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (plugins.mounted) return <><LazyPageBoundary key="Plugins"><Plugins narrow={narrow} leaving={plugins.leaving} /></LazyPageBoundary>{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
 
   if (knowledge.mounted) {
     return (

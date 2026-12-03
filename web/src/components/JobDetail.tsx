@@ -19,6 +19,8 @@ import {
   openFilePreview,
   openJob,
   replyJob,
+  resumeJob,
+  cleanupJobWorktree,
   select,
   selectGroup,
   sedimentJob,
@@ -101,6 +103,10 @@ function JobDetail({ id, round, jumpApprovalId }: { id: string; round?: number; 
   const pinned = useRef(round === undefined && (job ? active(job) : true));
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [showDesktop, setShowDesktop] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const [cleaningWorktree, setCleaningWorktree] = useState(false);
+  const [cleanupWarning, setCleanupWarning] = useState<{ id: string; message: string } | null>(null);
+  const [diffOpen, setDiffOpen] = useState(false);
   // 查看桌面看的是这个任务所属助手的那块屏幕，不是默认的主助手
   const desktop = useDesktopScreens();
   // 续做过的任务：看第几轮。没点过就跟着最新一轮；从对话里的卡点进来，就是那张卡那一轮
@@ -158,11 +164,41 @@ function JobDetail({ id, round, jumpApprovalId }: { id: string; round?: number; 
   const reason = jobReason(job);
   const top = s.panelStack.at(-1);
   const full = top?.kind === "job" && Boolean(top.full);
+  const canResume = !active(job) && job.status !== "done" && !job.worktree?.cleanedUp;
+
+  const handleResume = async () => {
+    if (resuming) return;
+    setResuming(true);
+    try { await resumeJob(job.id); }
+    finally { setResuming(false); }
+  };
+
+  const handleCleanupWorktree = async (force: boolean) => {
+    if (cleaningWorktree) return;
+    setCleaningWorktree(true);
+    try {
+      const res = await cleanupJobWorktree(job.id, force);
+      if (res.dirty && !force && res.error) setCleanupWarning({ id: job.id, message: res.error });
+      else if (res.ok) setCleanupWarning(null);
+    } finally {
+      setCleaningWorktree(false);
+    }
+  };
 
   return (
     <>
       <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close>
-        {job.status === "done" ? <button className="hob-btn hob-btn-compact" disabled={job.sediment?.status === "running"} onClick={() => { void sedimentJob(job.id); }}><Icon name="book" size={14} />{job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}</button> : null}
+        {canResume ? (
+          <button
+            className={`hob-btn hob-btn-compact${job.interruptedByRestart ? " hob-btn-primary" : ""}`}
+            disabled={resuming}
+            onClick={() => void handleResume()}
+          >
+            <Icon name="retry" size={14} />
+            {resuming ? t("正在恢复…") : job.interruptedByRestart ? t("从中断处继续") : t("继续执行")}
+          </button>
+        ) : null}
+        {job.status === "done" && !job.worktree?.cleanedUp ? <button className="hob-btn hob-btn-compact" disabled={job.sediment?.status === "running"} onClick={() => { void sedimentJob(job.id); }}><Icon name="book" size={14} />{job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}</button> : null}
         {steps?.some((step) => step.name?.startsWith("browser_") || step.name?.startsWith("desktop_")) ? <button className="hob-btn hob-btn-compact" onClick={() => setShowDesktop(true)}><Icon name="pointer" size={14} />{t("查看桌面")}</button> : null}
         <button className="hob-icon-btn fp-act fp-wide-btn" title={t("切换全宽")} onClick={togglePreviewFull}>
           <Icon name={full ? "shrink" : "expand"} size={17} />
@@ -200,6 +236,48 @@ function JobDetail({ id, round, jumpApprovalId }: { id: string; round?: number; 
           </div>
         ) : null}
         {reason ? <div className="jd-reason">{reason}</div> : null}
+        {job.worktree ? (
+          <div className="group-card settings-card" style={{ marginBottom: 12, padding: "10px 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
+                <strong>{t("隔离工作树")}</strong>
+                <span className="mono">{job.worktree.branch}</span>
+                {job.worktree.changedFiles !== undefined ? (
+                  <span className="note">{t("{n} 个文件变更", { n: job.worktree.changedFiles })}</span>
+                ) : null}
+                {job.worktree.cleanedUp ? <span className="note">{t("已清理")}</span> : null}
+              </div>
+              {!active(job) && !job.worktree.cleanedUp ? (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {cleanupWarning?.id === job.id ? (
+                    <>
+                      <span className="note" role="alert">{cleanupWarning.message}</span>
+                      <button type="button" className="hob-btn hob-btn-compact" disabled={cleaningWorktree || job.sediment?.status === "running"} onClick={() => void handleCleanupWorktree(true)}>
+                        {t("确认强制清理")}
+                      </button>
+                      <button type="button" className="hob-btn hob-btn-compact" disabled={cleaningWorktree} onClick={() => setCleanupWarning(null)}>
+                        {t("取消")}
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" className="hob-btn hob-btn-compact" disabled={cleaningWorktree || job.sediment?.status === "running"} onClick={() => void handleCleanupWorktree(false)}>
+                      {cleaningWorktree ? t("正在清理…") : t("清理工作树")}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+            </div>
+            {job.worktree.diffStat ? (
+              <Disclosure
+                label={t("查看变更摘要")}
+                open={diffOpen}
+                onToggle={() => setDiffOpen((v) => !v)}
+              >
+                <pre className="mono" style={{ fontSize: 11.5, margin: "6px 0 0", whiteSpace: "pre-wrap", overflowX: "auto" }}>{job.worktree.diffStat}</pre>
+              </Disclosure>
+            ) : null}
+          </div>
+        ) : null}
         {job.after?.length ? <AfterList ids={job.after} /> : null}
         {job.rounds?.length ? (() => {
           const parts = jobDetailRounds(job, steps);

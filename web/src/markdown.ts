@@ -40,7 +40,10 @@ export function hasCode(text: string): boolean {
   return /^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+#.-]+/m.test(text);
 }
 
+export function isMathLoaded(): boolean { return Boolean(math); }
+
 export function hasMath(text: string): boolean {
+  if (!text.includes("$") && !text.includes("\\(") && !text.includes("\\[")) return false;
   let found = false;
   markdown.walkTokens(markdown.lexer(text), (token) => {
     if (token.type === "inlineMath" || token.type === "displayMath") found = true;
@@ -218,6 +221,7 @@ function markedText(text: string, names: string[]): string {
  * 没有表格就原样一段。代码块里的 | 不算表格（marked 按顶层 token 切）。
  */
 export function splitTables(text: string): { table: boolean; md: string }[] {
+  if (!text.includes("|")) return [{ table: false, md: text }];
   const parts: { table: boolean; md: string }[] = [];
   for (const token of markdown.lexer(text, { gfm: true })) {
     const table = token.type === "table";

@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { writePortableIcons } from "../scripts/make-icns.mjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeShellCompat, runtimeBundleName } from "../scripts/runtime-compat.mjs";
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
@@ -104,16 +104,15 @@ describe("stable versions and release files", () => {
     expect(selectMacAsset([winHot, installer, sums], "inplace", compat, "darwin")).toBeNull();
   });
   it("generates a single-image 256px PNG-backed ICO and a regular tray PNG", () => {
-    const script = fileURLToPath(new URL("../scripts/make-icns.mjs", import.meta.url));
-    execFileSync(process.execPath, [script]);
-    const ico = readFileSync(new URL("../build/icon.ico", import.meta.url));
+    writePortableIcons(dir);
+    const ico = readFileSync(join(dir, "icon.ico"));
     expect([...ico.subarray(0, 14)]).toEqual([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0]);
     expect(ico.readUInt32LE(14)).toBe(ico.length - 22);
     expect(ico.readUInt32LE(18)).toBe(22);
     const png = Buffer.from("89504e470d0a1a0a", "hex");
     expect(ico.subarray(22, 30)).toEqual(png);
     expect([ico.readUInt32BE(38), ico.readUInt32BE(42)]).toEqual([256, 256]);
-    expect(readFileSync(new URL("../build/tray.png", import.meta.url)).subarray(0, 8)).toEqual(png);
+    expect(readFileSync(join(dir, "tray.png")).subarray(0, 8)).toEqual(png);
   });
   it("keeps Windows bundles out of the macOS 1.22.0 runtime filename match", () => {
     mkdirSync(join(dir, "electron/dist"), { recursive: true });
@@ -159,7 +158,11 @@ describe("installation location", () => {
 });
 
 describe("desktop preferences", () => {
-  const defaults = { onboardingDone: false, openAtLogin: false, closeToTray: true };
+  const defaults = { onboardingDone: false, openAtLogin: false, closeToTray: true, globalShortcut: "Alt+Space" };
+  it("runs every desktop suite through the package test command", () => {
+    const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(scripts.test.trim()).toMatch(/(?:^|\s)electron\/test\/?$/);
+  });
   it("accepts only known own boolean fields", () => {
     expect(normalizeDesktopPrefs(undefined)).toEqual(defaults);
     expect(normalizeDesktopPrefs(null)).toEqual(defaults);
@@ -170,9 +173,9 @@ describe("desktop preferences", () => {
   it("persists partial patches atomically and ignores invalid values", () => {
     expect(getDesktopPrefs()).toEqual(defaults);
     writeFileSync(join(dir, "desktop-prefs.json.tmp"), "stale");
-    setDesktopPrefs({ openAtLogin: true, closeToTray: false });
-    const result = setDesktopPrefs({ onboardingDone: true, closeToTray: "true", extra: true });
-    expect(result).toEqual({ openAtLogin: true, closeToTray: false, onboardingDone: true });
+    setDesktopPrefs({ openAtLogin: true, closeToTray: false, globalShortcut: "  Shift+Space  " });
+    const result = setDesktopPrefs({ onboardingDone: true, closeToTray: "true", globalShortcut: false, extra: true });
+    expect(result).toEqual({ openAtLogin: true, closeToTray: false, onboardingDone: true, globalShortcut: "Shift+Space" });
     expect(getDesktopPrefs()).toEqual(result);
     expect(JSON.parse(readFileSync(join(dir, "desktop-prefs.json"), "utf8"))).toEqual(result);
     expect(readdirSync(dir)).toEqual(["desktop-prefs.json"]);

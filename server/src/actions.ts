@@ -17,6 +17,7 @@ import { parseUrl } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { setTopicRule } from "./topic-config.ts";
+import { repairArchivedWorktree } from "./worktree.ts";
 
 export interface ActionResult {
   status: number;
@@ -959,32 +960,44 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   const target = store.assistant(id);
   if (!target) return { status: 404, body: { error: "助手不存在" } };
   if (target.primary) return { status: 400, body: { error: "主助手不能归档" } };
-  const live = store
-    .jobs()
-    .filter((job) => job.assistantId === id && (job.status === "running" || job.status === "queued" || job.status === "waiting"));
-  if (live.length) return { status: 409, body: { error: "请等任务结束后再归档" } };
-
-  // 这个助手挂着没答的审批：助手没了，卡片一并结束
-  for (const approval of store.approvals()) {
-    if (approval.assistantId !== id || approval.status !== "pending") continue;
-    const expired: Approval = { ...approval, status: "expired" };
-    store.saveApproval(expired);
-    bus.emit({ type: "approval", approval: expired });
+  const jobs = runtime.jobs.jobsFor(id);
+  if (runtime.jobs.archiving.has(id) || jobs.some(job =>
+    ["running", "queued", "waiting"].includes(job.status) || (job.worktree && runtime.jobs.worktreeBusy(job.id)))) {
+    return { status: 409, body: { error: "请等任务结束后再归档" } };
   }
+  runtime.jobs.archiving.add(id);
+  try {
+    await store.moveAssistantWorktrees(id);
 
-  // 历史任务留在 jobs/：记下当时的助手名，详情页在助手没了以后照样显示
-  for (const job of store.jobs()) {
-    if (job.assistantId !== id || job.assistantName) continue;
-    store.saveJob({ ...job, assistantName: target.name });
-  }
+    // 这个助手挂着没答的审批：助手没了，卡片一并结束
+    for (const approval of store.approvals()) {
+      if (approval.assistantId !== id || approval.status !== "pending") continue;
+      const expired: Approval = { ...approval, status: "expired" };
+      store.saveApproval(expired);
+      bus.emit({ type: "approval", approval: expired });
+    }
 
-  router.forget(id);
-  // 助手走了：从它所在的群里移出，群主换人；群里没人了就一起归档
-  await runtime.groups.assistantArchived(id);
-  const routines = store.routines().filter((routine) => routine.assistantId === id);
-  // 先停表并从列表里拿掉（归档后这条定时就不再属于还在的助手了）
-  for (const routine of routines) runtime.routines.remove(routine.id);
-  store.archiveAssistant(id, `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`, routines);
-  bus.emit({ type: "assistant_removed", id });
-  return { status: 200, body: { ok: true } };
+    // 历史任务留在 jobs/：记下当时的助手名，详情页在助手没了以后照样显示
+    for (const job of store.jobs()) {
+      if (job.assistantId !== id || job.assistantName) continue;
+      store.saveJob({ ...job, assistantName: target.name });
+    }
+
+    router.forget(id);
+    // 助手走了：从它所在的群里移出，群主换人；群里没人了就一起归档
+    await runtime.groups.assistantArchived(id);
+    const routines = store.routines().filter((routine) => routine.assistantId === id);
+    // 先停表并从列表里拿掉（归档后这条定时就不再属于还在的助手了）
+    for (const routine of routines) runtime.routines.remove(routine.id);
+    const archive = store.archiveAssistant(id, `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`, routines);
+    const archivedJobs = runtime.jobs.jobsFor(id).filter(job => job.worktree);
+    try {
+      for (const job of archivedJobs) await repairArchivedWorktree(job.worktree!, archive);
+    } finally {
+      // The rename already committed. Publish the new paths even if a repair must be retried at cleanup.
+      for (const job of archivedJobs) bus.emit({ type: "job", job });
+      bus.emit({ type: "assistant_removed", id });
+    }
+    return { status: 200, body: { ok: true } };
+  } finally { runtime.jobs.archiving.delete(id); }
 }

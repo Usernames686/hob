@@ -1,48 +1,120 @@
-// 所有活体宠物共用一条动画帧循环和一个指针监听。
-type FrameListener = (now: number) => void;
+// A pet returns its next deadline: 0 for another frame, Infinity when settled.
+type FrameListener = (now: number) => number;
 type PointerListener = (event: PointerEvent) => void;
+const deadlines = new Map<FrameListener, number>();
+const pointers = new Set<PointerListener>();
+const zoneMoves = new Map<PointerListener, PointerEvent>();
+let frame = 0;
+let timer = 0;
+let timerAt = Infinity;
+let pointer: PointerEvent | undefined;
+let focused = false;
+let layoutVersion = 0;
 
-const frameListeners = new Set<FrameListener>();
-const pointerListeners = new Set<PointerListener>();
-let frameId: number | undefined;
+export function petLayoutVersion() { return layoutVersion; }
+function invalidateLayout() { layoutVersion++; }
 
-function step(now: number) {
-  frameId = undefined;
-  for (const listener of frameListeners) listener(now);
-  syncFrame();
+function cancel() {
+  cancelAnimationFrame(frame);
+  window.clearTimeout(timer);
+  frame = timer = 0;
+  timerAt = Infinity;
 }
 
-function syncFrame() {
-  if (document.visibilityState !== "hidden" && frameListeners.size > 0) {
-    if (frameId === undefined) frameId = requestAnimationFrame(step);
-  } else if (frameId !== undefined) {
-    cancelAnimationFrame(frameId);
-    frameId = undefined;
+function schedule() {
+  if (!focused || document.visibilityState === "hidden") return;
+  let next = pointer || zoneMoves.size ? 0 : Infinity;
+  for (const at of deadlines.values()) next = Math.min(next, at);
+  if (next !== timerAt) {
+    window.clearTimeout(timer);
+    timer = 0;
+    timerAt = Infinity;
+  }
+  if (next <= performance.now()) {
+    if (!frame) frame = requestAnimationFrame(step);
+  } else {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    if (Number.isFinite(next) && !timer) {
+      timerAt = next;
+      timer = window.setTimeout(() => { timer = 0; timerAt = Infinity; schedule(); }, Math.max(1, next - performance.now()));
+    }
   }
 }
 
-export function subscribePetFrame(listener: FrameListener): () => void {
-  frameListeners.add(listener);
-  if (frameListeners.size === 1) document.addEventListener("visibilitychange", syncFrame);
-  syncFrame();
+function step(now: number) {
+  const event = pointer;
+  pointer = undefined;
+  if (event) for (const listener of pointers) listener(event);
+  for (const [listener, move] of zoneMoves) listener(move);
+  zoneMoves.clear();
+  for (const [listener, at] of deadlines) {
+    if (at <= now) deadlines.set(listener, listener(now));
+  }
+  frame = 0;
+  schedule();
+}
 
-  return () => {
-    frameListeners.delete(listener);
-    if (frameListeners.size === 0) document.removeEventListener("visibilitychange", syncFrame);
-    syncFrame();
+function focusChanged(event?: Event) {
+  focused = event?.type !== "blur" && document.hasFocus();
+  invalidateLayout();
+  if (focused && document.visibilityState !== "hidden") schedule();
+  else { pointer = undefined; zoneMoves.clear(); cancel(); }
+}
+
+function move(event: PointerEvent) {
+  if (!focused || document.visibilityState === "hidden") return;
+  pointer = event;
+  if (!frame) schedule();
+}
+
+export function subscribePetFrame(listener: FrameListener) {
+  deadlines.set(listener, Infinity);
+  if (deadlines.size === 1) {
+    focusChanged();
+    document.addEventListener("visibilitychange", focusChanged);
+    window.addEventListener("focus", focusChanged);
+    window.addEventListener("blur", focusChanged);
+    window.addEventListener("resize", invalidateLayout);
+    window.addEventListener("scroll", invalidateLayout, true);
+  }
+  return {
+    wake() { deadlines.set(listener, 0); if (!frame) schedule(); },
+    sleep() { deadlines.set(listener, Infinity); schedule(); },
+    dispose() {
+      deadlines.delete(listener);
+      if (deadlines.size) { schedule(); return; }
+      cancel();
+      pointer = undefined;
+      document.removeEventListener("visibilitychange", focusChanged);
+      window.removeEventListener("focus", focusChanged);
+      window.removeEventListener("blur", focusChanged);
+      window.removeEventListener("resize", invalidateLayout);
+      window.removeEventListener("scroll", invalidateLayout, true);
+    },
   };
 }
 
-function onPointerMove(event: PointerEvent) {
-  for (const listener of pointerListeners) listener(event);
-}
-
-export function subscribePetPointer(listener: PointerListener): () => void {
-  pointerListeners.add(listener);
-  if (pointerListeners.size === 1) window.addEventListener("pointermove", onPointerMove, { passive: true });
-
+export function subscribePetPointer(listener: PointerListener, zone?: HTMLElement | null) {
+  if (zone) {
+    const moveInZone = (event: PointerEvent) => {
+      if (!focused || document.visibilityState === "hidden") return;
+      zoneMoves.set(listener, event);
+      if (!frame) schedule();
+    };
+    const leave = () => { zoneMoves.delete(listener); };
+    zone.addEventListener("pointermove", moveInZone, { passive: true });
+    zone.addEventListener("pointerleave", leave);
+    return () => {
+      leave();
+      zone.removeEventListener("pointermove", moveInZone);
+      zone.removeEventListener("pointerleave", leave);
+    };
+  }
+  pointers.add(listener);
+  if (pointers.size === 1) window.addEventListener("pointermove", move, { passive: true });
   return () => {
-    pointerListeners.delete(listener);
-    if (pointerListeners.size === 0) window.removeEventListener("pointermove", onPointerMove);
+    pointers.delete(listener);
+    if (!pointers.size) { window.removeEventListener("pointermove", move); pointer = undefined; }
   };
 }

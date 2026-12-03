@@ -87,7 +87,6 @@ import {
   saveSettings,
   sendTestPush,
   setComposerModelPicker,
-  setLocale,
   setPalette,
   setSection,
   setUpdateMuted,
@@ -598,7 +597,9 @@ function GeneralSection() {
   const s = useApp();
   const themes = themeItems();
   const about = s.settings.settings.general.aboutYou;
-  const feedback = useSaveFeedback();
+  const themeFeedback = useSaveFeedback();
+  const languageFeedback = useSaveFeedback();
+  const showPageFeedback = useSaveFeedback();
   const timezoneFeedback = useSaveFeedback();
   const proxyFeedback = useSaveFeedback();
   const aboutFeedback = useSaveFeedback();
@@ -624,8 +625,8 @@ function GeneralSection() {
       <PageHead title={t("通用设置")} desc={t("主题、时区、网络代理、个人信息、登录密码。")} />
       <Group>
         <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
-        <SaveFeedback message={feedback.message} />
+        <Seg items={themes} value={s.theme} disabled={themeFeedback.busy} onChange={(theme) => void themeFeedback.save({ general: { theme } })} />
+        <SaveFeedback message={themeFeedback.message} />
       </Group>
 
       <Group>
@@ -641,8 +642,8 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
-        <SaveFeedback message={feedback.message} />
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={languageFeedback.busy} onChange={(locale) => void languageFeedback.save({ general: { locale } })} />
+        <SaveFeedback message={languageFeedback.message} />
       </Group>
 
       <Group>
@@ -666,14 +667,14 @@ function GeneralSection() {
         </div>
         <SaveFeedback message={proxyFeedback.message} />
         <div className="lbl sub">{t("不走代理的地址")}</div>
-        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
+        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onSave={(noProxy) => proxyFeedback.save({ general: { noProxy } })} />
         <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
       </Group>
 
       <Group>
         <div className="lbl">{t("展示页面")}</div>
-        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
-        <SaveFeedback message={feedback.message} />
+        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} disabled={showPageFeedback.busy} onClick={() => void showPageFeedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
+        <SaveFeedback message={showPageFeedback.message} />
         <div className="note">{t("允许助手把适合可视化的内容展示为页面。")}</div>
       </Group>
 
@@ -763,7 +764,7 @@ function TimezoneField({ value, onSave }: { value: string; onSave: (zone: string
       {open && matches.length ? (
         <div className="tzlist">
           {matches.map((zone) => (
-            <button key={zone} className={zone === value ? "sel" : ""} onMouseDown={() => commit(zone)}>
+            <button key={zone} className={zone === value ? "sel" : ""} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(zone)}>
               {zone}
             </button>
           ))}
@@ -2190,9 +2191,12 @@ function SkillsSection() {
   useEffect(() => { if (sub) setNotice(null); }, [sub]);
   const toggle = async (skill: SkillView) => {
     const key = `${skill.source}:${skill.name}`;
-    const current = state.settings.settings.skills?.disabled ?? [];
-    const disabled = skill.enabled ? [...current, key] : current.filter((item) => item !== key);
-    if (await saveSettings({ skills: { disabled } })) await refresh(); else setError(getState().notice ?? t("保存失败"));
+    const saved = await saveSettings((current) => {
+      const disabled = current.skills?.disabled ?? [];
+      return { skills: { disabled: disabled.includes(key) ? disabled.filter((item) => item !== key) : [...disabled, key] } };
+    });
+    if (saved) await refresh();
+    else setError(getState().notice ?? t("保存失败"));
   };
   const done = (message: string) => { void refresh(); setNotice(message); closeSub(); };
 

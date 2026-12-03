@@ -1,16 +1,16 @@
 // 首页各组：等你处理、助手、任务、定时任务。
 // 手机首页（Mobile）和桌面左栏（Sidebar）共用这一份，筛选规则在 ../home.ts，
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
-import { homeGroups, type AssistantRowData, type ConversationEntry } from "../home.ts";
+import { homeGroups, lastEndedMark, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
-import { useRows } from "../motion.ts";
+import { rowId, useRows } from "../motion.ts";
 import { assistantSessionKey, closePanelPages, getState, openAssistant, openAssistantTopic, openJob, openJobs, openRoutine, select, selectGroup, setHomeFilter, setHomeOrder, shallow, useAppSelect, type State } from "../store.ts";
 import { cronText, fmtElapsed, fmtList } from "../util.ts";
 import { useAssistantMenu } from "./AssistantMenu.tsx";
@@ -21,9 +21,8 @@ import { activityParts } from "./Panel.tsx";
 import { GroupRow } from "./Groups.tsx";
 
 /** 行里的状态只看这几份数据：切页、打开别的对话都不牵动首页这些行。 */
-type StatusSource = Pick<State, "assistants" | "jobs" | "approvals" | "delegations"> & Partial<Pick<State, "assistantTopics">>;
+type StatusSource = Pick<State, "jobs" | "approvals" | "delegations"> & Partial<Pick<State, "assistantTopics">>;
 const pickStatus = (s: State): StatusSource => ({
-  assistants: s.assistants,
   assistantTopics: s.assistantTopics,
   jobs: s.jobs,
   approvals: s.approvals,
@@ -32,7 +31,7 @@ const pickStatus = (s: State): StatusSource => ({
 const pickJobs = (s: State) => ({ jobs: s.jobs });
 
 /** 首页那一份：分组要的数据。桌面上才关心当前选中谁（高亮用），手机上不带，切页就不重画。 */
-type HomeSlice = Pick<State, "assistants" | "assistantTopics" | "groups" | "groupPrefs" | "jobs" | "approvals" | "delegations" | "routines" | "query" | "tick" | "homeFilter" | "homeOrder" | "sel" | "gsel">;
+type HomeSlice = Pick<State, "assistants" | "assistantTopics" | "groups" | "groupPrefs" | "jobs" | "approvals" | "delegations" | "routines" | "query" | "tick" | "homeFilter" | "homeOrder" | "sel" | "gsel" | "locale">;
 const homeSlice = (s: State, marks: boolean): HomeSlice => ({
   assistants: s.assistants,
   assistantTopics: s.assistantTopics,
@@ -44,6 +43,7 @@ const homeSlice = (s: State, marks: boolean): HomeSlice => ({
   routines: s.routines,
   query: s.query,
   tick: s.tick,
+  locale: s.locale,
   homeFilter: s.homeFilter,
   homeOrder: s.homeOrder,
   sel: marks ? s.sel : null,
@@ -52,57 +52,20 @@ const homeSlice = (s: State, marks: boolean): HomeSlice => ({
 const pickHome = (s: State) => homeSlice(s, false);
 const pickHomeMarked = (s: State) => homeSlice(s, true);
 
-/**
- * 首页头像动不动：在忙的助手进页面时看一圈，之后每 30 秒再看一圈，几个在忙的轮流看、不同时动；一个助手只在一处动，免得桌面左栏加对话页满屏都在动。
- * 助手在回复、或有进行中的任务时，它的置顶或列表行在动；收到转交、对方的活还没干完时也算在忙（交出去的一方不算，它已经说完了）。
- * 桌面上正打开的那个不动（对话底部的小人在动）。
- * 任务行不动，状态那列已经有转圈；只有收起的助手折着时，由它的任务行替它动。
- */
-function isBusy(s: StatusSource, a: AssistantSummary): boolean {
-  const topicBusy = Boolean(a.topics && (s.assistantTopics ?? []).some((topic) => topic.assistantId === a.id && topic.busy));
-  return assistantStatus({ ...a, busy: a.busy || topicBusy }, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) !== "空闲";
-}
-
-/** 在忙吗、轮到第几个看（按助手顺序给在忙的排号，头像按号错开时间看一圈）。 */
-function useHomeBusy(a: AssistantSummary | undefined): { busy: boolean; slot: number } {
+/** A row gets its busy state and badge from the same status snapshot. */
+function useRowStatus(a: AssistantSummary): { busy: boolean; mark?: AvatarMark } {
   const s = useAppSelect(pickStatus, shallow);
-  if (!a || !isBusy(s, a)) return { busy: false, slot: 0 };
-  return { busy: true, slot: s.assistants.filter((x) => isBusy(s, x)).findIndex((x) => x.id === a.id) };
-}
-
-/**
- * 你上次看过之后最近结束的活算什么状态：自己名下的任务，加上自己转交出去、已经结束的转交。
- * 交出去以后自己这边没有任务，但对方干完／退回同样是一件事了结，主助手的头像要能挂上完成／受阻。
- */
-function lastEnded(s: Pick<State, "jobs" | "delegations">, a: AssistantSummary): "done" | "stuck" | undefined {
-  const ended: { at: string; mark: "done" | "stuck" }[] = [];
-  for (const job of Object.values(s.jobs)) {
-    if (job.assistantId !== a.id || !job.endedAt) continue;
-    const mark = job.status === "done" ? "done" : job.status === "stuck" || job.status === "failed" ? "stuck" : undefined;
-    if (mark) ended.push({ at: job.endedAt, mark });
-  }
-  for (const d of Object.values(s.delegations)) {
-    if (d.from !== a.id || !d.endedAt) continue;
-    const mark = d.status === "done" ? "done" : d.status === "stuck" || d.status === "returned" || d.status === "interrupted" ? "stuck" : undefined;
-    if (mark) ended.push({ at: d.endedAt, mark });
-  }
-  // 只看你上次看过之后结束的：早就结束的不代表现在的状态
-  const last = ended.filter((e) => !a.readAt || e.at > a.readAt).sort((x, y) => y.at.localeCompare(x.at))[0];
-  return last?.mark;
-}
-
-/**
- * 头像右下角只显示最要紧的状态：等你确认（?）> 受阻（!）> 正在工作（淡蓝 ···）> 完成未读（绿色对勾）。
- * 受阻和完成未读由最近结束的活决定（任务或自己转交出去的转交），未读清零后不再显示。
- */
-function useMark(a: AssistantSummary, busy: boolean): AvatarMark | undefined {
-  const s = useAppSelect(pickStatus, shallow);
-  if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你确认") return "ask";
-  const last = lastEnded(s, a);
-  if (a.unread > 0 && last === "stuck") return "stuck";
-  if (busy) return "busy";
-  if (a.unread > 0 && last === "done") return "done";
-  return undefined;
+  return useMemo(() => {
+    const jobs = Object.values(s.jobs);
+    const approvals = Object.values(s.approvals);
+    const delegations = Object.values(s.delegations);
+    const topicBusy = a.topics && s.assistantTopics?.some((topic) => topic.assistantId === a.id && topic.busy);
+    const status = assistantStatus(topicBusy ? { ...a, busy: true } : a, jobs, approvals, delegations);
+    const busy = status !== "空闲";
+    if (status === "等你确认") return { busy, mark: "ask" };
+    const last = a.unread ? lastEndedMark(a, jobs, delegations) : undefined;
+    return { busy, mark: last === "stuck" ? "stuck" : busy ? "busy" : last };
+  }, [s, a]);
 }
 
 export function Pin({
@@ -118,8 +81,7 @@ export function Pin({
   drag?: Pick<PinDragTarget, "handlers" | "takeMoved">;
 }) {
   const menu = useAssistantMenu(a);
-  const { busy, slot } = useHomeBusy(a);
-  const mark = useMark(a, busy);
+  const { busy, mark } = useRowStatus(a);
   // 长按弹菜单和拖动换位置都要 pointerdown：两个都调，别用一个把另一个盖掉
   return (
     <button
@@ -180,8 +142,7 @@ export function AssistantRow({
 }) {
   const rowRef = useRef<HTMLButtonElement>(null);
   const menu = useAssistantMenu(a);
-  const { busy } = useHomeBusy(a);
-  const mark = useMark(a, busy);
+  const { busy, mark } = useRowStatus(a);
   // 没置顶的才能往上拖进置顶区（收起的助手也算日常这一组）
   const toPin = useRowToPin(a, reorder);
   const where = "lastTopic" in a && a.lastTopic ? t("「{topic}」", { topic: a.lastTopic }) : "";
@@ -322,7 +283,7 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
 }
 
 function ConversationRows({ rows, size, assistantId, groupId, reorder, allowPin }: { rows: ConversationEntry[]; size: number; assistantId?: string; groupId?: string; reorder: boolean; allowPin: boolean }) {
-  const animated = useRows(rows, (row) => row.id);
+  const animated = useRows(rows, rowId);
   return <>{animated.map(({ item: row, key, state }) => <div key={key} className={`home-row-wrap ${state}`}>
     {row.kind === "assistant"
       ? <AssistantRow a={row.a} size={size} sel={row.id === assistantId} reorder={reorder} allowPin={allowPin} />
@@ -366,7 +327,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
   const [folded, setFolded] = useState(true);
   // 固定顺序下点「编辑」才出拖动把手：平时手指在列表上是滚动
   const [editing, setEditing] = useState(false);
-  const g = homeGroups(s);
+  const g = useMemo(() => homeGroups(s), [s]);
   const filter = g.searching ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";
   const owner = (id: string) => s.assistants.find((a) => a.id === id);

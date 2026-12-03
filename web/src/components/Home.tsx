@@ -38,6 +38,11 @@ export function canQuickAnswer(ap: Approval): boolean {
   return ap.status === "pending" && !ap.questions?.length && !ap.login && ap.options.length > 0 && ap.options.length <= 3;
 }
 
+function resizeTextarea(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+}
+
 export function Home() {
   const s = useApp();
   const [text, setDraft] = useState("");
@@ -48,8 +53,8 @@ export function Home() {
   const taMetrics = useRef<{ width: number; font?: string }>({ width: 480 });
   const fileInput = useRef<HTMLInputElement>(null);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const g = homeGroups(s);
-  const awayItems = collectAwayDigest(s, s.awayDismissedAt);
+  const g = useMemo(() => homeGroups(s), [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.routines, s.query, s.homeFilter, s.homeOrder, s.delegations, s.tick]);
+  const awayItems = useMemo(() => collectAwayDigest(s, s.awayDismissedAt), [s.assistants, s.assistantTopics, s.groups, s.jobs, s.delegations, s.awayDismissedAt, s.tick]);
   const waiting = g.asks.length;
   const summary = [waiting ? t("{n} 件等你确认", { n: waiting }) : "", g.live.length ? t("{n} 件进行中", { n: g.live.length }) : ""].filter(Boolean).join(" · ") || t("现在没有要你处理的事");
   const hasPayload = Boolean(text.trim() || s.homeAttachments.length);
@@ -63,12 +68,7 @@ export function Home() {
       const pad = parseFloat(style?.paddingLeft || "0") + parseFloat(style?.paddingRight || "0");
       taMetrics.current = { width: Math.max(180, el.clientWidth - pad), font };
     };
-    const resize = () => {
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-    };
     measureMetrics();
-    resize();
     if (typeof ResizeObserver === "undefined") return;
     let lastWidth = el.clientWidth;
     let frame = 0;
@@ -78,7 +78,7 @@ export function Home() {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
           measureMetrics();
-          resize();
+          resizeTextarea(el);
         });
       }
     });
@@ -87,6 +87,10 @@ export function Home() {
       cancelAnimationFrame(frame);
       ro.disconnect();
     };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (ta.current) resizeTextarea(ta.current);
   }, [text]);
 
   const ask = () => {

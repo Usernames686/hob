@@ -7,7 +7,7 @@ import { MOCK, deletePlugin, deletePluginProfile, disconnectPluginOAuth, loadPlu
 import { Disclosure } from "./Disclosure.tsx";
 import { Select } from "./Select.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
-import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./Plugins.tsx";
+import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./PluginIcon.tsx";
 import { approvePlugin, DeviceCodeLoginCard, PluginProvidersSection, PluginUpdateApprovalBanner } from "./PluginProviders.tsx";
 import { hasProviderContribution, isUnofficialPlugin, pluginDetailText, pluginReviewedVersion, pluginUpdateVersion } from "./plugin-meta.ts";
 
@@ -415,7 +415,7 @@ export function PluginDetail({ id }: { id: string }) {
 
   return <div className="plugin-content">
     <div className="plugin-identity">
-      <PluginIcon name={name} id={id} manifest={item.manifest} />
+      <PluginIcon id={id} manifest={item.manifest} />
       <div className="plugin-identity-text"><div className="plugin-title">{name}</div><div className="plugin-sub">{subtitle}</div></div>
       <div className="plugin-identity-menu"><button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={() => setMenuOpen(value => !value)}><Icon name="more" size={17} /></button>{menuOpen ? <div className="plugin-menu">{!item.plugin.needsApproval ? <button onClick={() => void run(() => patchPlugin(id, { enabled: !item.plugin.enabled }))}>{item.plugin.enabled ? t("停用") : t("启用")}</button> : null}{latestVersion ? <button onClick={() => { setMenuOpen(false); void run(() => updatePlugin(id)); }}>{t("更新")}</button> : null}<button onClick={() => { if (window.confirm(t("卸载插件「{name}」？", { name }))) void deletePlugin(id).then(() => openPlugins()).catch(e => setError(e instanceof Error ? e.message : String(e))); }}>{t("卸载插件")}</button></div> : null}</div>
     </div>

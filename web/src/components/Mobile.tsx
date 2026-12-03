@@ -1,5 +1,5 @@
 // 手机（宽 < 768px）：列表页 + 右栏内容的整页。
-import { memo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
@@ -29,8 +29,9 @@ export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
   const updateVersion = useUpdateVersion(s.update, s.updateMuted);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
-  const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
-  const drag = usePinDrag(pins, false, () => true);
+  const pins = useMemo(() => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), ""),
+    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics]);
+  const drag = usePinDrag(pins);
   const layout = pinLayout(pins.length);
 
   return (

@@ -20,6 +20,7 @@ import { applyMention, filterMembers, groupSuggestionPrefix, isImeCompositionEve
 import {
   assistantSessionKey,
   clearScrollTarget,
+  getState,
   collapsePanel,
   expandPanel,
   toggleSideCollapsed,
@@ -264,41 +265,45 @@ function useOlderMessages(
   group = false,
   topicId?: string | null,
 ) {
-  const anchor = useRef<{ id: string; top: number; key: string } | null>(null);
+  const anchor = useRef<{ id: string; top: number; scrollTop: number; key: string } | null>(null);
   const lastFirst = useRef<{ key: string; id?: string }>({ key: "" });
   const capture = () => {
     const el = ref.current;
     if (!el) return;
     const top = el.getBoundingClientRect().top;
     const node = Array.from(el.querySelectorAll<HTMLElement>("[data-item-id]")).find((item) => item.getBoundingClientRect().bottom > top);
-    anchor.current = node ? { id: node.dataset.itemId!, top: node.getBoundingClientRect().top, key } : null;
+    anchor.current = node ? { id: node.dataset.itemId!, top: node.getBoundingClientRect().top, scrollTop: el.scrollTop, key } : null;
   };
   useLayoutEffect(() => {
     const el = ref.current;
     const old = lastFirst.current;
     if (el && old.key === key && old.id && old.id !== firstId && anchor.current?.key === key) {
-      const node = Array.from(el.querySelectorAll<HTMLElement>("[data-item-id]")).find((item) => item.dataset.itemId === anchor.current?.id);
+      const node = el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.current.id)}"]`);
       if (node) {
-        el.scrollTop += node.getBoundingClientRect().top - anchor.current.top;
+        el.scrollTop += node.getBoundingClientRect().top - anchor.current.top + (el.scrollTop - anchor.current.scrollTop);
         expect.current = el.scrollTop;
       }
     }
+    anchor.current = null;
     lastFirst.current = { key, id: firstId };
   }, [ref, key, firstId, expect]);
-  return () => {
+  return (retry = false) => {
     const el = ref.current;
-    if (!el || !id) return;
+    if (!el || !id || (!retry && el.scrollTop >= 120)) return;
+    const s = getState();
+    const page = group ? s.groupPages[id] : s.itemPages[assistantSessionKey(id, topicId)];
+    if (!page?.hasMore || page.loading || (page.error && !retry)) return;
     capture();
-    if (el.scrollTop < 120) void (group ? loadOlderGroupItems(id) : loadOlderItems(id, false, topicId));
+    void (group ? loadOlderGroupItems(id, retry) : loadOlderItems(id, retry, topicId));
   };
 }
 
-function OlderStatus({ id, group = false, topicId }: { id: string | null; group?: boolean; topicId?: string | null }) {
+function OlderStatus({ id, group = false, topicId, retry }: { id: string | null; group?: boolean; topicId?: string | null; retry: () => void }) {
   const s = useApp();
   const key = group ? (id ?? "") : assistantSessionKey(id ?? "", topicId);
   const page = group ? s.groupPages[key] : s.itemPages[key];
   if (!page?.hasMore && !page?.loading && !page?.error) return null;
-  return <div className="older-messages" role="status">{page.error ? <button onClick={() => id && void (group ? loadOlderGroupItems(id, true) : loadOlderItems(id, true, topicId))}>{t("读取失败：{error}", { error: page.error })} · {t("重试")}</button> : page.loading ? <DelayedText text={t("正在读取更早的消息…")} /> : null}</div>;
+  return <div className="older-messages" role="status">{page.error ? <button onClick={retry}>{t("读取失败：{error}", { error: page.error })} · {t("重试")}</button> : page.loading ? <DelayedText text={t("正在读取更早的消息…")} /> : null}</div>;
 }
 
 /** 最后一条是不是自己刚发的（转自别的助手的不算）。 */
@@ -810,7 +815,7 @@ function ConversationTimeline({ conversation, items, group, name }: {
   conversation: ConversationRef; items: Item[]; group?: GroupSummary; name?: string;
 }) {
   const [dialog, setDialog] = useState<{ action: MessageDialogAction; item: MessageTextItem } | null>(null);
-  const onDialog = (action: MessageDialogAction, item: MessageTextItem) => {
+  const onDialog = useCallback((action: MessageDialogAction, item: MessageTextItem) => {
     if (action === "saveDoc" && !group) {
       if (!item.text.trim()) return;
       const { name: filename } = suggestArtifactTitleAndName(item.text, name ?? t("笔记"));
@@ -819,7 +824,7 @@ function ConversationTimeline({ conversation, items, group, name }: {
       return;
     }
     setDialog({ action, item });
-  };
+  }, [group, name]);
   const closeDialog = () => setDialog(null);
   return <>
     {group ? <GroupItemList g={group} items={items as GroupItem[]} onDialog={onDialog} /> : <ItemList items={items} onDialog={onDialog} />}
@@ -831,16 +836,16 @@ function ConversationTimeline({ conversation, items, group, name }: {
   </>;
 }
 
-function ConversationBody({ className, scrollRef, onScroll, state, scrollId, think, stick, mobile = false }: { className: string; scrollRef: React.RefObject<HTMLDivElement | null>; onScroll: React.UIEventHandler<HTMLDivElement>; state: ReturnType<typeof conversationState>; scrollId: string | null; think: ReturnType<typeof useLeave>; stick: { atBottom: boolean; toBottom: () => void }; mobile?: boolean }) {
+function ConversationBody({ className, scrollRef, onScroll, state, scrollId, think, stick, mobile = false }: { className: string; scrollRef: React.RefObject<HTMLDivElement | null>; onScroll: (retry?: boolean) => void; state: ReturnType<typeof conversationState>; scrollId: string | null; think: ReturnType<typeof useLeave>; stick: { atBottom: boolean; toBottom: () => void }; mobile?: boolean }) {
   const { g, a, topic, isNewTopic, items, empty, busy } = state;
   const s = useApp();
   const assistants = s.assistants;
   const conversation = starConversation(s);
   const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   return <>
-    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty ? " mid" : ""}`}>
+    <div className={className} ref={scrollRef} onScroll={() => onScroll()}><div className={`col${empty ? " mid" : ""}`}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
-      {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
+      {!isNewTopic ? <OlderStatus retry={() => onScroll(true)} id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : (
         <ConversationTimeline key={`${conversation.kind}:${conversation.id}`} conversation={conversation} items={items} group={g} name={g?.name ?? a?.name} />
       )}
@@ -1163,7 +1168,7 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
 
   const body = (
     <div className={`${variant === "mobile" ? "mcomp" : "comp"}${compactComposer ? " compact" : ""}`} ref={compRef} onPaste={onPaste}>
-      <TodoStrip items={todos} jobs={jobs} busy={g ? g.busy.length > 0 : Boolean(a?.busy)} />
+      <TodoStrip items={todos} jobs={jobs} busy={g ? g.busy.length > 0 : topic ? topic.busy : !s.newTopic && Boolean(a?.busy)} />
       {quote.mounted ? (
         <div className={`comp-quote${quote.leaving ? " leaving" : ""}`}>
           <div className="quote">{draft.quote?.text}</div>

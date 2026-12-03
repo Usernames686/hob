@@ -1,6 +1,6 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
 import { t } from "../../../shared/i18n.ts";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
 import { attachmentName, isImagePath } from "../../../shared/media.ts";
@@ -52,7 +52,7 @@ import {
   switchLoginSelf,
   toggleStar,
   stopJob,
-  useApp,
+  useAppSelect, shallow, type State,
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
 import { jobReason, jobRoundView } from "../steps.ts";
@@ -138,6 +138,16 @@ function availableActions(kind: Item["kind"], text: string, openDialog?: ItemDia
 }
 
 /** 气泡下方的一行工具：回复（引用摘要）/ 复制（原文）。 */
+const pickStars = (s: State) => ({ stars: s.stars, sel: s.sel, tsel: s.tsel, gsel: s.gsel, locale: s.locale });
+const pickGestures = (s: State) => ({
+  jobs: s.jobs, approvals: s.approvals, pending: s.pending, sel: s.sel, tsel: s.tsel,
+  gsel: s.gsel, newTopic: s.newTopic, locale: s.locale,
+});
+const pickTimeline = (s: State) => ({ drafts: s.drafts, livePages: s.livePages, sel: s.sel, tsel: s.tsel, locale: s.locale, tick: s.tick });
+const pickMembers = (s: State) => ({ assistants: s.assistants, locale: s.locale });
+const pickJobActivity = (s: State) => ({ assistants: s.assistants, jobs: s.jobs, approvals: s.approvals, locale: s.locale, tick: s.tick });
+const pickTopics = (s: State) => ({ assistants: s.assistants, groups: s.groups, assistantTopics: s.assistantTopics, locale: s.locale });
+
 function Tools({
   kind,
   text,
@@ -149,7 +159,7 @@ function Tools({
   itemId: string;
   openDialog?: ItemDialog;
 }) {
-  const s = useApp();
+  const s = useAppSelect(pickStars, shallow);
   const conversation = starConversation(s);
   const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId);
   const more = useMenu();
@@ -221,7 +231,7 @@ function popupActionInfo(action: Exclude<MessageAction, MessageDialogAction>, st
 }
 
 function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
-  const s = useApp();
+  const s = useAppSelect(pickStars, shallow);
   const conversation = starConversation(s);
   const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === popup.item.id);
   const menu = useRef<HTMLDivElement>(null);
@@ -309,7 +319,7 @@ function took(job: Job): string | undefined {
 }
 
 function JobCard({ job: current, round, fresh, itemId }: { job: Job; round?: number; fresh: boolean; itemId: string }) {
-  const s = useApp(); // 活动流／状态在 store 里更新，这里跟着重渲染
+  const s = useAppSelect(pickJobActivity, shallow);
   const job = jobRoundView(current, round);
   const past = job !== current; // 续做之前的那几轮：停在那一轮结束时，没有按钮
   const [replying, setReplying] = useState(false);
@@ -418,7 +428,7 @@ function JobCard({ job: current, round, fresh, itemId }: { job: Job; round?: num
 }
 
 function DraftCard({ draft }: { draft: Draft }) {
-  const s = useApp();
+  const s = useAppSelect(pickMembers, shallow);
   const [showInstructions, setShowInstructions] = useState(false);
   const [topics, setTopics] = useState(Boolean(draft.topics));
   useEffect(() => setTopics(Boolean(draft.topics)), [draft.topics]);
@@ -497,7 +507,7 @@ function DraftCard({ draft }: { draft: Draft }) {
 }
 
 function DelegationCard({ delegation, fresh, itemId }: { delegation: Delegation; fresh: boolean; itemId?: string }) {
-  const s = useApp();
+  const s = useAppSelect(pickJobActivity, shallow);
   const previousStatus = useRef(delegation.status);
   const changed = previousStatus.current !== delegation.status;
   useEffect(() => { previousStatus.current = delegation.status; }, [delegation.status]);
@@ -788,7 +798,7 @@ function useFit<T extends HTMLElement>(key: string | undefined) {
 
 /** 综合时间线里的话题卡：内容从群列表里这条话题的摘要实时取，话题有变化卡片原地更新。 */
 export function TopicCard({ topicId, fresh, itemId }: { topicId: string; fresh: boolean; itemId: string }) {
-  const s = useApp();
+  const s = useAppSelect(pickTopics, shallow);
   const g = s.groups.find((item) => item.id === topicId);
   if (!g) {
     return (
@@ -818,7 +828,7 @@ export function TopicCard({ topicId, fresh, itemId }: { topicId: string; fresh: 
 
 /** 主对话里的话题卡：内容从 assistantTopics 实时取，话题有变化卡片原地更新。 */
 export function AssistantTopicCard({ topicId, fresh, itemId }: { topicId: string; fresh: boolean; itemId: string }) {
-  const s = useApp();
+  const s = useAppSelect(pickTopics, shallow);
   const topic = (s.assistantTopics ?? []).find((item) => item.id === topicId);
   if (!topic) {
     return (
@@ -869,29 +879,32 @@ function bubbleGroupPos(prev: Item | undefined, cur: Item, next: Item | undefine
   return "solo";
 }
 
-function ItemView({
-  item,
-  inlineDraft,
-  fresh,
-  tools,
-  mentions,
-  quoteWho,
-  forwarded,
-  groupPos = "solo",
-}: {
+type ItemProps = {
   item: Item;
   inlineDraft?: Draft;
   fresh: boolean;
-  tools: ToolsState;
   /** 群里的成员名字：消息里的 @名字 标成强调色 */
   mentions?: string[];
   /** 群里的引用：被引用的那句是谁说的 */
-  quoteWho?: (itemId: string) => string | undefined;
+  quoteWho?: string;
   /** 从综合转进话题的用户消息：气泡上方加一行小字 */
   forwarded?: GroupItem["forwardedFrom"];
   groupPos?: GroupPos;
-}) {
-  const s = useApp();
+};
+
+function ItemContent({ item, inlineDraft, fresh, tools, mentions, quoteWho, forwarded, groupPos = "solo" }: ItemProps & { tools: ToolsState }) {
+  const s = useAppSelect(useCallback((state: State) => ({
+    sel: state.sel, gsel: state.gsel, locale: state.locale,
+    assistants: item.kind === "user" ? state.assistants : undefined,
+    pending: item.kind === "user" ? pendingOf(state, pendingKeyOf(state), item.id) : undefined,
+    approval: item.kind === "question" ? state.approvals[item.approvalId] : undefined,
+    job: item.kind === "job" ? state.jobs[item.jobId] : undefined,
+    draft: item.kind === "draft" ? state.drafts[item.draftId] : undefined,
+    delegation: item.kind === "delegation" ? state.delegations[item.delegationId] : undefined,
+    card: item.kind === "card" ? state.cards[item.cardId] : undefined,
+  }), [item]), shallow);
+  const text = item.kind === "assistant" ? item.text : undefined;
+  const parts = useMemo(() => text === undefined ? [] : splitTables(text), [text]);
   const enter = fresh ? " enter" : "";
   // 只收用户气泡：助手这边折行的气泡要和任务卡、提问卡一样宽，右边缘才齐
   // 几张图片的消息：叠成一摞，点「展开」才一张张排开（微信的做法）
@@ -912,7 +925,7 @@ function ItemView({
     // 照片单独成块（一张就是一张圆角图，几张是一摞），文字另起一个气泡放在下面，不挤在一起
     const hasBubble = Boolean(item.from || item.quote || item.text || others.length);
     // 还在发件箱里的（刚点了发送）：附件可能还没传完，传完前点不开
-    const pend = pendingOf(s, pendingKeyOf(s), item.id);
+    const pend = s.pending;
     const open = (f: string) => {
       if (!f.startsWith("pending/")) openFilePreview(f, attachmentName(f));
     };
@@ -939,7 +952,7 @@ function ItemView({
               ? (!s.gsel && s.sel === forwarded.assistantId
                   ? t("从主对话转来")
                   : (() => {
-                      const sender = s.assistants.find((a) => a.id === forwarded.assistantId);
+                      const sender = s.assistants?.find((a) => a.id === forwarded.assistantId);
                       return t("从和「{name}」的对话转来", { name: sender?.name ?? forwarded.assistantId });
                     })())
               : t("从综合转来")}
@@ -960,8 +973,8 @@ function ItemView({
         ) : null}
         {hasBubble ? (
         <div className="u" ref={bubble} style={swipeStyle}>
-          {item.from ? <button className="forward-label" onClick={() => void (item.from!.delegationId.startsWith("dg-") ? jumpToDelegation(item.from!.assistantId, item.from!.delegationId, false) : jumpToHandback(item.from!.assistantId, item.from!.delegationId, false))}>{(() => { const sender = s.assistants.find((a) => a.id === item.from!.assistantId); return sender ? <Avatar sprite={sender.sprite} size={16} /> : null; })()}{t("转自 {name}", { name: item.from.name })}</button> : null}
-          {item.quote ? <button className={`quote${quoteWho?.(item.quote.itemId) ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteWho?.(item.quote.itemId) ? t("{name}：", { name: quoteWho(item.quote.itemId)! }) : ""}{item.quote.text}</button> : null}
+          {item.from ? <button className="forward-label" onClick={() => void (item.from!.delegationId.startsWith("dg-") ? jumpToDelegation(item.from!.assistantId, item.from!.delegationId, false) : jumpToHandback(item.from!.assistantId, item.from!.delegationId, false))}>{(() => { const sender = s.assistants?.find((a) => a.id === item.from!.assistantId); return sender ? <Avatar sprite={sender.sprite} size={16} /> : null; })()}{t("转自 {name}", { name: item.from.name })}</button> : null}
+          {item.quote ? <button className={`quote${quoteWho ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteWho ? t("{name}：", { name: quoteWho }) : ""}{item.quote.text}</button> : null}
           {/* 其他附件是气泡里的一行文件卡 */}
           {item.text ? <span className={`u-text${item.from ? " u-brief" : ""}`}>{item.from ? <Brief text={item.text} /> : item.text}</span> : null}
           {others.map((f) => (f.startsWith("pending/") ? <Fragment key={f}>{fileRow(f)}</Fragment> : <MediaCard key={f} path={f} name={attachmentName(f)} fallback={fileRow(f)} />))}
@@ -997,14 +1010,14 @@ function ItemView({
           {swipeIcon}
           <div className={`hov msg${enter}`}>
           {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；第一块接住滑动回复和菜单定位 */}
-          {splitTables(item.text).map((part, i, parts) =>
+          {parts.map((part, i, parts) =>
             part.table ? (
               <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
                 <Markdown text={part.md} />
               </div>
             ) : (
               <div key={i} className={`b${inlineDraft && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-                {i === 0 && item.quote ? <button className={`quote${quoteWho?.(item.quote.itemId) ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteWho?.(item.quote.itemId) ? t("{name}：", { name: quoteWho(item.quote.itemId)! }) : ""}{item.quote.text}</button> : null}
+                {i === 0 && item.quote ? <button className={`quote${quoteWho ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteWho ? t("{name}：", { name: quoteWho }) : ""}{item.quote.text}</button> : null}
                 <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
                 {inlineDraft && i === parts.length - 1 ? <DraftCard draft={inlineDraft} /> : null}
               </div>
@@ -1051,17 +1064,17 @@ function ItemView({
   if (item.kind === "todos") return null;
 
   if (item.kind === "question") {
-    const ap = s.approvals[item.approvalId];
+    const ap = s.approval;
     return ap ? <div id={`approval-${ap.id}`} data-item-id={item.id}><QuestionCard approval={ap} fresh={fresh} /></div> : null;
   }
 
   if (item.kind === "job") {
-    const job = s.jobs[item.jobId];
+    const job = s.job;
     return job ? <JobCard job={job} round={item.round} fresh={fresh} itemId={item.id} /> : null;
   }
 
   if (item.kind === "draft") {
-    const draft = s.drafts[item.draftId];
+    const draft = s.draft;
     return draft ? (
       <div className={`b wide${enter}`} data-item-id={item.id}>
         <DraftCard draft={draft} />
@@ -1070,12 +1083,12 @@ function ItemView({
   }
 
   if (item.kind === "delegation") {
-    const delegation = s.delegations[item.delegationId];
+    const delegation = s.delegation;
     return delegation ? <DelegationCard delegation={delegation} fresh={fresh} itemId={item.id} /> : null;
   }
 
   if (item.kind === "card") {
-    const card = s.cards[item.cardId];
+    const card = s.card;
     return card ? <CardView record={card} fresh={fresh} itemId={item.id} /> : null;
   }
 
@@ -1108,10 +1121,13 @@ function ItemView({
   );
 }
 
-function GestureCard({ item, tools, children }: { item: Item; tools: ToolsState; children: ReactNode }) {
-  if (!tools.touch || !["job", "question", "image", "file"].includes(item.kind)) return children;
-  return <div className="message-row message-card-gesture" data-item-id={item.id} onPointerDown={tools.start} onContextMenu={(event) => event.preventDefault()}>{children}</div>;
-}
+const ItemView = memo(function ItemView({ toolsFor, ...props }: ItemProps & { toolsFor: (item: Item) => ToolsState }) {
+  const { item } = props;
+  const tools = toolsFor(item);
+  const content = <ItemContent {...props} tools={tools} />;
+  if (!tools.touch || !["job", "question", "image", "file"].includes(item.kind)) return content;
+  return <div className="message-row message-card-gesture" data-item-id={item.id} onPointerDown={tools.start} onContextMenu={(event) => event.preventDefault()}>{content}</div>;
+});
 
 /** 同一次回复里的几条贴着（只有气泡自己的 4px），换一方说话或开新的一组（lead）才拉开。 */
 function opensGroup(prev: Item | undefined, cur: Item): boolean {
@@ -1125,7 +1141,7 @@ function opensGroup(prev: Item | undefined, cur: Item): boolean {
  */
 function useItemGestures(onDialog?: OpenMessageDialog) {
   const touch = useNoHover();
-  const s = useApp();
+  const s = useAppSelect(pickGestures, shallow);
   const [popup, setPopup] = useState<Popup | null>(null);
   const popupRef = useRef(popup);
   popupRef.current = popup;
@@ -1133,14 +1149,16 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
   const closeTimer = useRef(0);
   const [selected, setSelected] = useState<HTMLElement | null>(null);
   const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; swipe: SwipeState; ready: boolean } | null>(null);
-  const suppressClick = useRef(false);
+  const suppressUntil = useRef(0);
+  const selectionTimer = useRef(0);
   const [swipe, setSwipe] = useState<{ id: string; distance: number; ready: boolean } | null>(null);
   const close = useCallback(() => {
+    window.clearTimeout(selectionTimer.current);
     setClosing(true);
     window.clearTimeout(closeTimer.current);
     closeTimer.current = window.setTimeout(() => { setPopup(null); setClosing(false); }, 180);
   }, []);
-  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  useEffect(() => () => { window.clearTimeout(closeTimer.current); window.clearTimeout(selectionTimer.current); }, []);
   useEffect(() => {
     const cancel = () => {
       if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
@@ -1149,8 +1167,7 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
     };
     const down = (event: PointerEvent) => {
       if (popupRef.current && event.target instanceof Element && !event.target.closest(".message-popup-menu") && !popupRef.current.anchor.contains(event.target)) {
-        suppressClick.current = true;
-        window.setTimeout(() => { suppressClick.current = false; }, 1000);
+        suppressUntil.current = performance.now() + 1000;
         close();
       }
       if (selected && event.target instanceof Node && !selected.contains(event.target)) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
@@ -1179,7 +1196,7 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
       cancel();
     };
     const scroll = () => { cancel(); if (popupRef.current) close(); if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); } };
-    const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
+    const click = (event: MouseEvent) => { if (suppressUntil.current > performance.now() && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressUntil.current = 0; } };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", up, true);
@@ -1196,13 +1213,13 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
       document.removeEventListener("click", click, true);
     };
   }, [close, selected]);
-  const toolsFor = (item: Item | GroupItem): ToolsState => {
+  const toolsFor = useCallback((item: Item): ToolsState => {
     const text = item.kind === "job" ? s.jobs[item.jobId]?.title ?? "" : item.kind === "question" ? s.approvals[item.approvalId]?.title ?? "" : item.kind === "image" ? t("图片") : item.kind === "file" ? item.name : "text" in item ? item.text : "";
     const canOpen = onDialog && (item.kind === "user" || item.kind === "assistant") &&
       !(item.kind === "assistant" && item.streaming) && !pendingOf(s, pendingKeyOf(s), item.id);
     const openDialog = canOpen ? (action: MessageDialogAction) => {
       window.clearTimeout(closeTimer.current);
-      suppressClick.current = false;
+      suppressUntil.current = 0;
       setClosing(false);
       setPopup(null);
       onDialog(action, item);
@@ -1222,12 +1239,12 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
         // 已经浮起来的那条再长按：交给系统选文字，不再弹我们的菜单
         if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
         if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
+        window.clearTimeout(selectionTimer.current);
         anchor.classList.add("message-press");
         const { clientX: x, clientY: y, pointerId } = event;
         const timer = window.setTimeout(() => {
           press.current = null;
-          suppressClick.current = true;
-          window.setTimeout(() => { suppressClick.current = false; }, 1000);
+          suppressUntil.current = performance.now() + 1000;
           navigator.vibrate?.(10);
           window.clearTimeout(closeTimer.current);
           setClosing(false);
@@ -1236,12 +1253,14 @@ function useItemGestures(onDialog?: OpenMessageDialog) {
         press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
       } : undefined,
     };
-  };
+  }, [s, onDialog, touch, swipe, selected]);
   const selectText = () => {
     if (!popup) return;
     const el = popup.anchor;
     close();
-    window.setTimeout(() => {
+    window.clearTimeout(selectionTimer.current);
+    selectionTimer.current = window.setTimeout(() => {
+      if (!el.isConnected) return;
       el.classList.add("message-selecting");
       const range = document.createRange();
       range.selectNodeContents(el.querySelector(".u-text, .markdown") ?? el);
@@ -1275,7 +1294,7 @@ const shownReactions = new Set<string>();
  * 群里每个助手一个，带它的头像；单聊只有一个助手，只放表情。
  */
 function Reactions({ itemId, reactions, group }: { itemId: string; reactions: { by: string; emoji: string }[]; group: boolean }) {
-  const s = useApp();
+  const s = useAppSelect(pickMembers, shallow);
   const mounted = useRef(false);
   const keys = reactions.map((r) => `${itemId}:${r.by}:${r.emoji}`);
   const pop = new Set(mounted.current ? keys.filter((key) => !shownReactions.has(key)) : []);
@@ -1290,9 +1309,9 @@ function Reactions({ itemId, reactions, group }: { itemId: string; reactions: { 
   })}</div>;
 }
 
-export function ItemList({ items: all, onDialog }: { items: Item[]; onDialog?: OpenMessageDialog }) {
-  const s = useApp();
-  const items = visibleItems(all);
+export const ItemList = memo(function ItemList({ items: all, onDialog }: { items: Item[]; onDialog?: OpenMessageDialog }) {
+  const s = useAppSelect(pickTimeline, shallow);
+  const items = useMemo(() => visibleItems(all), [all]);
   const { toolsFor, popup } = useItemGestures(onDialog);
   const rows: ReactNode[] = [];
   if (items.length && !isToday(items[0].at) && items[0].kind !== "note") {
@@ -1316,7 +1335,7 @@ export function ItemList({ items: all, onDialog }: { items: Item[]; onDialog?: O
         ) : opensGroup(prev, item) ? (
           <div className="g" />
         ) : null}
-        <GestureCard item={item} tools={toolsFor(item)}><ItemView item={item} inlineDraft={inline} fresh={fresh} tools={toolsFor(item)} forwarded={item.kind === "user" ? item.forwardedFrom : undefined} groupPos={bubbleGroupPos(prev, item, inline ? undefined : next)} /></GestureCard>
+        <ItemView item={item} inlineDraft={inline} fresh={fresh} toolsFor={toolsFor} forwarded={item.kind === "user" ? item.forwardedFrom : undefined} groupPos={bubbleGroupPos(prev, item, inline ? undefined : next)} />
       </Fragment>,
     );
   }
@@ -1327,18 +1346,18 @@ export function ItemList({ items: all, onDialog }: { items: Item[]; onDialog?: O
     </button>);
   }
   return <>{rows}{popup}</>;
-}
+});
 
 /**
  * 群里的时间线：同一个成员连着说的合成一段（左边头像，上面一行名字、群主标签和时间，内容缩进）。
  * 你的消息照旧在右边，系统条目居中。
  */
-export function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; items: GroupItem[]; onDialog?: OpenMessageDialog }) {
-  const s = useApp();
-  const items = visibleItems(all);
+export const GroupItemList = memo(function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; items: GroupItem[]; onDialog?: OpenMessageDialog }) {
+  const s = useAppSelect(pickMembers, shallow);
+  const items = useMemo(() => visibleItems(all), [all]);
   const { toolsFor, popup } = useItemGestures(onDialog);
-  const members = membersOf(g, s.assistants);
-  const names = members.map((m) => m.name);
+  const members = useMemo(() => membersOf(g, s.assistants), [g, s.assistants]);
+  const names = useMemo(() => members.map((m) => m.name), [members]);
   const nameOf = (speaker: string | "user") =>
     speaker === "user" ? t("你") : (s.assistants.find((a) => a.id === speaker)?.name ?? speaker);
   /** 引用的是谁说的：气泡上写成「名字：内容」 */
@@ -1361,7 +1380,7 @@ export function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; it
       rows.push(
         <Fragment key={item.id}>
           {divider}
-          <GestureCard item={item} tools={toolsFor(item)}><ItemView item={item} fresh={fresh} tools={toolsFor(item)} mentions={names} quoteWho={quoteWho} forwarded={item.forwardedFrom} groupPos={bubbleGroupPos(prevForBubble, item, nextForBubble)} /></GestureCard>
+          <ItemView item={item} fresh={fresh} toolsFor={toolsFor} mentions={names} quoteWho={"quote" in item && item.quote ? quoteWho(item.quote.itemId) : undefined} forwarded={item.forwardedFrom} groupPos={bubbleGroupPos(prevForBubble, item, nextForBubble)} />
         </Fragment>,
       );
       continue;
@@ -1382,7 +1401,7 @@ export function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; it
               <small>{fmtList(item.at)}</small>
             </div>
             {run.map((entry, idx) => (
-              <GestureCard key={entry.id} item={entry} tools={toolsFor(entry)}><ItemView item={entry} fresh={isFresh(entry.id)} tools={toolsFor(entry)} mentions={names} quoteWho={quoteWho} groupPos={bubbleGroupPos(run[idx - 1], entry, run[idx + 1])} /></GestureCard>
+              <ItemView key={entry.id} item={entry} fresh={isFresh(entry.id)} toolsFor={toolsFor} mentions={names} quoteWho={entry.kind === "assistant" && entry.quote ? quoteWho(entry.quote.itemId) : undefined} groupPos={bubbleGroupPos(run[idx - 1], entry, run[idx + 1])} />
             ))}
           </div>
         </div>
@@ -1390,4 +1409,4 @@ export function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; it
     );
   }
   return <>{rows}{popup}</>;
-}
+});

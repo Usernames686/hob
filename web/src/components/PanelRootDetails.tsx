@@ -43,7 +43,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const jobsPage = s.sidebarJobs?.[cacheKey];
   const filesPage = s.sidebarFiles?.[cacheKey];
   const files = filesPage?.items ?? [];
-  const jobs = Object.values({ ...Object.fromEntries((jobsPage?.items ?? []).map((job) => [job.id, job])), ...s.jobs }).filter((job) => groupId ? (isTopic ? job.groupId === groupId : job.groupId === groupId || s.groups.some((g) => g.id === job.groupId && g.parentId === groupId)) : job.assistantId === aid && !job.groupId && (!topicId || job.topicId === topicId)).sort(byStarted);
+  const jobs = part === "info" ? [] : Object.values({ ...Object.fromEntries((jobsPage?.items ?? []).map((job) => [job.id, job])), ...s.jobs }).filter((job) => groupId ? (isTopic ? job.groupId === groupId : job.groupId === groupId || s.groups.some((g) => g.id === job.groupId && g.parentId === groupId)) : job.assistantId === aid && !job.groupId && (!topicId || job.topicId === topicId)).sort(byStarted);
   const seenJobs = useRef<{ key: string; ids: Set<string> } | null>(null);
   const jobsReady = useRef(false);
   if (!seenJobs.current || seenJobs.current.key !== cacheKey) { seenJobs.current = { key: cacheKey, ids: new Set() }; jobsReady.current = false; }
@@ -64,8 +64,8 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
     if (s.panelRootTab.reveal) tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [groupId, s.panelRootTab]);
   useEffect(() => { if (!groupId && !topicId && !s.knowledge.collectionsLoaded) { setCollectionsLoading(true); setCollectionsError(""); void loadSidebarCollections().catch((e: unknown) => setCollectionsError(e instanceof Error ? e.message : String(e))).finally(() => setCollectionsLoading(false)); } }, [groupId, topicId, s.knowledge.collectionsLoaded]);
-  useEffect(() => { if (tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab]);
-  useEffect(() => { if (tab === "artifacts" && groupId) void loadGroupArtifacts(groupId); }, [tab, groupId]);
+  useEffect(() => { if (part !== "info" && tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab, part]);
+  useEffect(() => { if (part !== "info" && tab === "artifacts" && groupId) void loadGroupArtifacts(groupId); }, [tab, groupId, part]);
   const tabs = [
     { key: "jobs", label: t("任务") },
     ...(groupId ? [{ key: "artifacts" as const, label: t("白板") }] : []),
@@ -83,7 +83,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const collections = (a?.knowledge ?? []).map((id) => s.knowledge.collections.find((c) => c.id === id)?.name).filter((name): name is string => !!name);
   const ruleCount = groupId ? groupProfile?.value?.rules.length ?? 0 : isAssistantTopic ? topicConfig?.value?.rules.length ?? 0 : profile?.rules.length ?? 0;
   const values = sidebarInfoValues(skills?.skills.length ?? 0, collections, ruleCount);
-  const groups = groupSidebarFiles(files);
+  const groups = part === "info" || tab !== "files" ? { week: [], older: [] } : groupSidebarFiles(files);
   const topicLabel = (id?: string) => {
     if (!id || groupId || isAssistantTopic || !a?.topics) return "";
     const topic = (s.assistantTopics ?? []).find((item) => item.id === id && item.assistantId === aid);

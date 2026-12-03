@@ -4,18 +4,18 @@
 
 # Hob
 
-**A self-hosted multi-agent personal assistant workspace — customized with Liquid Glass UI, interactive Jelly Pet avatars, local Markdown memory, and a native macOS desktop app.**
+**A self-hosted multi-agent personal assistant workspace — customized with Liquid Glass UI, interactive Jelly Pet avatars, local Markdown memory, and a native macOS & Windows desktop app.**
 
 [![Upstream](https://img.shields.io/badge/based%20on-FFatTiger%2Fhob%20v1.20-111827?style=flat-square)](https://github.com/FFatTiger/hob)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A5%2022-16a34a?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
-[![Desktop](https://img.shields.io/badge/macOS-Electron%20App-0071e3?style=flat-square&logo=apple&logoColor=white)](#desktop-app-macos)
+[![Desktop](https://img.shields.io/badge/Desktop-macOS%20%26%20Windows-0071e3?style=flat-square)](#desktop-app-macos--windows)
 [![License](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
-[简体中文](README.zh-CN.md) · [Highlights](#whats-different-in-this-edition) · [Showcase](#interface-showcase) · [Quick Start](#quick-start) · [Desktop App](#desktop-app-macos) · [Credits](#upstream--credits)
+[简体中文](README.zh-CN.md) · [Highlights](#whats-different-in-this-edition) · [Showcase](#interface-showcase) · [Quick Start](#quick-start) · [Desktop App](#desktop-app-macos--windows) · [Credits](#upstream--credits)
 
 </div>
 
-> **Upstream Notice**: This repository is a personal customized edition forked from and built on top of **[FFatTiger/hob](https://github.com/FFatTiger/hob)** (synced with `v1.20.0`). Core agent runtime, job orchestration, group topics, rules, skills, and plugin architecture come from upstream Hob; this fork adds a redesigned Liquid Glass interface, an interactive Jelly Pet avatar system, local memory & rewind workflows, enhanced multi-bot management, and a native macOS desktop shell.
+> **Upstream Notice**: This repository is a personal customized edition forked from and built on top of **[FFatTiger/hob](https://github.com/FFatTiger/hob)** (synced with `v1.20.0`). Core agent runtime, job orchestration, group topics, rules, skills, and plugin architecture come from upstream Hob; this fork adds a redesigned Liquid Glass interface, an interactive Jelly Pet avatar system, local memory & rewind workflows, enhanced multi-bot management, and a cross-platform macOS / Windows desktop app with lightweight hot-runtime updates.
 
 <p align="center">
   <picture>
@@ -33,7 +33,7 @@
 | --- | --- |
 | **Liquid Glass UI v4** | Frosted translucent sidebars, two-row floating composer island, refined light & dark themes, resizable side panels, drag-to-pin / drag-to-unpin assistants, and a global `⌘K` / `Ctrl+K` command palette. |
 | **Interactive Jelly Pet Avatars** | Replaces legacy pixel sprites with **20 morphing 48-point vector silhouettes × 11 high-saturation palettes + custom `#rrggbb` HEX colors**. Driven by a shared 60fps damped-spring physics engine with eye tracking, mood expressions, blinking, poking, dragging, and 6 interactive actions. |
-| **Native macOS Desktop App** | Built-in Electron desktop wrapper (`electron/`) featuring a native window, menu bar tray icon, auto-managed local backend, folder picker, and native notifications. |
+| **Cross-Platform Desktop App & Hot Updates** | Built-in Electron desktop wrapper (`electron/`) for **macOS arm64** and **Windows x64**, featuring a native window, tray icon, auto-managed local backend, onboarding, and a **~2.9MB lightweight hot-runtime updater** with SHA-256 verification and full-bundle fallback. |
 | **Local Memory & Rewind** | First-class local Markdown memory inspector (`MEMORY.md`) requiring zero external services, plus conversation rewind with automatic backups and away digests. |
 | **Smarter Multi-Bot Control** | Assistants can change avatars via `set_avatar` in both DMs and group chats (supporting shape/color IDs, HEX, and Chinese/English aliases), inspect avatars in `show_assistant`, tune per-assistant thinking levels in `update_assistant`, and collaborate via shared group Markdown whiteboards (`write_artifact` / `read_artifact`) and ordered member turns (`call_members`). |
 | **Power-User Ergonomics** | Inline model picker toggle in the composer, one-click batch provider connectivity check, manual assistant creation dialog, and full Markdown conversation export. |
@@ -117,7 +117,7 @@ HOB_PASSWORD='choose-a-password' npm start
 
 Open <http://127.0.0.1:30148>. `HOB_PASSWORD` is only needed on the first run; it is stored hashed in `HOB_HOME` (`~/.hob` by default).
 
-### Desktop App (macOS)
+### Desktop App (macOS & Windows)
 
 ```bash
 npm --prefix electron install
@@ -125,8 +125,11 @@ npm --prefix electron install
 # Launch local Electron desktop window against current source
 npm run desktop:dev
 
-# Package macOS arm64 .app / .dmg
+# Package macOS arm64 (.app / .dmg / .zip / runtime hot-update zip)
 npm run desktop:build
+
+# Package Windows x64 (NSIS installer / runtime hot-update zip)
+npm run build && npm --prefix electron run build:win
 ```
 
 ---

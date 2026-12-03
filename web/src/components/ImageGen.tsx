@@ -97,7 +97,24 @@ export function ImageGenCard({ status, prompt, size, path, error, startedAt, fre
     if (!ctx) return;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let raf = 0;
-    let visible = true;
+    let visible = false;
+    let width = 0;
+    let height = 0;
+    function sync() {
+      if (visible && width > 0 && height > 0 && document.visibilityState !== "hidden") {
+        if (!raf) raf = requestAnimationFrame(frame);
+      } else {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    }
+    const resize = new ResizeObserver(([entry]) => {
+      width = entry.contentRect.width;
+      height = entry.contentRect.height;
+      sync();
+    });
+    resize.observe(el);
+    document.addEventListener("visibilitychange", sync);
     let revealAt = 0;
     let seeds: number[] = [];
     const lights = newLights();
@@ -106,14 +123,14 @@ export function ImageGenCard({ status, prompt, size, path, error, startedAt, fre
     let last = 0;
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
-      if (visible && !raf) raf = requestAnimationFrame(frame);
+      sync();
     });
     observer.observe(el);
 
     function frame(nowMs: number) {
       raf = 0;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const { width: W, height: H } = el!.getBoundingClientRect();
+      const W = width, H = height;
       if (el!.width !== Math.round(W * dpr) || el!.height !== Math.round(H * dpr)) {
         el!.width = Math.round(W * dpr);
         el!.height = Math.round(H * dpr);
@@ -180,10 +197,14 @@ export function ImageGenCard({ status, prompt, size, path, error, startedAt, fre
       }
       ctx!.globalAlpha = 1;
       const more = phaseRef.current === "reveal" ? fade < 1 : moving;
-      if (more && visible) raf = requestAnimationFrame(frame);
+      if (more) sync();
     }
-    raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); observer.disconnect(); };
+    return () => {
+      cancelAnimationFrame(raf);
+      resize.disconnect();
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [phase, status, start]);
 
   const seconds = Math.max(0, Math.floor((now - start) / 1000));

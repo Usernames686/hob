@@ -21,7 +21,7 @@ vi.mock("../store.ts", () => ({
   startPluginSignIn: vi.fn(),
   submitPluginSignInCode: vi.fn(),
 }));
-vi.mock("./Plugins.tsx", () => ({
+vi.mock("./PluginIcon.tsx", () => ({
   PluginIcon: () => <div className="plugin-icon" />,
   pluginName: (m: Record<string, unknown>, id: string) => String(m.displayName ?? m.name ?? id),
   pluginDescription: (m: Record<string, unknown>) => String(m.description ?? ""),

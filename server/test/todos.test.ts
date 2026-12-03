@@ -226,9 +226,13 @@ function userPrompts(file: string): string[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").trim().split("\n").flatMap((line) => {
     try {
-      const entry = JSON.parse(line) as { type?: string; message?: { role?: string; content?: unknown } };
-      if (entry.type !== "message" || entry.message?.role !== "user") return [];
-      const content = entry.message.content;
+      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown } };
+      const content = entry.type === "message" && entry.message?.role === "user"
+        ? entry.message.content
+        : entry.type === "custom_message" && entry.customType === "hob-job-reply"
+          ? entry.content
+          : undefined;
+      if (content === undefined) return [];
       if (typeof content === "string") return [content];
       return [Array.isArray(content) ? content.map((part: { type?: string; text?: string }) => (part?.type === "text" ? part.text ?? "" : "")).join("") : ""];
     } catch {

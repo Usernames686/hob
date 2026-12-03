@@ -108,11 +108,6 @@ export type { SettingsSection } from "./route.ts";
 
 /** 设置分栏下的一层：手机标题栏显示 title，返回回到分栏。 */
 export type SettingsSub =
-  | { kind: "model"; ref: string; title: string }
-  | { kind: "addModels"; title: string }
-  | { kind: "provider"; id: string; title: string }
-  | { kind: "addProvider"; title: string }
-  | { kind: "importProviders"; title: string }
   | { kind: "skill"; key: string; title: string }
   | { kind: "importSkills"; title: string }
   | { kind: "searchProvider"; name: SearchProviderName; title: string };
@@ -342,6 +337,12 @@ function loadSideCollapsed(): boolean {
   return loadUi().sideCollapsed === true;
 }
 
+function loadPanelCollapsed(): boolean {
+  if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 1080) return true;
+  const saved = loadUi().panelCollapsed;
+  return typeof saved === "boolean" ? saved : true;
+}
+
 /** 用户拖过的云桌面右栏宽度；没拖过就用样式里的默认值 */
 export function loadDesktopWidth(): number | undefined {
   const width = loadUi().desktopWidth;
@@ -473,12 +474,14 @@ function applyUrlOverrides(state: State): State {
   }
   const pParam = params.get("panel");
   if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
-  if (params.get("collapsed") === "1") state.collapsed = true;
+  const collapsedParam = params.get("collapsed");
+  if (collapsedParam === "1") state.collapsed = true;
+  else if (collapsedParam === "0") state.collapsed = false;
   if (themeFromUrl) state.theme = "dark";
   return state;
 }
 
-function initial(ui?: MockSceneUi): State {
+function initial(ui?: MockSceneUi, restore = true): State {
   const state: State = {
     phase: "loading",
     error: null,
@@ -535,7 +538,7 @@ function initial(ui?: MockSceneUi): State {
     livePages: {},
     steps: {},
     worklog: null,
-    collapsed: typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 1080,
+    collapsed: loadPanelCollapsed(),
     sideCollapsed: loadSideCollapsed(),
     nowWide: false,
     theme: storedTheme() ?? "system",
@@ -549,7 +552,7 @@ function initial(ui?: MockSceneUi): State {
     assistantCreateOpen: false,
     availableModels: [],
     composerModelPicker: localStorage.getItem(COMPOSER_MODEL_KEY) === "1",
-    composerDrafts: MOCK ? new Map() : loadComposerDrafts(),
+    composerDrafts: restore && !MOCK ? loadComposerDrafts() : new Map(),
     pending: {},
     nonce: 0,
     mobile: "list",
@@ -577,7 +580,7 @@ function initial(ui?: MockSceneUi): State {
     const key = pendingKeyOf(state);
     if (key && ui.text) state.composerDrafts.set(key, { ...EMPTY_COMPOSER, text: ui.text });
   }
-  return applyUrlOverrides(state);
+  return restore ? applyUrlOverrides(state) : state;
 }
 
 let state: State = initial();
@@ -588,11 +591,12 @@ function mobileWantsChat(): boolean {
   if (MOCK && mockSceneUi) return mockSceneUi.mobile === "chat";
   return !!params.get("a") || !isNarrow();
 }
-let themeExplicit = MOCK || themeFromUrl || storedTheme() !== null;
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  const previous = state;
   state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  if (previous.pending !== state.pending || previous.homeAttachments !== state.homeAttachments || previous.viewer !== state.viewer) collectUploads();
   listeners.forEach((l) => l());
 }
 
@@ -613,17 +617,17 @@ export function useApp(): State {
  * pick 要稳定（放模块顶层），返回的要么是原样的引用（数组、对象），要么是浅比较比值。
  */
 export function useAppSelect<T>(pick: (s: State) => T, eq: (a: T, b: T) => boolean = Object.is): T {
-  const cache = useRef<{ state: State; value: T } | null>(null);
+  const cache = useRef<{ state: State; pick: typeof pick; value: T } | null>(null);
   const read = () => {
     const hit = cache.current;
-    if (hit && hit.state === state) return hit.value;
+    if (hit && hit.state === state && hit.pick === pick) return hit.value;
     const next = pick(state);
     if (hit && eq(hit.value, next)) {
       // 值没变：沿用原来那份，React 比到同一个引用就跳过这次渲染
-      cache.current = { state, value: hit.value };
+      cache.current = { state, pick, value: hit.value };
       return hit.value;
     }
-    cache.current = { state, value: next };
+    cache.current = { state, pick, value: next };
     return next;
   };
   return useSyncExternalStore(subscribe, read, read);
@@ -652,6 +656,35 @@ function index<T extends { id: string }>(list: T[]): Record<string, T> {
  *  免得整张表换新、首页每一行都跟着重画一遍。 */
 export function mergePage<T extends { id: string }>(base: Record<string, T>, list: T[] | undefined): Record<string, T> {
   return list && list.length ? { ...base, ...index(list) } : base;
+}
+
+/** A new round resets status. Within one round, queued precedes activity and a terminal state is final. */
+function latestJob(live: Job | undefined, incoming: Job, changedSinceRequest = false): Job {
+  if (!live) return incoming;
+  const rounds = (incoming.rounds?.length ?? 0) - (live.rounds?.length ?? 0);
+  if (rounds !== 0) return rounds > 0 ? incoming : live;
+  // Cleanup also replaces legacy output paths. Keep the complete post-cleanup record.
+  if (Boolean(incoming.worktree?.cleanedUp) !== Boolean(live.worktree?.cleanedUp)) {
+    return incoming.worktree?.cleanedUp ? incoming : live;
+  }
+  const phase = (job: Job) => endedStatus(job.status) ? 2 : job.status === "queued" ? 0 : 1;
+  const progress = phase(incoming) - phase(live);
+  if (progress !== 0) return progress > 0 ? incoming : live;
+  return changedSinceRequest ? live : incoming;
+}
+
+function mergeJobSnapshot(before: Record<string, Job>, incoming: Job[], replace = false): Record<string, Job> {
+  const current = state.jobs;
+  if (!replace && !incoming.length) return current;
+  const next = replace ? {} as Record<string, Job> : { ...current };
+  for (const job of incoming) {
+    const live = current[job.id];
+    next[job.id] = latestJob(live, job, live !== before[job.id]);
+  }
+  if (replace) {
+    for (const [id, job] of Object.entries(current)) if (!next[id] && job !== before[id]) next[id] = job;
+  }
+  return next;
 }
 
 function upsert<T extends { id: string }>(list: T[], item: T): T[] {
@@ -705,13 +738,16 @@ let settingsWrite: Promise<void> = Promise.resolve();
 
 /** 同一页面的设置依次写入，避免连续操作使用同一 revision 相互覆盖。 */
 export function saveSettings(patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)): Promise<boolean> {
-  const result = settingsWrite.then(() => writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch));
+  const session = sessionGeneration;
+  const result = settingsWrite.then(() => session === sessionGeneration && writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch));
   settingsWrite = result.then(() => undefined, () => undefined);
   return result;
 }
 
 /** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。 */
 async function writeSettings(patch: SettingsPatch): Promise<boolean> {
+  const session = sessionGeneration;
+  const beforeLocale = state.locale;
   const before = state.settings;
   const optimistic: SettingsFile = { revision: before.revision, settings: mergeSettings(before.settings, patch) };
   const optimisticLocale = optimistic.settings.general.locale;
@@ -723,6 +759,7 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
   }
   try {
     const next = await api.putSettings(before.revision, patch);
+    if (session !== sessionGeneration) return false;
     const nextLocale = next.settings.general.locale;
     set({ settings: next, ...(nextLocale ? { locale: nextLocale } : {}), theme: next.settings.general.theme });
     if (nextLocale) applyLocale(nextLocale);
@@ -731,20 +768,26 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
     localStorage.setItem(THEME_KEY, next.settings.general.theme);
     return true;
   } catch (e) {
+    if (session !== sessionGeneration) return false;
     if (e instanceof ApiError && e.status === 409) {
       try {
         const fresh = await api.settings();
+        if (session !== sessionGeneration) return false;
         const freshLocale = fresh.settings.general.locale;
         set({ settings: fresh, ...(freshLocale ? { locale: freshLocale } : {}), theme: fresh.settings.general.theme });
         if (freshLocale) applyLocale(freshLocale);
         applyLook(fresh.settings.general.theme, state.palette);
       } catch {
-        set({ settings: before });
+        if (session !== sessionGeneration) return false;
+        if (patch.general?.locale) applyLocale(beforeLocale);
+        set({ settings: before, locale: beforeLocale, theme: before.settings.general.theme });
+        applyLook(before.settings.general.theme, state.palette);
       }
       set({ notice: t("设置已在别处修改，已刷新") });
       return false;
     }
-    set({ settings: before, theme: before.settings.general.theme, notice: t("保存失败：{error}", { error: errText(e) }) });
+    if (patch.general?.locale) applyLocale(beforeLocale);
+    set({ settings: before, locale: beforeLocale, theme: before.settings.general.theme, notice: t("保存失败：{error}", { error: errText(e) }) });
     applyLook(before.settings.general.theme, state.palette);
     return false;
   }
@@ -958,7 +1001,6 @@ export const deletePluginProfile = (id: string, profileId: string) => api.delete
 export const savePluginProfileConfig = (id: string, profileId: string, values: Record<string, unknown>) => api.savePluginProfileConfig(id, profileId, values);
 export const startPluginOAuth = (id: string, service: string) => api.startPluginOAuth(id, service);
 export const disconnectPluginOAuth = (id: string, service: string) => api.disconnectPluginOAuth(id, service);
-export const loadPluginToolLoginStatus = (id: string, service?: string) => api.pluginLoginStatus(id, service);
 export const startPluginToolLogin = (id: string, service?: string) => api.startPluginToolLogin(id, service);
 export const pollPluginToolLogin = (id: string, service?: string) => api.pollPluginToolLogin(id, service);
 export const logoutPluginToolLogin = (id: string, service?: string) => api.logoutPluginToolLogin(id, service);
@@ -974,7 +1016,6 @@ export const deletePlugin = async (id: string) => {
   set((s) => ({ pluginUpdates: s.pluginUpdates.filter((u) => u.id !== id) }));
   return result;
 };
-export const loadPluginProviderHost = () => api.pluginProviderHost();
 export const approvePlugin = (id: string) => api.approvePlugin(id);
 export const loadPluginProviders = (id: string, load = false) => api.pluginProviders(id, load);
 export const refreshPluginModels = (id: string, providerId: string, accountId?: string) => api.refreshPluginModels(id, providerId, accountId);
@@ -1265,12 +1306,23 @@ darkQuery.addEventListener("change", () => {
 
 let started = false;
 let stopEvents: (() => void) | null = null;
+let sessionGeneration = 0;
+let bootstrapGeneration = 0;
+let bootstrapRetry: ReturnType<typeof setTimeout> | null = null;
+let groupRetry: ReturnType<typeof setTimeout> | null = null;
+
+function cancelBootstrapRetries() {
+  if (bootstrapRetry !== null) clearTimeout(bootstrapRetry);
+  if (groupRetry !== null) clearTimeout(groupRetry);
+  bootstrapRetry = groupRetry = null;
+}
 
 /** 实时连接状态：open 是这次登录后第一次真正连上，reconnect 是断过之后又连上，down 是断开或退出登录。 */
 export type ConnectionStatus = "open" | "reconnect" | "down";
 const eventListeners = new Set<(ev: HobEvent) => void>();
 const connectionListeners = new Set<(status: ConnectionStatus) => void>();
 let connection: ConnectionStatus = "down";
+let openedThisSession = false;
 
 export function subscribeEvents(listener: (ev: HobEvent) => void): () => void {
   eventListeners.add(listener);
@@ -1280,6 +1332,19 @@ export function subscribeEvents(listener: (ev: HobEvent) => void): () => void {
 export function subscribeConnection(listener: (status: ConnectionStatus) => void): () => void {
   connectionListeners.add(listener);
   return () => { connectionListeners.delete(listener); };
+}
+
+/** 系统从休眠唤醒：关闭可能假死的事件流，立即重连并补拉最新状态。 */
+export function reconnectOnResume(): void {
+  if (state.phase !== "ready") return;
+  ++bootstrapGeneration;
+  cancelBootstrapRetries();
+  stopEvents?.();
+  stopEvents = null;
+  if (connection !== "down") emitConnection("down");
+  set({ offline: t("实时连接中断，正在重连") });
+  // The transport owns its backoff. Fetch the snapshot once it can deliver events again.
+  connectEvents(true);
 }
 
 /** 实时连接现在是不是连着：连着才收得到推送，这时拉的快照之后的变化不会漏。 */
@@ -1305,10 +1370,12 @@ function emitConnection(status: ConnectionStatus): void {
 
 export async function start() {
   if (started) return;
+  const session = sessionGeneration;
   started = true;
   applyLook(state.theme, state.palette);
   if (MOCK) {
     const mod = await import("./mock.ts");
+    if (session !== sessionGeneration) return;
     const sceneId = rawSceneParam && rawSceneParam in mod.SCENE_UI ? (rawSceneParam as keyof typeof mod.SCENE_UI) : "s1";
     const ui = mod.SCENE_UI[sceneId];
     mockSceneUi = ui;
@@ -1323,6 +1390,7 @@ export async function start() {
   try {
     await api.me();
   } catch (e) {
+    if (session !== sessionGeneration) return;
     if (e instanceof ApiError && e.status === 401) {
       set({ phase: "login" });
       return;
@@ -1330,7 +1398,7 @@ export async function start() {
     set({ phase: "error", error: errText(e) });
     return;
   }
-  await loadBootstrap();
+  if (session === sessionGeneration) await loadBootstrap();
 }
 
 /** 效果图：模型在这一轮里给你的消息点了个赞（还在接着回），表情弹出来 */
@@ -1342,63 +1410,129 @@ function playReceiptDemo() {
 
 export async function login(password: string) {
   if (state.loggingIn) return;
+  const session = sessionGeneration;
   set({ loggingIn: true, error: null });
   try {
     await api.login(password);
   } catch (e) {
+    if (session !== sessionGeneration) return;
     set({
       loggingIn: false,
       error: e instanceof ApiError && e.status === 401 ? t("密码不正确") : t("登录失败：{error}", { error: errText(e) }),
     });
     return;
   }
+  if (session !== sessionGeneration) return;
   set({ loggingIn: false, phase: "loading" });
   await loadBootstrap();
 }
 
 export async function logout() {
+  const session = ++sessionGeneration;
+  ++bootstrapGeneration;
+  ++worklogRequest;
+  ++starsRequest;
+  ++knowledgeRequest;
+  ++collectionsVersion;
+  collectionsRequest = undefined;
+  settingsWrite = Promise.resolve();
+  ++rulesGeneration;
+  ++newTopicSeq;
+  ++scrollNonce;
+  cancelBootstrapRetries();
   stopEvents?.();
   stopEvents = null;
   lastReportedVisibility = null;
+  openedThisSession = false;
   emitConnection("down");
+  itemRequests.clear();
+  groupRequests.clear();
+  olderRequests.clear();
+  olderGroupRequests.clear();
+  itemEvents.clear();
+  groupEvents.clear();
+  profileRequests.clear();
+  groupProfileRequests.clear();
+  assistantTopicConfigRequests.clear();
+  for (const id of Object.keys(skillLoads)) delete skillLoads[id];
+  closedLivePages.clear();
+  recentDesktopNotices.clear();
+  clearFresh();
+  pendingDraftsToSave = new Map();
+  flushComposerDrafts();
+  transferring.clear();
+  const reset = initial(undefined, false);
+  set({ ...reset, panelRootTab: undefined, theme: state.theme, locale: state.locale });
   try {
     await api.logout();
   } catch {
     /* 后端没有退出接口时也要能把界面退回登录页 */
   }
-  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), homeAttachments: [], sharedInbox: null, assistantCreateOpen: false, groupArtifacts: {}, availableModels: [], scrollTarget: null });
+  if (session === sessionGeneration) set({ phase: "login" });
 }
 
-let groupRetry: ReturnType<typeof setTimeout> | undefined;
 /** 群列表不在 bootstrap 里，单独拉；手机从后台切回来时网络还没好，这一下常失败，失败了隔几秒再拉，不让群一直空着 */
-async function loadGroups() {
-  clearTimeout(groupRetry);
+async function loadGroups(generation: number) {
+  if (generation !== bootstrapGeneration) return;
+  if (groupRetry !== null) clearTimeout(groupRetry);
+  groupRetry = null;
   try {
     const groups = await api.groups();
+    if (generation !== bootstrapGeneration) return;
     // 打开页面、断线重连时，正在说话的成员以服务端为准（之后跟 group-activity 事件）
     set({ groups, groupActivity: Object.fromEntries(groups.flatMap((group) => group.activity ? [[group.id, group.activity]] : [])) });
   } catch (e) {
+    if (generation !== bootstrapGeneration) return;
     set({ notice: t("无法加载群：{error}，稍后自动重试", { error: errText(e) }) });
-    groupRetry = setTimeout(() => void loadGroups(), 5000);
+    groupRetry = setTimeout(() => void loadGroups(generation), 5000);
   }
 }
 
+function connectEvents(resuming: boolean) {
+  const connected = (resync: boolean) => {
+    const status = openedThisSession ? "reconnect" : "open";
+    openedThisSession = true;
+    set({ offline: null });
+    emitConnection(status);
+    reportVisibility({ force: true });
+    if (resync) void loadBootstrap(true);
+  };
+  stopEvents = api.events({
+    onEvent(event) {
+      if (desktopBridge()) void notifyDesktop(event).catch(() => {});
+      applyEvent(event);
+    },
+    onOpen: () => connected(resuming),
+    onReconnect: () => connected(true),
+    onDown(reason) {
+      set({ offline: reason });
+      if (connection !== "down") emitConnection("down");
+    },
+  }, CLIENT_ID);
+  watchVisibility();
+}
+
 async function loadBootstrap(reconnect = false) {
+  const generation = ++bootstrapGeneration;
+  const before = state.jobs;
+  cancelBootstrapRetries();
   try {
     const boot = await api.bootstrap();
+    if (generation !== bootstrapGeneration) return;
     const incoming = reconnect ? null : await consumeIncomingShare();
+    if (generation !== bootstrapGeneration) return;
     set({
       phase: "ready",
       error: null,
-      offline: null,
+      offline: reconnect && !liveConnected() ? state.offline : null,
       ...(incoming ? { sharedInbox: incoming } : {}),
       assistants: mergeAssistantSummaries(boot.assistants),
       assistantTopics: mergeAssistantTopicSummaries(boot.assistantTopics ?? []),
-      jobs: index(boot.jobs),
+      jobs: mergeJobSnapshot(before, boot.jobs, true),
       delegations: index(boot.delegations ?? []),
       routines: boot.routines,
       approvals: index(boot.approvals),
-      cards: {},
+      ...(reconnect ? {} : { cards: {} }),
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
@@ -1409,43 +1543,18 @@ async function loadBootstrap(reconnect = false) {
     // 新装还没定界面语言：存下现在显示的语言，服务端这时才按它建默认规则和敏捷团队
     if (!boot.settings.settings.general.locale) {
       // 默认内容是存下语言时才建的，建完重拉一遍，界面上的助手和群才是新建的那份
-      void saveSettings({ general: { locale: state.locale } }).then((saved) => { if (saved) void loadBootstrap(true); });
+      void saveSettings({ general: { locale: state.locale } }).then((saved) => { if (saved && generation === bootstrapGeneration) void loadBootstrap(true); });
     }
     applyLook(boot.settings.settings.general.theme, state.palette);
     localStorage.setItem(THEME_KEY, boot.settings.settings.general.theme);
-    if (!stopEvents) {
-      stopEvents = api.events(
-        {
-          onEvent: (event) => {
-            if (desktopBridge()) void notifyDesktop(event).catch(() => {});
-            applyEvent(event);
-          },
-          onOpen: () => {
-            emitConnection("open");
-            reportVisibility({ force: true });
-          },
-          onReconnect: () => {
-            set({ offline: null });
-            emitConnection("reconnect");
-            // 旧连接断开时服务端已把这页记成不可见，重连后强制再报一次，否则开着页面也会收到推送
-            reportVisibility({ force: true });
-            void loadBootstrap(true);
-          },
-          onDown: (reason) => {
-            set({ offline: reason });
-            emitConnection("down");
-          },
-        },
-        CLIENT_ID,
-      );
-      watchVisibility();
-    }
+    if (!stopEvents) connectEvents(false);
     void loadStars();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
         : (boot.assistants.find((a) => a.primary)?.id ?? boot.assistants[0]?.id ?? null);
-    await loadGroups();
+    await loadGroups(generation);
+    if (generation !== bootstrapGeneration) return;
     // 实时连接断了又连上：只补拉正看着的对话，不换页、不收右栏，正在打字的输入框和引用都留着
     if (reconnect) {
       if (state.gsel) {
@@ -1468,13 +1577,20 @@ async function loadBootstrap(reconnect = false) {
         await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || Boolean(MOCK && mockSceneUi?.mobile === "chat"));
       }
     }
+    if (generation !== bootstrapGeneration) return;
     if (state.page === "knowledge") void loadKnowledge();
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
     if (top?.kind === "jobs" && !state.worklog) void loadWorklog();
   } catch (e) {
-    set({ phase: "error", error: errText(e) });
+    if (generation !== bootstrapGeneration) return;
+    if (reconnect && state.phase === "ready") {
+      set({ offline: errText(e) });
+      bootstrapRetry = setTimeout(() => { if (generation === bootstrapGeneration) void loadBootstrap(true); }, 5000);
+    } else {
+      set({ phase: "error", error: errText(e) });
+    }
   }
 }
 
@@ -1634,7 +1750,7 @@ function applyEventState(ev: HobEvent) {
       break;
     }
     case "job":
-      set((s) => ({ jobs: { ...s.jobs, [ev.job.id]: ev.job } }));
+      set((s) => ({ jobs: { ...s.jobs, [ev.job.id]: latestJob(s.jobs[ev.job.id], ev.job) } }));
       // 任务刚结束：重新拉一份过程，拿到落盘的完整输出（实时事件里的输出截到了 4KB）
       if (endedStatus(ev.job.status) && state.panelStack.some((page) => page.kind === "job" && page.id === ev.job.id) && state.steps[ev.job.id]) {
         void loadTranscript(ev.job.id);
@@ -1701,12 +1817,13 @@ function applyEventState(ev: HobEvent) {
     case "group_removed":
       dropGroupPrefs(ev.id);
       set((s) => {
+        const { [`group:${ev.id}`]: _queued, ...pending } = s.pending;
         const groups = s.groups.filter((g) => g.id !== ev.id);
         const composerDrafts = updatedDrafts(s, EMPTY_COMPOSER, `group:${ev.id}`);
         const { [ev.id]: _removed, ...groupArtifacts } = s.groupArtifacts;
-        if (s.gsel !== ev.id) return { groups, composerDrafts, groupArtifacts, panelStack: s.panelStack.filter((p) => p.kind !== "artifact" || p.groupId !== ev.id) };
+        if (s.gsel !== ev.id) return { groups, composerDrafts, groupArtifacts, pending, panelStack: s.panelStack.filter((p) => p.kind !== "artifact" || p.groupId !== ev.id) };
         const primary = s.assistants.find((a) => a.primary)?.id ?? s.assistants[0]?.id ?? null;
-        return { groups, composerDrafts, groupArtifacts, gsel: null, sel: primary ?? s.sel, mobile: "list" as const, panelStack: [] };
+        return { groups, composerDrafts, groupArtifacts, pending, gsel: null, sel: primary ?? s.sel, mobile: "list" as const, panelStack: [] };
       });
       break;
     case "group-item": {
@@ -1877,6 +1994,7 @@ let lastReportedVisibility: { visible: boolean; target: string | null } | null =
 
 /** 页面在前台且聚焦正看着某个对话时才静默该对话推送（服务端根据这个决定）。状态未变不重复发；force 用于 SSE 重连补报。 */
 export function reportVisibility(opts?: { force?: boolean; visible?: boolean; keepalive?: boolean }): void {
+  if (state.phase !== "ready") return;
   const visible = opts?.visible ?? pageVisible();
   const target = activeTarget(state);
   const changed =
@@ -2115,7 +2233,7 @@ export async function groupQueueAction(groupId: string, action: "resume" | "disc
 }
 
 /** 群消息走自己的分页；发件箱和草稿按会话键分开存，群 id、助手主对话和助手话题不撞。 */
-export function pendingKeyOf(s: State): string | null {
+export function pendingKeyOf(s: Pick<State, "gsel" | "sel" | "tsel" | "newTopic">): string | null {
   if (s.gsel) return `group:${s.gsel}`;
   if (!s.sel) return null;
   if (s.newTopic) return `${s.sel}@new`;
@@ -2397,6 +2515,7 @@ export async function stopAssistantTopic(aid: string, tid: string) {
   }
 }
 
+let dataRequest = 0;
 const itemRequests = new Map<string, number>();
 const olderRequests = new Map<string, Promise<void>>();
 const itemEvents = new Map<string, HobEvent[]>();
@@ -2405,11 +2524,12 @@ const groupEvents = new Map<string, HobEvent[]>();
 
 async function loadItems(id: string, topicId?: string | null) {
   const key = assistantSessionKey(id, topicId);
-  const request = (itemRequests.get(key) ?? 0) + 1;
+  const request = ++dataRequest;
   itemRequests.set(key, request);
   olderRequests.delete(key);
   itemEvents.set(key, []);
   set((s) => ({ itemPages: { ...s.itemPages, [key]: { hasMore: false, loading: false, error: null } } }));
+  const before = state.jobs;
   const knownLive = new Set(Object.keys(state.livePages));
   try {
     const page = topicId ? await api.assistantTopicItems(id, topicId) : await api.items(id);
@@ -2427,7 +2547,7 @@ async function loadItems(id: string, topicId?: string | null) {
       items: { ...s.items, [key]: page.items },
       itemGen: { ...s.itemGen, [key]: (s.itemGen[key] ?? 0) + 1 },
       itemPages: { ...s.itemPages, [key]: { hasMore: page.hasMore, loading: false, error: null } },
-      jobs: mergePage(s.jobs, page.jobs),
+      jobs: mergeJobSnapshot(before, page.jobs ?? []),
       approvals: mergePage(s.approvals, page.approvals),
       drafts: mergePage(s.drafts, page.drafts),
       cards: mergePage(s.cards, page.cards ?? []),
@@ -2481,7 +2601,8 @@ const olderGroupRequests = new Map<string, Promise<void>>();
 
 /** 打开一个群：拉最新一页时间线，卡片要用的任务、提问一起收下来。 */
 async function loadGroupItems(id: string) {
-  const request = (groupRequests.get(id) ?? 0) + 1;
+  const before = state.jobs;
+  const request = ++dataRequest;
   groupRequests.set(id, request);
   olderGroupRequests.delete(id);
   groupEvents.set(id, []);
@@ -2496,7 +2617,7 @@ async function loadGroupItems(id: string) {
       groupItems: { ...s.groupItems, [id]: page.items },
       groupGen: { ...s.groupGen, [id]: (s.groupGen[id] ?? 0) + 1 },
       groupPages: { ...s.groupPages, [id]: { hasMore: page.hasMore, loading: false, error: null } },
-      jobs: mergePage(s.jobs, page.jobs),
+      jobs: mergeJobSnapshot(before, page.jobs ?? []),
       approvals: mergePage(s.approvals, page.approvals),
       cards: mergePage(s.cards, page.cards ?? []),
     }));
@@ -2539,12 +2660,18 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> { 
   return work;
 }
 
+const profileRequests = new Map<string, number>();
 export async function loadProfile(id: string) {
+  const request = ++dataRequest;
+  profileRequests.set(id, request);
   try {
     const p = await api.profile(id);
+    if (profileRequests.get(id) !== request) return;
     set((s) => ({ profiles: { ...s.profiles, [id]: p } }));
   } catch (e) {
-    set({ notice: t("无法加载档案：{error}", { error: errText(e) }) });
+    if (profileRequests.get(id) === request) set({ notice: t("无法加载档案：{error}", { error: errText(e) }) });
+  } finally {
+    if (profileRequests.get(id) === request) profileRequests.delete(id);
   }
 }
 
@@ -2629,9 +2756,41 @@ export async function rewindConversation(conversation: ConversationRef, beforeIt
 
 /* ---------------- 附件和发件箱 ---------------- */
 
-const uploadFiles = new Map<string, File>(); // 附件 id → 选中的文件（失败了重传用）
-const uploads = new Map<string, Promise<string>>(); // 附件 id → 正在传 / 传好的服务器路径
-const previews = new Map<string, string>(); // 图片的本地地址：占位路径和传好后的真路径都指向它，换过去不闪
+interface Upload {
+  file?: File;
+  promise?: Promise<string>;
+  path?: string;
+}
+const uploads = new Map<string, Upload>();
+const previews = new Map<string, string>();
+// Home navigation can be awaiting history while the upload is already complete.
+const transferring = new Set<Attachment>();
+
+function collectUploads() {
+  if (!uploads.size && !previews.size) return;
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  function retain(att: Attachment) {
+    ids.add(att.id);
+    paths.add(localPath(att));
+    const path = att.path ?? uploads.get(att.id)?.path;
+    if (path) paths.add(path);
+  }
+  transferring.forEach(retain);
+  state.homeAttachments.forEach(retain);
+  for (const draft of state.composerDrafts.values()) draft.attachments.forEach(retain);
+  for (const list of Object.values(state.pending)) for (const p of list) p.attachments.forEach(retain);
+  if (state.viewer) paths.add(state.viewer.path);
+  for (const id of uploads.keys()) if (!ids.has(id)) uploads.delete(id);
+  const released = new Set<string>();
+  for (const [path, url] of previews) {
+    if (paths.has(path)) continue;
+    previews.delete(path);
+    released.add(url);
+  }
+  for (const url of previews.values()) released.delete(url);
+  for (const url of released) if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+}
 
 /** 图片显示用的地址：自己刚发的图用本地那份（不等下载），别的走服务器。 */
 export function photoUrl(path: string): string {
@@ -2662,32 +2821,38 @@ function patchAttachment(key: string, id: string, patch: Partial<Attachment>) {
 
 type UploadTarget = { assistantId: string } | { groupId: string };
 
-function startUpload(att: Attachment, target: UploadTarget, key: string): Promise<string> {
-  const file = uploadFiles.get(att.id)!;
-  const job = api.upload(file, target).then(
-    (path) => {
+function uploadPath(att: Attachment, target: UploadTarget, key: string): Promise<string> {
+  const upload = uploads.get(att.id);
+  const path = att.path ?? upload?.path;
+  if (path) return Promise.resolve(path);
+  if (upload?.promise) return upload.promise;
+  if (!upload?.file) return Promise.reject(new Error(t("文件不存在")));
+  upload.promise = api.upload(upload.file, target).then((path) => {
+    if (uploads.get(att.id) === upload) {
+      upload.path = path;
+      delete upload.file;
+      delete upload.promise;
       const preview = previews.get(localPath(att));
-      if (preview) previews.set(path, preview);
+      if (preview && !previews.has(path)) previews.set(path, preview);
       patchAttachment(key, att.id, { status: "done", path });
-      return path;
-    },
-    (e: unknown) => {
-      uploads.delete(att.id);
+    }
+    return path;
+  }, (error: unknown) => {
+    if (uploads.get(att.id) === upload) {
+      delete upload.promise;
       patchAttachment(key, att.id, { status: "failed" });
-      throw e;
-    },
-  );
-  job.catch(() => {}); // 失败在发送时再报，这里只防未处理的 rejection
-  uploads.set(att.id, job);
-  return job;
+    }
+    throw error;
+  });
+  return upload.promise;
 }
 
 function createAttachments(files: FileList | File[], target: UploadTarget, key: string): Attachment[] {
   return Array.from(files, (file) => {
     const att: Attachment = { id: `att-${Math.random().toString(36).slice(2, 10)}`, name: file.name, status: "uploading" };
-    uploadFiles.set(att.id, file);
+    uploads.set(att.id, { file });
     if (isImagePath(file.name)) previews.set(localPath(att), URL.createObjectURL(file));
-    void startUpload(att, target, key);
+    void uploadPath(att, target, key).catch(() => {});
     return att;
   });
 }
@@ -2703,6 +2868,7 @@ export function attach(files: FileList | File[]) {
 
 export function removeAttachment(id: string) {
   set((s) => ({ composerDrafts: updatedDrafts(s, { attachments: composerDraft(s).attachments.filter((a) => a.id !== id) }) }));
+  collectUploads();
 }
 
 function primaryAssistant() {
@@ -2726,10 +2892,17 @@ export async function sendFromHome(text: string, files?: File[]) {
   const attachments = files ? createAttachments(files, { assistantId: primary.id }, primary.id) : state.homeAttachments;
   const body = text.trim();
   if (!body && !attachments.length) return;
-  if (!files) set({ homeAttachments: [] });
-  if (state.page !== "main") goHome();
-  await openAssistantMain(primary.id);
-  await enqueueMessage(primary.id, null, null, body, { ...EMPTY_COMPOSER, attachments }, false);
+  const session = sessionGeneration;
+  attachments.forEach((att) => transferring.add(att));
+  try {
+    if (!files) set({ homeAttachments: [] });
+    if (state.page !== "main") goHome();
+    await openAssistantMain(primary.id);
+    if (session === sessionGeneration) return enqueueMessage(primary.id, null, null, body, { ...EMPTY_COMPOSER, attachments }, false);
+  } finally {
+    attachments.forEach((att) => transferring.delete(att));
+    collectUploads();
+  }
 }
 
 export function dismissAwayDigest(at = new Date().toISOString()) {
@@ -2745,7 +2918,7 @@ export function clearSharedInbox() {
 async function uploadedPaths(p: PendingMessage): Promise<string[]> {
   const target = p.group ? { groupId: p.to } : { assistantId: p.to };
   const key = p.group ? `group:${p.to}` : assistantSessionKey(p.to, p.topicId);
-  return Promise.all(p.attachments.map((a) => uploads.get(a.id) ?? startUpload(a, target, key)));
+  return Promise.all(p.attachments.map((a) => uploadPath(a, target, key)));
 }
 
 function setPending(key: string, localId: string, patch: Partial<PendingMessage> | null) {
@@ -2757,14 +2930,17 @@ function setPending(key: string, localId: string, patch: Partial<PendingMessage>
 }
 
 async function deliver(p: PendingMessage) {
+  const session = sessionGeneration;
   const key = p.group ? `group:${p.to}` : assistantSessionKey(p.to, p.topicId);
   setPending(key, p.localId, { status: "sending", error: undefined });
   try {
     const files = await uploadedPaths(p);
+    if (session !== sessionGeneration) return;
     const body = { clientMessageId: p.localId, text: p.text, quote: p.quote, files: files.length ? files : undefined };
     // 服务端那条顶替待发的这条：不再播入场动画（已经在屏幕上了）
     if (p.group) {
       const sent = await api.sendGroupMessage(p.to, body);
+      if (session !== sessionGeneration) return;
       set((s) => ({
         pending: { ...s.pending, [key]: (s.pending[key] ?? []).filter((x) => x.localId !== p.localId) },
         groupItems: { ...s.groupItems, [p.to]: mergeItems(s.groupItems[p.to] ?? [], sent.item) as GroupItem[] },
@@ -2774,25 +2950,28 @@ async function deliver(p: PendingMessage) {
     const sent = p.topicId
       ? await api.sendAssistantTopicMessage(p.to, p.topicId, body)
       : await api.sendMessage(p.to, body);
+    if (session !== sessionGeneration) return;
     set((s) => ({
       pending: { ...s.pending, [key]: (s.pending[key] ?? []).filter((x) => x.localId !== p.localId) },
       items: { ...s.items, [key]: mergeItems(s.items[key] ?? [], sent.item) },
     }));
   } catch (e) {
-    setPending(key, p.localId, { status: "failed", error: errText(e) });
+    if (session === sessionGeneration && pendingOf(state, key, p.localId)) setPending(key, p.localId, { status: "failed", error: errText(e) });
   }
 }
 
 /** 空白新话题页发送第一条消息：调用 POST /api/assistants/:id/topics 建好并切进话题。 */
 async function sendNewAssistantTopic(aid: string, meta: { title: string; cwd: string }, text: string, draft: ComposerDraft) {
   if (state.newTopicBusy) return;
+  const session = sessionGeneration;
   const startedSeq = newTopicSeq;
   const draftKey = `${aid}@new`;
   set({ newTopicBusy: true, newTopicError: null });
   try {
     const files = draft.attachments.length
-      ? await Promise.all(draft.attachments.map((a) => uploads.get(a.id) ?? startUpload(a, { assistantId: aid }, draftKey)))
+      ? await Promise.all(draft.attachments.map((a) => uploadPath(a, { assistantId: aid }, draftKey)))
       : [];
+    if (session !== sessionGeneration) return;
     const title = meta.title.trim();
     const cwd = meta.cwd.trim();
     const created = await api.createAssistantTopic(aid, {
@@ -2802,6 +2981,7 @@ async function sendNewAssistantTopic(aid: string, meta: { title: string; cwd: st
       ...(draft.quote ? { quote: draft.quote } : {}),
       ...(files.length ? { files } : {}),
     });
+    if (session !== sessionGeneration) return;
     const tid = created.topic.id;
     const key = assistantSessionKey(aid, tid);
     set((s) => {
@@ -2819,7 +2999,9 @@ async function sendNewAssistantTopic(aid: string, meta: { title: string; cwd: st
         itemPages: { ...s.itemPages, [key]: s.itemPages[key] ?? { hasMore: false, loading: false, error: null } },
       };
     });
+    collectUploads();
   } catch (e) {
+    if (session !== sessionGeneration) return;
     const msg = errText(e);
     set((s) => {
       const sameDraft = s.sel === aid && s.gsel === null && s.newTopic !== null && newTopicSeq === startedSeq;
@@ -2857,7 +3039,10 @@ async function enqueueMessage(to: string, groupId: string | null, topicId: strin
     at: new Date().toISOString(),
     text,
     ...(draft.quote ? { quote: draft.quote } : {}),
-    attachments: draft.attachments,
+    attachments: draft.attachments.map((att) => {
+      const path = uploads.get(att.id)?.path;
+      return path && !att.path ? { ...att, path, status: "done" } : att;
+    }),
     status: "sending",
   };
   markFresh([p.localId]);
@@ -2916,7 +3101,7 @@ export function groupChatItems(s: State, groupId: string | null): GroupItem[] {
   return pending.length ? [...items, ...pending.map((p) => ({ ...pendingItem(p), speaker: "user" }) as GroupItem)] : items;
 }
 
-export function pendingOf(s: State, key: string | null, localId: string): PendingMessage | undefined {
+export function pendingOf(s: Pick<State, "pending">, key: string | null, localId: string): PendingMessage | undefined {
   return key ? s.pending[key]?.find((p) => p.localId === localId) : undefined;
 }
 
@@ -3109,6 +3294,15 @@ async function jumpToConversationTarget(options: {
   }
 }
 
+export async function openDesktopTarget(target: NotificationTarget) {
+  if (state.page !== "main") goHome();
+  if (target.kind === "approval") return jumpToApproval(target.id);
+  if (target.kind === "group") return selectGroup(target.id);
+  if (target.jobId) return jumpToJob(target.id, target.jobId);
+  if (target.topicId) return openAssistantTopic(target.id, target.topicId);
+  return openAssistantMain(target.id);
+}
+
 export async function jumpToApproval(approvalId: string) {
   const approval = state.approvals[approvalId];
   if (!approval) return;
@@ -3185,6 +3379,35 @@ export async function replyJob(jobId: string, text: string): Promise<boolean> {
   }
 }
 
+export async function resumeJob(jobId: string, text?: string): Promise<boolean> {
+  const session = sessionGeneration, before = state.jobs;
+  try {
+    const res = await api.resumeJob(jobId, text);
+    if (session !== sessionGeneration) return false;
+    set({ jobs: mergeJobSnapshot(before, [res.job]) });
+    return true;
+  } catch (e) {
+    if (session === sessionGeneration) set({ notice: t("续做失败：{error}", { error: errText(e) }) });
+    return false;
+  }
+}
+
+export async function cleanupJobWorktree(jobId: string, force = false): Promise<{ ok: boolean; dirty?: boolean; error?: string }> {
+  const session = sessionGeneration, before = state.jobs;
+  try {
+    const res = await api.cleanupJobWorktree(jobId, force);
+    if (session !== sessionGeneration) return { ok: false };
+    set({ jobs: mergeJobSnapshot(before, [res.job]), notice: t("已清理任务工作树") });
+    return { ok: true };
+  } catch (e) {
+    if (session !== sessionGeneration) return { ok: false };
+    const dirty = e instanceof ApiError && e.status === 409;
+    const error = errText(e);
+    if (!dirty) set({ notice: t("清理工作树失败：{error}", { error }) });
+    return { ok: false, dirty, error };
+  }
+}
+
 export async function stopJob(jobId: string) {
   try {
     await api.stopJob(jobId);
@@ -3199,7 +3422,7 @@ function refreshGroupProfiles(assistantId?: string) {
 }
 
 export async function loadGroupProfile(id: string) {
-  const request = (groupProfileRequests.get(id) ?? 0) + 1;
+  const request = ++dataRequest;
   groupProfileRequests.set(id, request);
   try { const value = await api.groupProfile(id); if (groupProfileRequests.get(id) === request) set((s) => ({ groupProfiles: { ...s.groupProfiles, [id]: { value } } })); }
   catch (e) { if (groupProfileRequests.get(id) === request) set((s) => ({ groupProfiles: { ...s.groupProfiles, [id]: { error: errText(e) } } })); }
@@ -3215,7 +3438,7 @@ function refreshAssistantTopicConfigs(assistantId: string) {
 
 export async function loadAssistantTopicConfig(assistantId: string, topicId: string) {
   const key = assistantSessionKey(assistantId, topicId);
-  const request = (assistantTopicConfigRequests.get(key) ?? 0) + 1;
+  const request = ++dataRequest;
   assistantTopicConfigRequests.set(key, request);
   try {
     const value = await api.assistantTopicConfig(assistantId, topicId);
@@ -3235,7 +3458,7 @@ export async function patchAssistantTopicConfig(
   patch: { models?: { conversation?: ModelPick | null; work?: ModelPick | null } },
 ): Promise<string | null> {
   const key = assistantSessionKey(assistantId, topicId);
-  const request = (assistantTopicConfigRequests.get(key) ?? 0) + 1;
+  const request = ++dataRequest;
   assistantTopicConfigRequests.set(key, request);
   try {
     const value = await api.patchAssistantTopicConfig(assistantId, topicId, patch);
@@ -3319,7 +3542,7 @@ export async function deleteGroupArtifact(groupId: string, name: string): Promis
 
 const skillLoads: Record<string, number> = {};
 export async function loadAssistantSkills(id: string) {
-  const generation = skillLoads[id] = (skillLoads[id] ?? 0) + 1;
+  const generation = skillLoads[id] = ++dataRequest;
   set((s) => ({ assistantSkills: { ...s.assistantSkills, [id]: { skills: s.assistantSkills[id]?.skills ?? [], loaded: s.assistantSkills[id]?.loaded ?? false, loading: true, error: null } } }));
   try {
     const skills = state.groups.some((group) => group.id === id) ? await api.groupSkills(id) : await api.assistantSkills(id);
@@ -3666,14 +3889,16 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 
 /** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。 */
 export async function loadTranscript(jobId: string) {
+  const session = sessionGeneration, before = state.jobs;
   try {
     const { job, steps } = await api.transcript(jobId);
+    if (session !== sessionGeneration) return;
     set((s) => ({
-      jobs: { ...s.jobs, [job.id]: job },
+      jobs: mergeJobSnapshot(before, [job]),
       steps: { ...s.steps, [job.id]: s.steps[job.id] ? mergeSteps(s.steps[job.id], steps) : steps },
     }));
   } catch (e) {
-    set({ notice: t("无法加载任务过程：{error}", { error: errText(e) }) });
+    if (session === sessionGeneration) set({ notice: t("无法加载任务过程：{error}", { error: errText(e) }) });
   }
 }
 
@@ -3703,6 +3928,7 @@ export function closePanelPages() {
 let worklogRequest = 0;
 
 export async function loadWorklog(filter: { assistantId?: string | null; status?: JobStatus | null } = {}) {
+  const before = state.jobs;
   const request = ++worklogRequest;
   const assistantId = filter.assistantId ?? null;
   const status = filter.status ?? null;
@@ -3713,7 +3939,7 @@ export async function loadWorklog(filter: { assistantId?: string | null; status?
       ...(status ? { status } : {}),
       limit: 30,
     });
-    if (request === worklogRequest) applyJobsPage(page, assistantId, status);
+    if (request === worklogRequest) applyJobsPage(before, page, assistantId, status);
   } catch (e) {
     if (request === worklogRequest) set({ worklog: null, notice: t("无法加载任务记录：{error}", { error: errText(e) }) });
   }
@@ -3723,6 +3949,7 @@ export async function loadWorklog(filter: { assistantId?: string | null; status?
 export async function moreWorklog() {
   const log = state.worklog;
   if (!log || !log.hasMore || log.loading) return;
+  const before = state.jobs;
   const request = worklogRequest;
   const last = log.jobs[log.jobs.length - 1];
   set({ worklog: { ...log, loading: true } });
@@ -3733,20 +3960,20 @@ export async function moreWorklog() {
       ...(last ? { before: last.id } : {}),
       limit: 30,
     });
-    if (request === worklogRequest) applyJobsPage(page, log.assistantId, log.status);
+    if (request === worklogRequest) applyJobsPage(before, page, log.assistantId, log.status);
   } catch (e) {
     if (request === worklogRequest) set((s) => ({ worklog: s.worklog ? { ...s.worklog, loading: false } : null, notice: t("无法加载更多：{error}", { error: errText(e) }) }));
   }
 }
 
 /** 翻页结果接到列表后面（第一页直接替换），并把任务合并进 jobs 里好吃实时更新。 */
-function applyJobsPage(page: JobsPage, assistantId: string | null, status: JobStatus | null) {
+function applyJobsPage(before: Record<string, Job>, page: JobsPage, assistantId: string | null, status: JobStatus | null) {
   set((s) => {
     const known = new Set((s.worklog?.jobs ?? []).map((job) => job.id));
     const jobs = s.worklog && s.worklog.assistantId === assistantId && s.worklog.status === status ? [...s.worklog.jobs, ...page.jobs.filter((job) => !known.has(job.id))] : page.jobs;
     return {
       worklog: { jobs, assistantId, status, hasMore: page.hasMore, loading: false },
-      jobs: { ...s.jobs, ...index(page.jobs) },
+      jobs: mergeJobSnapshot(before, page.jobs),
     };
   });
 }
@@ -3781,8 +4008,10 @@ export function newAssistant() {
 }
 
 export async function jumpToJob(assistantOrJobId: string, requestedJobId?: string) {
+  const session = sessionGeneration;
   const jobId = requestedJobId ?? assistantOrJobId;
   if (!state.jobs[jobId]) await loadTranscript(jobId);
+  if (session !== sessionGeneration) return;
   const job = state.jobs[jobId];
   if (!job) return;
   const approval = Object.values(state.approvals).find((item) => item.status === "pending" && item.jobId === jobId);
@@ -3791,7 +4020,9 @@ export async function jumpToJob(assistantOrJobId: string, requestedJobId?: strin
     return;
   }
   if (job.groupId && state.groups.some((group) => group.id === job.groupId)) await selectGroup(job.groupId, true, true, true);
-  else if (state.assistants.some((assistant) => assistant.id === assistantOrJobId)) await select(assistantOrJobId, true, true);
+  else if (job.topicId) await openAssistantTopic(job.assistantId, job.topicId, true, true);
+  else if (state.assistants.some((assistant) => assistant.id === assistantOrJobId)) await select(assistantOrJobId, true, true, true);
+  if (session !== sessionGeneration) return;
   openJob(jobId, undefined, false, approval?.id);
 }
 
@@ -3824,6 +4055,7 @@ export function openSidebarPage(kind: "routines" | "skills" | "knowledge" | "rul
 }
 
 async function loadSidebarPage(kind: "sidebarJobs" | "sidebarFiles", assistantId: string, more: boolean, topicId?: string) {
+  const session = sessionGeneration;
   const key = topicId ? assistantSessionKey(assistantId, topicId) : assistantId;
   const empty = { items: [], loaded: false, loading: false, loadingMore: false, hasMore: false, error: null };
   const previous = state[kind][key] ?? empty;
@@ -3838,6 +4070,7 @@ async function loadSidebarPage(kind: "sidebarJobs" | "sidebarFiles", assistantId
     const page = kind === "sidebarJobs"
       ? await api.jobs({ ...scope, before, limit: 20 }).then((p) => ({ items: p.jobs, hasMore: p.hasMore }))
       : await api.knowledge({ origin: "output", ...scope, before, limit: 30 }).then((p) => ({ items: p.entries, hasMore: p.hasMore }));
+    if (session !== sessionGeneration) return;
     const combined = more ? [...previous.items, ...page.items] : [...page.items, ...previous.items];
     const seen = new Set<string>();
     const items = combined.filter((item) => !seen.has(item.id) && !!seen.add(item.id));
@@ -3846,6 +4079,7 @@ async function loadSidebarPage(kind: "sidebarJobs" | "sidebarFiles", assistantId
     const hasMore = more || !previous.loaded ? page.hasMore : previous.hasMore || page.hasMore;
     set((s) => ({ [kind]: { ...s[kind], [key]: { items, loaded: true, loading: false, loadingMore: false, hasMore, error: null, cursor } } }));
   } catch (e) {
+    if (session !== sessionGeneration) return;
     set((s) => ({ [kind]: { ...s[kind], [key]: { ...previous, loading: false, loadingMore: false, failedMore: more, error: errText(e) } } }));
   }
 }
@@ -3862,19 +4096,21 @@ function invalidateKnowledge() {
 let collectionsVersion = 0;
 let collectionsRequest: Promise<void> | undefined;
 export async function loadSidebarCollections(): Promise<void> {
+  const session = sessionGeneration;
   if (state.knowledge.collectionsLoaded) return;
   if (collectionsRequest) {
     await collectionsRequest;
-    if (!state.knowledge.collectionsLoaded) return loadSidebarCollections();
+    if (session === sessionGeneration && !state.knowledge.collectionsLoaded) return loadSidebarCollections();
     return;
   }
   const version = collectionsVersion;
-  collectionsRequest = (async () => {
+  const request = (async () => {
     const page = await api.knowledge({ limit: 1 });
     if (version === collectionsVersion) set((s) => ({ knowledge: { ...s.knowledge, collections: page.collections, collectionsLoaded: true } }));
   })();
-  try { await collectionsRequest; } finally { collectionsRequest = undefined; }
-  if (!state.knowledge.collectionsLoaded) await loadSidebarCollections();
+  collectionsRequest = request;
+  try { await request; } finally { if (collectionsRequest === request) collectionsRequest = undefined; }
+  if (session === sessionGeneration && !state.knowledge.collectionsLoaded) await loadSidebarCollections();
 }
 
 /** 助手头像 / 助手行上的右键（桌面）或长按（手机）菜单。 */
@@ -3947,9 +4183,15 @@ export async function saveToKnowledge(collection: string, files: File[]): Promis
     return { ok: false, error: errText(error) };
   }
 }
+let starsRequest = 0;
 export async function loadStars() {
-  try { const { stars } = await api.stars(); set({ stars, starsError: null }); }
-  catch (error) { set({ starsError: errText(error) }); }
+  const request = ++starsRequest;
+  try {
+    const { stars } = await api.stars();
+    if (request === starsRequest) set({ stars, starsError: null });
+  } catch (error) {
+    if (request === starsRequest) set({ starsError: errText(error) });
+  }
 }
 
 export async function toggleStar(conversation: ConversationRef, itemId: string) {
@@ -4068,10 +4310,12 @@ export function showNowWide() {
 
 export function collapsePanel() {
   closePanelPages();
+  saveUi({ panelCollapsed: true });
   set({ collapsed: true, nowWide: false, sheet: false });
 }
 
 export function expandPanel() {
+  saveUi({ panelCollapsed: false });
   set({ collapsed: false, panelStack: [] });
 }
 

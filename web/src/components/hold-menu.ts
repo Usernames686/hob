@@ -26,7 +26,7 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
 } {
   const timer = useRef<number | null>(null);
   const from = useRef<{ x: number; y: number } | null>(null);
-  const held = useRef(false);
+  const heldUntil = useRef(0);
   const openRef = useRef(onOpen);
   openRef.current = onOpen;
 
@@ -51,15 +51,13 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
     onPointerDown(e) {
       if (!enabled || e.pointerType !== "touch") return;
       stop();
-      held.current = false;
+      heldUntil.current = 0;
       from.current = { x: e.clientX, y: e.clientY };
       timer.current = window.setTimeout(() => {
         timer.current = null;
         const p = from.current;
         if (!p) return;
-        held.current = true;
-        // 有的浏览器长按不补 click，过了这段时间就别再拦点击了
-        window.setTimeout(() => (held.current = false), 1000);
+        heldUntil.current = performance.now() + 1000;
         openRef.current(p.x, p.y);
       }, HOLD_MS);
     },
@@ -75,8 +73,8 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
   return {
     handlers,
     takeHeld() {
-      if (!held.current) return false;
-      held.current = false;
+      if (performance.now() >= heldUntil.current) return false;
+      heldUntil.current = 0;
       return true;
     },
   };

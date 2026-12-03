@@ -73,6 +73,7 @@
     "@types/web-push": "^3.6.4",
     "@types/ws": "^8.5.0",
     "@vitejs/plugin-react": "^4.3.0",
+    "@xmldom/xmldom": "0.8.15",
     "smtp-server": "^3.21.7",
     "typescript": "^5.6.0",
     "vite": "^6.0.0",

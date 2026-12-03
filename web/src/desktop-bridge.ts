@@ -2,13 +2,27 @@ import type { Theme } from "../../shared/types.ts";
 
 export type NotificationTarget =
   | { kind: "approval"; id: string }
-  | { kind: "assistant"; id: string; topicId?: string }
+  | { kind: "assistant"; id: string; topicId?: string; jobId?: string }
   | { kind: "group"; id: string };
+
+export const SHORTCUT_UNAVAILABLE = "HOB_SHORTCUT_UNAVAILABLE";
 
 export interface DesktopPrefs {
   onboardingDone: boolean;
   openAtLogin: boolean;
   closeToTray: boolean;
+  /** Electron accelerator. An empty string disables the shortcut. */
+  globalShortcut: string;
+  /** Runtime status if the OS rejected the saved accelerator at startup. */
+  globalShortcutUnavailable?: boolean;
+}
+
+export interface DesktopTrayStatus {
+  runningJobs: number;
+  pendingApprovals: number;
+  unreadCount: number;
+  approvals?: Array<{ id: string; title: string; assistantName: string }>;
+  jobs?: Array<{ id: string; title: string; assistantId: string }>;
 }
 
 export interface DesktopEnvironment {
@@ -57,6 +71,9 @@ export interface HobDesktop extends BaseDesktop {
   getPrefs(): Promise<DesktopPrefs>;
   onPrefsChanged(callback: (prefs: DesktopPrefs) => void): () => void;
   setPrefs(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
+  updateTrayStatus(status: DesktopTrayStatus): Promise<void>;
+  onQuickFocus(callback: () => void): () => void;
+  onSystemResume(callback: () => void): () => void;
   moveToApplications(): Promise<{ ok: boolean; error?: string }>;
   openSystemPrivacy(pane: "all-files" | "notifications"): Promise<void>;
   sendTestNotification(): Promise<{ ok: boolean; error?: string }>;
@@ -84,3 +101,4 @@ function withMethods<K extends keyof HobDesktop>(...keys: K[]) {
 
 export const desktopPrefsBridge = () => withMethods("getEnvironment", "getPrefs", "setPrefs", "moveToApplications", "openSystemPrivacy", "sendTestNotification");
 export const desktopUpdateBridge = () => withMethods("getUpdateState", "onUpdateState", "checkForUpdates", "downloadUpdate", "cancelUpdateDownload", "installUpdate");
+export const desktopTrayBridge = () => withMethods("updateTrayStatus");

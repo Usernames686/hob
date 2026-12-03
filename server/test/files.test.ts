@@ -28,12 +28,15 @@ async function appWithCookie(runtime: HobRuntime, home: string) {
 describe("GET /api/files 的安全规则", () => {
   it("符号链接指出 HOB_HOME 的 → 403，目录里的正常文件照常", async () => {
     const hob = makeHob();
+    const outsideDir = mkdtempSync(join(tmpdir(), "hob-outside-"));
     try {
       const { app, cookie } = await appWithCookie(hob.runtime, hob.home);
       const work = join(hob.home, "assistants", "hob", "jobs", "t-aaaa", "work");
       mkdirSync(work, { recursive: true });
+      const outsideFile = join(outsideDir, "secret.txt");
+      writeFileSync(outsideFile, "outside");
       // 指向数据目录外的链接：解开 realpath 后不在 HOB_HOME 里
-      symlinkSync(join(tmpdir(), "..", "etc", "hostname"), join(work, "escape"));
+      symlinkSync(outsideFile, join(work, "escape"));
       const outside = await app.request(`/api/files?path=${encodeURIComponent(join(work, "escape"))}`, { headers: { cookie } });
       expect(outside.status).toBe(403);
 
@@ -42,6 +45,7 @@ describe("GET /api/files 的安全规则", () => {
       expect(inside.status).toBe(200);
       expect(await inside.text()).toBe("正常");
     } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
       hob.close();
     }
   });

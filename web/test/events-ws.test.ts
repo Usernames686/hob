@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { DesktopScreen, HobEvent } from "../../shared/types.ts";
+import type { DesktopScreen, HobEvent, Job } from "../../shared/types.ts";
 import type { DesktopScreensSnapshot } from "../src/desktop-screens.ts";
 import { t } from "../../shared/i18n.ts";
 
@@ -355,6 +355,121 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
 
     for (const unsub of unsubs) unsub();
     await store.logout();
+  });
+
+  it("resumes the transport immediately and retries a failed wake snapshot with the conversation intact", async () => {
+    vi.useFakeTimers();
+    const { bootstrap } = mockStoreApi();
+    const statuses: string[] = [];
+    const unsubscribe = store.subscribeConnection((status) => statuses.push(status));
+    try {
+      await store.login("pw");
+      FakeWebSocket.instances[0].open();
+      await store.select("a-fjl7");
+      store.setText("unfinished");
+      bootstrap.mockRejectedValueOnce(new Error("network waking up"));
+      store.reconnectOnResume();
+      expect(FakeWebSocket.instances[0].readyState).toBe(FakeWebSocket.CLOSED);
+      expect(store.getState().offline).toBeTruthy();
+      FakeWebSocket.instances[1].open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses).toEqual(["open", "down", "reconnect"]);
+      expect(store.getState()).toMatchObject({ phase: "ready", offline: "network waking up", sel: "a-fjl7" });
+      expect(store.composerDraft(store.getState()).text).toBe("unfinished");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(bootstrap).toHaveBeenCalledTimes(3);
+      expect(store.getState()).toMatchObject({ phase: "ready", offline: null });
+      expect(store.liveConnected()).toBe(true);
+    } finally { unsubscribe(); await store.logout(); }
+  });
+
+  it("prefers a live terminal job over late resume and wake snapshots and keeps jobs first seen during the snapshot", async () => {
+    const { bootstrap } = mockStoreApi();
+    const failed: Job = { id: "resumed", title: "test", instruction: "test", assistantId: "a-fjl7", status: "failed",
+      createdAt: "2026-01-01", activity: [], stats: { reads: 0, commands: 0, edits: 0 } };
+    await store.login("pw");
+    FakeWebSocket.instances[0].open();
+    try {
+      const boot = await bootstrap.mock.results[0].value;
+      const wake = Promise.withResolvers<typeof boot>();
+      const http = Promise.withResolvers<{ job: Job }>();
+      vi.spyOn(apiMod.realApi, "resumeJob").mockReturnValue(http.promise);
+      FakeWebSocket.instances[0].receive(JSON.stringify({ type: "job", job: failed }));
+      const resuming = store.resumeJob(failed.id);
+      bootstrap.mockReturnValueOnce(wake.promise);
+      store.reconnectOnResume();
+      const socket = FakeWebSocket.instances.at(-1)!;
+      socket.open();
+      const running: Job = { ...failed, status: "running", rounds: [{ status: "failed" }] };
+      const done: Job = { ...running, status: "done", summary: "finished" };
+      socket.receive(JSON.stringify({ type: "job", job: done }));
+      socket.receive(JSON.stringify({ type: "job", job: { ...done, id: "new" } }));
+      wake.resolve({ ...boot, jobs: [running], assistants: boot.assistants.map(a => ({ ...a, name: "awake" })) });
+      await vi.waitFor(() => expect(store.getState().assistants[0].name).toBe("awake"));
+      expect(store.getState().jobs.resumed).toEqual(done);
+      expect(store.getState().jobs.new.status).toBe("done");
+      http.resolve({ job: running });
+      expect(await resuming).toBe(true);
+      expect(store.getState().jobs.resumed).toEqual(done);
+      socket.receive(JSON.stringify({ type: "job", job: failed }));
+      socket.receive(JSON.stringify({ type: "job", job: running }));
+      expect(store.getState().jobs.resumed).toEqual(done);
+      const nextRound = { ...running, status: "queued", rounds: [...running.rounds!, { status: "done" }] };
+      socket.receive(JSON.stringify({ type: "job", job: nextRound }));
+      expect(store.getState().jobs.resumed).toEqual(nextRound);
+      const tree = { branch: "hob/resumed", repoRoot: "/repo", path: "/tree" };
+      const legacy = { ...done, worktree: tree, files: ["/tree/result"] };
+      const cleaned = { ...legacy, worktree: { ...tree, cleanedUp: true }, files: ["/outputs/result"] };
+      socket.receive(JSON.stringify({ type: "job", job: { ...cleaned, id: "archived" } }));
+      socket.receive(JSON.stringify({ type: "job", job: { ...legacy, id: "archived" } }));
+      expect(store.getState().jobs.archived.files).toEqual(cleaned.files);
+    } finally { await store.logout(); }
+  });
+
+  it.each(["resolve", "reject"])("ignores old job mutations after logout and a new login (%s)", async outcome => {
+    mockStoreApi();
+    await store.login("pw");
+    FakeWebSocket.instances[0].open();
+    const responses = [Promise.withResolvers<{ job: Job }>(), Promise.withResolvers<{ job: Job }>()];
+    vi.spyOn(apiMod.realApi, "resumeJob").mockReturnValue(responses[0].promise);
+    vi.spyOn(apiMod.realApi, "cleanupJobWorktree").mockReturnValue(responses[1].promise);
+    const requests = [store.resumeJob("old"), store.cleanupJobWorktree("old")];
+    await store.logout();
+    await store.login("pw");
+    try {
+      for (const response of responses) {
+        if (outcome === "reject") response.reject(new Error("old session"));
+        else response.resolve({ job: { id: "old", status: "running" } as Job });
+      }
+      expect(await Promise.all(requests)).toEqual([false, { ok: false }]);
+      expect(store.getState()).toMatchObject({ phase: "ready", jobs: {}, notice: null });
+    } finally { await store.logout(); }
+  });
+
+  it("ignores a superseded wake snapshot and cancels group retries at logout", async () => {
+    vi.useFakeTimers();
+    const { bootstrap } = mockStoreApi();
+    await store.login("pw");
+    FakeWebSocket.instances[0].open();
+    const boot = await bootstrap.mock.results[0].value;
+    const older = Promise.withResolvers<typeof boot>();
+    const groups = vi.mocked(apiMod.realApi.groups).mockRejectedValueOnce(new Error("offline"));
+    bootstrap.mockReturnValueOnce(older.promise).mockResolvedValueOnce({
+      ...boot, assistants: boot.assistants.map((a) => ({ ...a, name: "Latest" })),
+    });
+    store.reconnectOnResume();
+    FakeWebSocket.instances[1].open();
+    store.reconnectOnResume();
+    FakeWebSocket.instances[2].open();
+    await vi.advanceTimersByTimeAsync(0);
+    older.resolve(boot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().assistants[0].name).toBe("Latest");
+    expect(groups).toHaveBeenCalledTimes(2);
+    await store.logout();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(groups).toHaveBeenCalledTimes(2);
+    expect(store.getState()).toMatchObject({ phase: "login", groups: [], assistants: [], sel: null, groupItems: {}, panelStack: [], stars: [] });
   });
 
   it("快照请求晚回来：先发的不覆盖后发的，断线前发出的不把屏幕填回去", async () => {

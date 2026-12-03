@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./browser.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -12,7 +13,7 @@ beforeAll(async () => {
   await server.listen();
   const addr = server.httpServer?.address() as import("node:net").AddressInfo;
   baseUrl = `http://127.0.0.1:${addr.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   page.setDefaultTimeout(30_000);
 });
@@ -26,10 +27,14 @@ describe("插件更新提示与详情页更新交互", () => {
   it("左栏、插件列表与详情页显示有新版本，点击更新后消失", async () => {
     await page.goto(`${baseUrl}/?mock=1&lang=zh-CN`);
 
-    const sidebarPluginsDot = page.locator(".side-foot .frow", { hasText: "插件" }).locator(".update-dot");
+    const sidebarPluginsBtn = page.locator(".side-foot .frow-plugins");
+    const sidebarPluginsDot = sidebarPluginsBtn.locator(".update-dot");
     await expect.poll(() => sidebarPluginsDot.getAttribute("title")).toBe("1 个插件有新版本");
 
-    await page.locator(".side-foot .frow", { hasText: "插件" }).click();
+    const sideBox = (await page.locator("aside.side").boundingBox())!;
+    await page.mouse.move(sideBox.x + sideBox.width / 2, sideBox.y + sideBox.height - 16);
+    await expect.poll(() => page.locator(".side-foot.open").count(), { timeout: 5_000 }).toBe(1);
+    await sidebarPluginsBtn.click();
     const githubNavRow = page.locator(".plugin-navrow", { hasText: "GitHub" });
     await expect.poll(() => githubNavRow.locator(".update-dot").getAttribute("title")).toBe("有新版本 1.2.0");
 

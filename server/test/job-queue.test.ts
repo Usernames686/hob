@@ -153,11 +153,13 @@ describe("排队任务的补充与恢复", () => {
       expect(input).toMatch(/原始任务说明.*这次的要求/s);
       expect(input).not.toContain("上一轮的要求");
       const { session } = await open.mock.results.at(-1)!.value;
-      vi.spyOn(session, "steer").mockRejectedValueOnce(new Error("引擎拒绝插话"));
+      const before = store.job(target.id)?.pendingReplies;
+      vi.spyOn(session.agent, "steer").mockImplementationOnce(() => { throw new Error("引擎拒绝插话"); });
       const remember = vi.spyOn(router, "remember");
       await expect(jobs.reply(target.id, "未受理")).rejects.toThrow("引擎拒绝插话");
       expect(remember).not.toHaveBeenCalled();
       expect(jobs.transcript(target.id).some((step) => step.queued)).toBe(false);
+      expect(store.job(target.id)?.pendingReplies).toEqual(before);
     } finally {
       cancelled.resolve();
       finish.resolve();

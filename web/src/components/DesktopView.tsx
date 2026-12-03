@@ -1,3 +1,4 @@
+import { copyText } from "../clipboard.ts";
 import { Select } from "./Select.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -216,12 +217,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
           if (text === sentText.current) return;
           const sequence = ++clipboardSequence.current;
           setClipboard("");
-          void navigator.clipboard?.writeText(text).then(() => {
-            if (clipboardSequence.current === sequence) setClipboard("");
-          }).catch(() => {
-            if (mine.current && clipboardSequence.current === sequence) setClipboard(text);
+          void copyText(text).then((ok) => {
+            if (active && mine.current && clipboardSequence.current === sequence) setClipboard(ok ? "" : text);
           });
-          if (!navigator.clipboard) setClipboard(text);
         });
       } catch (error) {
         if (active) { setPhase("lost"); setError(error instanceof Error ? error.message : String(error)); }
@@ -362,8 +360,12 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         <span className={`desktop-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
         {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && usedBy ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: usedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
-          if (!navigator.clipboard) return setError(t("复制失败，请使用支持剪贴板的安全连接。"));
-          void navigator.clipboard.writeText(clipboard).then(() => setClipboard("")).catch(() => setError(t("复制失败，请检查浏览器的剪贴板权限。")));
+          const sequence = clipboardSequence.current;
+          void copyText(clipboard).then((ok) => {
+            if (clipboardSequence.current !== sequence) return;
+            if (ok) setClipboard("");
+            else setError(t("复制失败，请检查浏览器的剪贴板权限。"));
+          });
         }}>{t("复制到本机")}</button></span> : null}
         {phase === "ready" && error ? <span className="desktop-note bad" role="alert">{error}</span> : null}
         <span className="sp" />

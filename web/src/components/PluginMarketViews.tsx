@@ -15,7 +15,7 @@ import {
   pluginRiskNotice,
   pluginSourceUrl,
 } from "./plugin-meta.ts";
-import { PluginIcon, pluginDescription, pluginName } from "./Plugins.tsx";
+import { PluginIcon, pluginDescription, pluginName } from "./PluginIcon.tsx";
 
 export type CatalogPluginItem = PluginCatalogView["plugins"][number];
 
@@ -53,7 +53,7 @@ export function PluginPreInstallDetail({
         {t("返回插件")}
       </button>
       <div className="plugin-identity">
-        <PluginIcon id={item.id} name={name} manifest={item.manifest} source={item.source} />
+        <PluginIcon id={item.id} manifest={item.manifest} source={item.source} />
         <div className="plugin-identity-text">
           <div className="plugin-title">{name}</div>
           <div className="plugin-sub">{subtitle}</div>
@@ -223,7 +223,7 @@ export function PluginInstallView({
         {t("返回插件")}
       </button>
       <div className="plugin-identity">
-        <PluginIcon id={item.id} name={name} manifest={item.manifest} source={item.source} />
+        <PluginIcon id={item.id} manifest={item.manifest} source={item.source} />
         <div className="plugin-identity-text">
           <div className="plugin-title">{name}</div>
           <div className="plugin-sub">{t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })}</div>
