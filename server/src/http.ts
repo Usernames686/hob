@@ -2448,6 +2448,19 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   const webDir = options.webDir;
   if (webDir && existsSync(join(webDir, "index.html"))) {
+    // 入口页和 Service Worker 禁止启发式缓存，避免升级后客户端仍从磁盘缓存读旧版前端；
+    // 带内容哈希的构建产物可以长期不可变缓存。
+    app.use("*", async (c, next) => {
+      await next();
+      if ((c.req.method !== "GET" && c.req.method !== "HEAD") || !c.res.ok) return;
+      if (c.req.path.startsWith("/api/") || c.res.headers.has("Cache-Control")) return;
+      const contentType = c.res.headers.get("Content-Type") ?? "";
+      if (c.req.path === "/sw.js" || contentType.startsWith("text/html")) {
+        c.res.headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
+      } else if (c.req.path.startsWith("/assets/")) {
+        c.res.headers.set("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    });
     // iOS 添加到主屏幕时还会去根目录要 /apple-touch-icon(-180x180)(-precomposed).png，一律给同一张
     app.get("/:icon{apple-touch-icon.*\\.png}", serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") }));
     app.use("*", serveStatic({ root: webDir }));

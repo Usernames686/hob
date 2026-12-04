@@ -1,6 +1,6 @@
 // Hob 的 service worker（手写，无依赖）：GET 缓存界面壳和静态文件，/api 一律走网络。
 // 升级不打断用户：新版本装好后等页面提示「有新版本 · 刷新」，点了才 skipWaiting。
-const CACHE = "hob-shell-v7"; // 图标或壳变了就加一，旧缓存在 activate 时删掉
+const CACHE = "hob-shell-v8"; // 图标或壳变了就加一，旧缓存在 activate 时删掉
 const SHARE_CACHE = "hob-share-v1";
 const SHARE_META_URL = "/__hob_share__/meta";
 // 图标和 manifest 不进缓存：系统添加到主屏幕时要拿到的是服务器上最新的那一份
@@ -32,7 +32,7 @@ self.addEventListener("message", (event) => {
 async function precache() {
   const cache = await caches.open(CACHE);
   try {
-    const response = await fetch("/", { cache: "reload" });
+    const response = await fetch("/", { cache: "no-store" });
     if (!response.ok) return;
     const html = await response.clone().text();
     await cache.put("/", response.clone());
@@ -64,11 +64,11 @@ async function cacheFirst(request) {
   return response;
 }
 
-// 导航：先走网络拿最新的 index.html，断网时用缓存里的界面壳
+// 导航：先绕过 HTTP 缓存拿最新的 index.html，断网时再用缓存里的界面壳
 async function networkFirst(request) {
   const cache = await caches.open(CACHE);
   try {
-    const response = await fetch(request);
+    const response = await fetch(request.url, { cache: "no-store", credentials: "same-origin" });
     if (response.ok) cache.put("/", response.clone());
     return response;
   } catch {

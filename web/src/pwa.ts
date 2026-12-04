@@ -3,9 +3,24 @@ import { markUpdateReady } from "./store.ts";
 
 export function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator)) return;
+  // 桌面客户端始终连接本机 127.0.0.1 服务，不需要 PWA 离线壳缓存；
+  // 主动清理历史上注册过的 SW 与壳缓存，避免版本升级后继续展示旧界面。
+  if (typeof window !== "undefined" && window.hobDesktop) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((list) => Promise.all(list.map((reg) => reg.unregister())))
+      .catch(() => undefined);
+    if (typeof caches !== "undefined") {
+      void caches
+        .keys()
+        .then((keys) => Promise.all(keys.filter((key) => key.startsWith("hob-shell-")).map((key) => caches.delete(key))))
+        .catch(() => undefined);
+    }
+    return;
+  }
   window.addEventListener("load", () => {
     void navigator.serviceWorker
-      .register("/sw.js")
+      .register("/sw.js", { updateViaCache: "none" })
       .then((registration) => {
         const watch = (worker: ServiceWorker | null) => {
           if (!worker) return;

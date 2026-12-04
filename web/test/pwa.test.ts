@@ -4,13 +4,18 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/store.ts", () => ({ markUpdateReady: () => undefined }));
-const { newerBuild } = await import("../src/pwa.ts");
+const { newerBuild, registerServiceWorker } = await import("../src/pwa.ts");
 
-function loadSw() {
+function loadSw(overrides?: { fetch?: ReturnType<typeof vi.fn>; cacheMatch?: ReturnType<typeof vi.fn>; cachePut?: ReturnType<typeof vi.fn> }) {
   const listeners = new Map<string, (event: any) => void>();
   const shown: { title: string; options: Record<string, unknown> }[] = [];
   const existingNotifications: { data?: { url?: string }; close: ReturnType<typeof vi.fn> }[] = [];
   const opened: string[] = [];
+  const cacheObj = {
+    match: overrides?.cacheMatch ?? vi.fn(async () => undefined),
+    put: overrides?.cachePut ?? vi.fn(async () => undefined),
+  };
+  const fetchMock = overrides?.fetch ?? vi.fn();
   const selfObj = {
     location: { origin: "https://hob.example" },
     addEventListener: (type: string, fn: (event: any) => void) => { listeners.set(type, fn); },
@@ -27,8 +32,14 @@ function loadSw() {
     skipWaiting: vi.fn(async () => undefined),
   };
   const code = readFileSync(resolve(import.meta.dirname, "../public/sw.js"), "utf8");
-  vm.runInNewContext(code, { self: selfObj, URL, Response, caches: { open: vi.fn(), keys: vi.fn(async () => []), delete: vi.fn() }, fetch: vi.fn() });
-  return { listeners, shown, existingNotifications, opened, selfObj };
+  vm.runInNewContext(code, {
+    self: selfObj,
+    URL,
+    Response,
+    caches: { open: vi.fn(async () => cacheObj), keys: vi.fn(async () => []), delete: vi.fn() },
+    fetch: fetchMock,
+  });
+  return { listeners, shown, existingNotifications, opened, selfObj, fetchMock, cacheObj };
 }
 
 describe("newerBuild", () => {
@@ -87,5 +98,54 @@ describe("sw.js 通知行为", () => {
     expect(same2.close).toHaveBeenCalledTimes(1);
     expect(other.close).not.toHaveBeenCalled();
     expect(opened).toEqual(["https://hob.example/#/group/g1"]);
+  });
+});
+
+describe("sw.js 导航防旧缓存 & 桌面端清理 SW", () => {
+  it("导航请求使用 cache: no-store 绕过启发式 HTTP 缓存", async () => {
+    const fresh = new Response("<html>new</html>", { status: 200 });
+    const fetchMock = vi.fn(async () => fresh);
+    const cachePut = vi.fn(async () => undefined);
+    const { listeners } = loadSw({ fetch: fetchMock, cachePut });
+    const responses: Promise<Response>[] = [];
+
+    listeners.get("fetch")!({
+      request: { method: "GET", mode: "navigate", url: "https://hob.example/" },
+      respondWith: (p: Promise<Response>) => responses.push(p),
+    });
+
+    const result = await responses[0]!;
+    expect(await result.text()).toBe("<html>new</html>");
+    expect(fetchMock).toHaveBeenCalledWith("https://hob.example/", { cache: "no-store", credentials: "same-origin" });
+    expect(cachePut).toHaveBeenCalledTimes(1);
+  });
+
+  it("桌面客户端不注册 SW，且会注销旧 SW 并清理 hob-shell-* 缓存", async () => {
+    const unregister = vi.fn(async () => true);
+    const register = vi.fn();
+    const deleteCache = vi.fn(async () => true);
+    vi.stubGlobal("window", { hobDesktop: {}, addEventListener: vi.fn() });
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        register,
+        getRegistrations: vi.fn(async () => [{ unregister }]),
+      },
+    });
+    vi.stubGlobal("caches", {
+      keys: vi.fn(async () => ["hob-shell-v7", "hob-shell-v8", "hob-share-v1"]),
+      delete: deleteCache,
+    });
+    try {
+      registerServiceWorker();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(register).not.toHaveBeenCalled();
+      expect(unregister).toHaveBeenCalledTimes(1);
+      expect(deleteCache).toHaveBeenCalledWith("hob-shell-v7");
+      expect(deleteCache).toHaveBeenCalledWith("hob-shell-v8");
+      expect(deleteCache).not.toHaveBeenCalledWith("hob-share-v1");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

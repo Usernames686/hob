@@ -534,3 +534,29 @@ describe("界面语言", () => {
     }
   });
 });
+
+describe("静态前端缓存头", () => {
+  it("入口 HTML 和 sw.js 禁止缓存，哈希资源允许长期不可变缓存", async () => {
+    const hob = makeHob();
+    const webDir = join(hob.home, "web-dist");
+    mkdirSync(join(webDir, "assets"), { recursive: true });
+    writeFileSync(join(webDir, "index.html"), "<!doctype html><html><body>ok</body></html>");
+    writeFileSync(join(webDir, "sw.js"), "self.addEventListener('fetch', () => {});");
+    writeFileSync(join(webDir, "assets/index-ABC123.js"), "console.log(1);");
+    try {
+      const app = createApp(hob.runtime, { home: hob.home, webDir });
+
+      for (const path of ["/", "/index.html", "/settings/about", "/sw.js"]) {
+        const res = await app.request(path);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
+      }
+
+      const asset = await app.request("/assets/index-ABC123.js");
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    } finally {
+      hob.close();
+    }
+  });
+});
