@@ -1,14 +1,14 @@
 import { t } from "../../../shared/i18n.ts";
 import type { ReactNode } from "react";
 import { Icon } from "../icons.tsx";
-import { backPanel, closePanelPages, closeSheet, collapsePanel, useApp } from "../store.ts";
+import { backPanel, closePanelPages, closeSheet, collapsePanel, shallow, useAppSelect } from "../store.ts";
 
 export function CollapsePanelButton() {
   return <button className="hob-icon-btn panel-close" title={t("收起右栏")} aria-label={t("收起右栏")} onClick={collapsePanel}><Icon name="close" size={17} /></button>;
 }
 
 export function PanelHead({ title, children, root = false, close = false, className = "" }: { title?: ReactNode; children?: ReactNode; root?: boolean; close?: boolean; className?: string }) {
-  const s = useApp();
+  const s = useAppSelect(s => ({ page: s.page, panelStack: s.panelStack, locale: s.locale }), shallow);
   const mobileOnly = root || (s.page !== "main" && s.panelStack.length <= 1);
   return <div className={`panel-head ${className}`}>
     <button className={`hob-icon-btn${mobileOnly ? " panel-mobile-back" : ""}`} title={t("返回")} onClick={root ? closeSheet : backPanel}><Icon name="left" size={18} /></button>

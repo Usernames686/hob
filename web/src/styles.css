@@ -2540,6 +2540,14 @@ svg.i {
 .message-row { position: relative; width: 100%; display: flex; justify-content: flex-start; }
 .message-row.right { justify-content: flex-end; }
 .message-row .quote { display: block; cursor: pointer; }
+/* Tools and touch menus live outside the bubble. Keep their anchors and the
+   live tail in layout, and use the measured size for unseen history pages. */
+.b[data-history-sized]:not(:focus-within, .message-lifted, .message-selecting, :has(img, .math-display, .katex)) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+  contain-intrinsic-inline-size: auto var(--history-width, 72px);
+  contain-intrinsic-block-size: auto var(--history-height, 72px);
+}
 .tag {
   display: flex;
   align-items: center;

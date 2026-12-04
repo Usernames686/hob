@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { delimiter } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
-import { fileURLToPath } from "node:url";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { strictTools } from "./pi.ts";
 
@@ -91,9 +90,8 @@ export class ScriptToolCredentials {
   get(token: string): ScriptToolContext | undefined { return this.contexts.get(token); }
 
   environment(env: NodeJS.ProcessEnv, token: string, binDirs: string[] = []): NodeJS.ProcessEnv {
-    const preload = fileURLToPath(new URL("./script-tools-preload.mjs", import.meta.url));
-    const quoted = JSON.stringify(preload);
+    const preload = new URL("../../server/src/script-tools-preload.mjs", import.meta.url).href;
     const withPath = prependPath(env, binDirs);
-    return { ...withPath, HOB_TOOLS_URL: this.url, HOB_TOOLS_TOKEN: token, NODE_OPTIONS: `${withPath.NODE_OPTIONS ?? ""} --import ${quoted}`.trim() };
+    return { ...withPath, HOB_TOOLS_URL: this.url, HOB_TOOLS_TOKEN: token, NODE_OPTIONS: `${withPath.NODE_OPTIONS ?? ""} --import ${preload}`.trim() };
   }
 }

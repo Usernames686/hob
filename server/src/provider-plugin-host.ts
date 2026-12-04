@@ -316,7 +316,7 @@ export class ProviderPluginHost {
 
     const hostCwd = mkdtempSync(join(tmpdir(), "hob-provider-host-"));
     const cleanupHostCwd = () => rmSync(hostCwd, { recursive: true, force: true });
-    const script = this.options.hostScriptPath ?? fileURLToPath(new URL("./provider-host.mjs", import.meta.url));
+    const script = this.options.hostScriptPath ?? fileURLToPath(new URL("../../server/src/provider-host.mjs", import.meta.url));
     const env = sanitizedBunEnv(this.options.proxy?.() ?? { proxy: "", noProxy: "" });
 
     const child = spawn(bun, [script], {

@@ -27,7 +27,7 @@ function clock() {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it("sleeps settled and culled pets, and pauses outstanding frames and deadlines while blurred or hidden", () => {
+it("runs focused pets at frame rate and lets settled or culled pets sleep", () => {
   const c = clock();
   const idle = vi.fn(() => Infinity);
   const busy = vi.fn(() => 0);
@@ -42,20 +42,49 @@ it("sleeps settled and culled pets, and pauses outstanding frames and deadlines 
     b.sleep();
     expect(c.frames.size).toBe(0);
     expect(vi.getTimerCount()).toBe(1);
-    c.focus(false);
-    expect(vi.getTimerCount()).toBe(0);
-    a.wake(); b.wake();
-    expect(c.frames.size).toBe(0);
-    c.visibility("hidden"); c.focus(true);
-    expect(c.frames.size).toBe(0);
-    vi.advanceTimersByTime(3000);
-    c.visibility("visible"); c.frame();
-    expect(hero).toHaveBeenCalledTimes(2);
-    expect(idle).toHaveBeenCalledTimes(2);
-    b.sleep(); h.sleep();
+    h.sleep();
     expect(c.frames.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   } finally { a.dispose(); b.dispose(); h.dispose(); }
+});
+
+it("throttles only visible busy pets in split screen and suspends every deadline while hidden", () => {
+  const c = clock();
+  let working = true;
+  const busy = vi.fn(() => 0);
+  const ambient = vi.fn((now: number) => now + 1000);
+  const b = subscribePetFrame(busy, () => working), a = subscribePetFrame(ambient);
+  try {
+    b.wake(); a.wake(); c.frame();
+    c.focus(false);
+    a.wake(); b.wake();
+    expect(c.frames.size).toBe(0);
+    vi.advanceTimersByTime(44);
+    expect(c.frames.size).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(c.frames.size).toBe(1);
+    c.frame();
+    expect(busy).toHaveBeenCalledTimes(2);
+    expect(ambient).toHaveBeenCalledTimes(1);
+    working = false; b.wake();
+    expect(vi.getTimerCount()).toBe(0);
+    c.frame();
+    expect(busy).toHaveBeenCalledTimes(2);
+    working = true; b.wake();
+    c.visibility("hidden"); c.focus(true);
+    b.wake(); a.wake();
+    vi.advanceTimersByTime(3000);
+    expect(c.frames.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    c.focus(false); c.visibility("visible"); c.frame();
+    expect(busy).toHaveBeenCalledTimes(3);
+    expect(ambient).toHaveBeenCalledTimes(1);
+    b.sleep();
+    expect(vi.getTimerCount()).toBe(0);
+    c.focus(true); b.wake(); c.frame(); c.frame();
+    expect(busy).toHaveBeenCalledTimes(5);
+    expect(ambient).toHaveBeenCalledTimes(2);
+  } finally { a.dispose(); b.dispose(); }
 });
 
 it("coalesces pointer input and only dispatches row-local events inside the subscribed row", () => {
@@ -74,6 +103,10 @@ it("coalesces pointer input and only dispatches row-local events inside the subs
     expect(local).toHaveBeenCalledExactlyOnceWith(last);
     row.dispatchEvent(first); row.dispatchEvent(new Event("pointerleave")); c.frame();
     expect(local).toHaveBeenCalledTimes(1);
+    row.dispatchEvent(first); c.win.dispatchEvent(first); c.focus(false);
+    row.dispatchEvent(last); c.win.dispatchEvent(last); c.frame();
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(global).toHaveBeenCalledTimes(1);
     const version = petLayoutVersion();
     c.win.dispatchEvent(new Event("resize"));
     expect(petLayoutVersion()).toBeGreaterThan(version);

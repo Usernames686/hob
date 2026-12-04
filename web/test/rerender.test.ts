@@ -8,7 +8,9 @@ interface Probe {
   __renders: { home: number; picked: number };
   __go: (what: "back" | "search", value?: string) => void;
   __where: () => { mobile: string; gsel: string | null };
+  __typeAndStream: () => { before: Counts; typed: Counts; streamed: Counts; draft: string };
 }
+type Counts = Record<"direct" | "group" | "sidebar" | "palette", number>;
 
 let server: ViteDevServer;
 let browser: Browser;
@@ -26,10 +28,10 @@ beforeAll(async () => {
 });
 afterAll(async () => { await browser?.close(); await server?.close(); });
 
-async function fixture() {
+async function fixture(history = false) {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  await page.goto(`http://127.0.0.1:${address.port}/test/rerender-fixture.html?mock=1&scene=g-mobile`);
+  await page.goto(`http://127.0.0.1:${address.port}/test/rerender-fixture.html?mock=1&scene=g-mobile${history ? "&history=1" : ""}`);
   await page.waitForFunction(() => (window as unknown as Probe).__renders.home >= 1);
 }
 
@@ -39,6 +41,23 @@ const go = (what: "back" | "search", value = "") =>
   page.evaluate(([w, v]) => (window as unknown as Probe).__go(w as "back" | "search", v), [what, value]);
 
 describe("首页只订阅自己用的那几项", () => {
+  it("keeps both timelines, the sidebar and the closed palette out of draft commits", async () => {
+    await page.route("**/api/groups/g1/items?*", route => route.fulfill({ json: {
+      items: [{ kind: "assistant", id: "live", speaker: "a1", text: "Streaming", streaming: true, at: "2026-01-01T00:00:00Z" }],
+      hasMore: false, approvals: [], jobs: [], cards: [],
+    } }));
+    await fixture(true);
+    const { before, typed, streamed, draft } = await page.evaluate(() => (window as unknown as Probe).__typeAndStream());
+    expect(Object.values(before).every(count => count > 0)).toBe(true);
+    expect(draft).toBe("draft");
+    expect(typed).toEqual(before);
+    expect(streamed).toMatchObject({ direct: before.direct, sidebar: before.sidebar, palette: before.palette });
+    expect(streamed.group).toBeGreaterThan(before.group);
+    expect(await page.locator('[data-item-id="live"] .b').textContent()).toContain("Streaming delta");
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog").waitFor();
+  }, BROWSER_TEST_TIMEOUT);
+
   it("挑出来的值没变就不重画，变了才重画", async () => {
     await fixture();
     expect((await renders()).picked).toBe(1);

@@ -389,10 +389,11 @@ export function LivePet({
     let lastExpression: PetExpressionId | null = e.exprKey;
     e.lastTime = performance.now();
 
+    const isBusy = () => e.stateKey === "thinking" || e.stateKey === "listening";
     const onFrame = (now: number) => {
       const dragging = e.dragPointer !== undefined;
       const reduced = motionPreference.matches;
-      const busy = e.stateKey === "thinking" || e.stateKey === "listening";
+      const busy = isBusy();
       const spontaneous = !reduced && (busy || e.ambient || !!e.focusLook);
       const dt = clamp((now - e.lastTime) / 1000, 0.001, 0.05);
       e.lastTime = now;
@@ -684,10 +685,10 @@ export function LivePet({
       );
     };
 
-    const frames = subscribePetFrame(onFrame);
+    const frames = subscribePetFrame(onFrame, isBusy);
     wake.current = () => { if (visible) frames.wake(); };
     const onDrag = ({ clientX, clientY, pointerId }: PointerEvent) => {
-      if (!visible || e.dragPointer !== pointerId) return;
+      if (!visible || e.dragPointer !== pointerId || !document.hasFocus() || document.visibilityState === "hidden") return;
       frames.wake();
       const dx = clientX - e.dragStartX;
       const dy = clientY - e.dragStartY;

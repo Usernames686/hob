@@ -16,6 +16,7 @@ vi.mock("./store.ts", () => ({
   loadPanelWidth: () => undefined,
   savePanelWidth: vi.fn(),
   useApp: () => state,
+  useAppSelect: (pick: (s: typeof state) => unknown) => pick(state), shallow: Object.is,
   backPanel: () => { state.panelStack.pop(); }, closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
   fileUrl: (path: string) => path,
   photoUrl: (path: string) => path,
@@ -36,8 +37,34 @@ vi.mock("./components/Markdown.tsx", () => ({ Markdown: () => null }));
 vi.mock("./pwa.ts", () => ({ applyUpdate: vi.fn() }));
 vi.mock("./theme.ts", () => ({ updateStatusColor: vi.fn(), updateManifest: vi.fn(), isNarrow: () => window.innerWidth < 768 }));
 
-import { App } from "./App.tsx";
-import { backPanel } from "./store.ts";
+import { App, watchVisibleTicks } from "./App.tsx";
+import { backPanel, tick } from "./store.ts";
+
+it.each(["visible", "hidden"])("refreshes elapsed time once on resume and sleeps while hidden (initially %s)", initial => {
+  vi.useFakeTimers();
+  const doc = Object.assign(new EventTarget(), { visibilityState: initial });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", { setInterval, clearInterval });
+  vi.mocked(tick).mockClear();
+  const stop = watchVisibleTicks();
+  try {
+    vi.advanceTimersByTime(30_000);
+    const initialTicks = initial === "visible" ? 1 : 0;
+    expect(tick).toHaveBeenCalledTimes(initialTicks);
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(120_000);
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(tick).toHaveBeenCalledTimes(initialTicks + 1);
+    vi.advanceTimersByTime(30_000);
+    expect(tick).toHaveBeenCalledTimes(initialTicks + 2);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+});
 
 describe("桌面文件预览", () => {
   beforeEach(() => {

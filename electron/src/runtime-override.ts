@@ -29,7 +29,10 @@ function hasRequiredRuntimeFiles(dir: string): boolean {
   return existsSync(join(dir, "package.json"))
     && existsSync(join(dir, "electron/dist/backend.mjs"))
     && existsSync(join(dir, "dist/web/index.html"))
-    && existsSync(join(dir, "server/src/main.ts"))
+    && (existsSync(join(dir, "electron/dist/server-main.mjs"))
+      ? ["electron/dist/lore-entry.mjs", "server/src/script-tools-preload.mjs", "server/src/provider-host.mjs", "server/src/hacker-instructions.md"]
+        .every(path => existsSync(join(dir, path)))
+      : existsSync(join(dir, "server/src/main.ts")))
     && existsSync(join(dir, "node_modules"));
 }
 

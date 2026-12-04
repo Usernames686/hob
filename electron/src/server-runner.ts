@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +9,14 @@ import { DEFAULT_CONFIG, resolveHome } from "../../server/src/config.ts";
 const execute = promisify(execFile);
 export const home = resolve(resolveHome());
 const originFor = (port: number) => `http://127.0.0.1:${port}`;
+
+export function backendArgs(root: string, nodeOptions = "") {
+  const dist = join(root, "electron", "dist");
+  const args = /(?:^|\s)"?--max[-_]old[-_]space[-_]size(?=[=\s"]|$)/.test(nodeOptions) ? [] : ["--max-old-space-size=384"];
+  // Older hot runtimes have a backend.mjs that still imports server/src/*.ts.
+  if (!existsSync(join(dist, "server-main.mjs"))) args.push("--import", "tsx");
+  return [...args, join(dist, "backend.mjs")];
+}
 
 async function readConfig(path: string): Promise<{ port?: number; host?: string; cookieSecret?: string }> {
   try {
@@ -103,7 +112,7 @@ export class ServerRunner {
     // Resolve the hot runtime's bin link so the shim can locate the bundled executable.
     env.PATH = this.packaged ? [path, await realpath(join(this.root, "bin"))].filter(Boolean).join(delimiter) : path;
     signal.throwIfAborted();
-    const child = spawn(process.execPath, ["--import", "tsx", join(this.root, "electron/dist/backend.mjs")], {
+    const child = spawn(process.execPath, backendArgs(this.root, process.env.NODE_OPTIONS), {
       cwd: this.root,
       env: {
         ...env, ELECTRON_RUN_AS_NODE: "1", HOB_HOME: home, HOB_PORT: String(listenPort),

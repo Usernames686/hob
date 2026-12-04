@@ -46,12 +46,16 @@ export function computeShellCompat(root = repoRoot, platform = process.platform)
 
 export const RUNTIME_BUNDLE_PATHS = [
   "package.json",
-  "server/src",
+  "server/src/script-tools-preload.mjs",
+  "server/src/provider-host.mjs",
+  "server/src/hacker-instructions.md",
   "server/mcp",
   "shared",
   "vendor",
   "dist/web",
   "electron/dist/backend.mjs",
+  "electron/dist/server-main.mjs",
+  "electron/dist/lore-entry.mjs",
 ];
 
 export function runtimeBundleName(version, shellCompat, platform = process.platform) {

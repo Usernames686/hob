@@ -3,16 +3,20 @@ import { describe, expect, it, vi } from "vitest";
 import type { JobStatus, JobStep } from "../../../shared/types.ts";
 
 const state = vi.hoisted(() => ({ status: "done" as string, sediment: undefined as undefined | { status: "running" }, steps: undefined as JobStep[] | undefined }));
-vi.mock("../store.ts", () => ({
-  backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
-  loadWorklog: vi.fn(), moreWorklog: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(),
-  replyJob: vi.fn(), select: vi.fn(), selectGroup: vi.fn(), stopJob: vi.fn(),
-  useApp: () => ({
+vi.mock("../store.ts", () => {
+  const snapshot = () => ({
     page: "main", panelStack: [{ kind: "job", id: "t-1" }],
     jobs: { "t-1": { id: "t-1", assistantId: "hob", title: "测试任务", instruction: "测试", status: state.status, sediment: state.sediment, summary: "报告内容", files: ["/work/结果.md"], createdAt: "2026-11-04T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] } },
     steps: { "t-1": state.steps }, assistants: [], worklog: null,
-  }),
-}));
+  });
+  return {
+    backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
+    loadWorklog: vi.fn(), moreWorklog: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(),
+    replyJob: vi.fn(), select: vi.fn(), selectGroup: vi.fn(), stopJob: vi.fn(),
+    useApp: snapshot,
+    useAppSelect: (pick: (s: ReturnType<typeof snapshot>) => unknown) => pick(snapshot()), shallow: Object.is,
+  };
+});
 
 import { JobOverlay, openWorklogJob } from "./JobDetail.tsx";
 import { openJob, select, selectGroup } from "../store.ts";

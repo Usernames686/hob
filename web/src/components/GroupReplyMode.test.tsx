@@ -63,6 +63,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../store.ts", () => ({
   useApp: () => state,
+  useAppSelect: (pick: (s: typeof state) => unknown) => pick(state), shallow: Object.is,
   composerDraft: () => ({ text: "", quote: null, attachments: [] }),
   groupById: (s: any, id: string | null) => s.groups.find((g: any) => g.id === id),
   groupChatItems: (s: any, id: string) => s.groupItems[id] ?? [],

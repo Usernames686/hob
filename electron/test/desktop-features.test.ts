@@ -1,9 +1,64 @@
+import { EventEmitter } from "node:events";
+import { app, type BrowserWindow } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopTrayStatus } from "../../web/src/desktop-bridge.ts";
 import { createShortcutBinding, normalizeDesktopPrefs, normalizeGlobalShortcut } from "../src/prefs.ts";
 import { buildTrayMenuItems, formatTraySummary, sanitizeTrayStatus } from "../src/tray.ts";
+import { watchWindowResources } from "../src/window-resources.ts";
 
-vi.mock("electron", () => ({}));
+vi.mock("electron", () => ({ app: new EventEmitter() }));
+
+describe("window resources", () => {
+  function track(initiallyHidden = false) {
+    const clearCache = vi.fn().mockResolvedValue(undefined);
+    const throttle = vi.fn(), persist = vi.fn();
+    const window = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, isVisible: () => false,
+      webContents: { isDestroyed: () => false, setBackgroundThrottling: throttle, session: { clearCache } },
+    });
+    watchWindowResources(window as unknown as BrowserWindow, persist, initiallyHidden);
+    return { window, clearCache, throttle, persist };
+  }
+
+  it("writes the last bounds once after a drag and flushes pending writes on close or quit", () => {
+    vi.useFakeTimers();
+    const { window, persist } = track();
+    try {
+      for (const event of ["moved", "resized", "moved"]) { window.emit(event); vi.advanceTimersByTime(200); }
+      expect(persist).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(100);
+      expect(persist).toHaveBeenCalledTimes(1);
+      window.emit("resized"); window.emit("close");
+      expect(persist).toHaveBeenCalledTimes(2);
+      window.emit("moved"); app.emit("before-quit");
+      expect(persist).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(300);
+      expect(persist).toHaveBeenCalledTimes(3);
+    } finally { window.emit("closed"); vi.useRealTimers(); }
+  });
+
+  it("trims once after five continuously hidden minutes, including a hidden startup", () => {
+    vi.useFakeTimers();
+    const { window, clearCache, throttle } = track(true);
+    try {
+      vi.advanceTimersByTime(300_000);
+      expect(clearCache).toHaveBeenCalledTimes(1);
+      for (const event of ["show", "focus"]) {
+        window.emit("hide");
+        vi.advanceTimersByTime(299_999);
+        window.emit(event);
+        vi.advanceTimersByTime(300_000);
+        expect(clearCache).toHaveBeenCalledTimes(1);
+      }
+      window.emit("hide");
+      vi.advanceTimersByTime(600_000);
+      expect(clearCache).toHaveBeenCalledTimes(2);
+      expect(throttle.mock.calls).toEqual([[true], [true]]);
+      window.emit("hide"); window.emit("closed");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { window.emit("closed"); vi.useRealTimers(); }
+  });
+});
 
 describe("global shortcut preferences", () => {
   it("defaults old preferences to Alt+Space and ignores inherited or invalid shortcuts", () => {

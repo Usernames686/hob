@@ -2054,12 +2054,12 @@ function watchVisibility(): void {
 
 /* ---------------- 群 ---------------- */
 
-export function groupById(s: State, id: string | null | undefined): GroupSummary | undefined {
+export function groupById(s: Pick<State, "groups">, id: string | null | undefined): GroupSummary | undefined {
   return id ? s.groups.find((g) => g.id === id) : undefined;
 }
 
 /** 正在这个群里说话的成员（有活动状态的那几个）。 */
-export function groupSpeaking(s: State, g: GroupSummary): string[] {
+export function groupSpeaking(s: Pick<State, "groupActivity">, g: GroupSummary): string[] {
   const active = s.groupActivity[g.id] ?? {};
   return g.members.filter((id) => Boolean(active[id]));
 }
@@ -3085,7 +3085,7 @@ export function editPending(p: PendingMessage) {
 }
 
 /** 对话里要画的条目：服务端的列表 + 还没顶替掉的待发消息。 */
-export function chatItems(s: State, assistantId: string | null, topicId?: string | null): Item[] {
+export function chatItems(s: Pick<State, "items" | "pending">, assistantId: string | null, topicId?: string | null): Item[] {
   if (!assistantId) return [];
   const key = assistantSessionKey(assistantId, topicId);
   const pending = s.pending[key] ?? [];
@@ -3094,7 +3094,7 @@ export function chatItems(s: State, assistantId: string | null, topicId?: string
 }
 
 /** 群里的条目同理；发言人是你自己。 */
-export function groupChatItems(s: State, groupId: string | null): GroupItem[] {
+export function groupChatItems(s: Pick<State, "groupItems" | "pending">, groupId: string | null): GroupItem[] {
   if (!groupId) return [];
   const pending = s.pending[`group:${groupId}`] ?? [];
   const items = s.groupItems[groupId] ?? [];

@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../store.ts", () => ({
   useApp: () => state,
+  useAppSelect: (pick: (s: typeof state) => unknown) => pick(state), shallow: Object.is,
   composerDraft: () => ({ text: "", quote: null, attachments: [] }),
   openAssistantPanel: vi.fn(),
   openGroupSettings: vi.fn(),

@@ -5,7 +5,7 @@ import { DialogShell } from "./DialogShell.tsx";
 import { DelayedText, Empty } from "./Empty.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { DetailRow } from "./DetailRow.tsx";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { skillUsage } from "../skill-usage.ts";
@@ -72,7 +72,10 @@ import {
   showNowWide,
   setNowWide,
   toggleNowWide,
+  shallow,
   useApp,
+  useAppSelect,
+  type State,
   type PanelPage,
 } from "../store.ts";
 import { cronText, fmtElapsed, fmtWhen, parseCron, routineRunUsage, scheduleCron, timePointText, WEEK, type Schedule } from "../util.ts";
@@ -101,8 +104,14 @@ export function activityParts(line: ActivityLine): [string, string] {
   return [verbLabel(line.verb), line.verb === "跑" ? commandSummary(line.text) : line.text];
 }
 
-export function Panel({ mobile = false, page }: { mobile?: boolean; page?: PanelPage | null }) {
-  const s = useApp();
+const pickPanel = (s: State) => ({
+  panelStack: s.panelStack, sel: s.sel, tsel: s.tsel, gsel: s.gsel, groups: s.groups,
+  profiles: s.profiles, assistants: s.assistants, assistantTopics: s.assistantTopics,
+  nowWide: s.nowWide, routines: s.routines, locale: s.locale,
+});
+
+export const Panel = memo(function Panel({ mobile = false, page }: { mobile?: boolean; page?: PanelPage | null }) {
+  const s = useAppSelect(pickPanel, shallow);
   const top = page === undefined ? s.panelStack.at(-1) : page;
   const panel = top && top.kind !== "job" && top.kind !== "jobs" && top.kind !== "file" ? top : { kind: "now" as const };
   // 群成员页和助手的根页长得一样，只是讲的是那个成员、头部带返回
@@ -166,11 +175,10 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
       </div>
     </aside>
   );
-}
+});
 
 function TopicModelsRow({ assistantId, topic }: { assistantId: string; topic: AssistantTopicSummary }) {
-  const s = useApp();
-  const config = s.assistantTopicConfigs?.[assistantSessionKey(assistantId, topic.id)];
+  const config = useAppSelect(s => s.assistantTopicConfigs?.[assistantSessionKey(assistantId, topic.id)]);
   const hasOverrides = config?.value
     ? config.value.models.conversation.source === "topic" || config.value.models.work.source === "topic"
     : Boolean(topic.overrides?.models?.conversation || topic.overrides?.models?.work);
@@ -189,7 +197,8 @@ function TopicModelsRow({ assistantId, topic }: { assistantId: string; topic: As
  * 成员的「设为群主 / 移出群」在成员行右边的 ⋯ 里（手机上一直看得见，桌面上悬停才出现）。
  */
 function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummary; mobile: boolean }) {
-  const s = useApp();
+  const s = useAppSelect(s => ({ assistants: s.assistants, groups: s.groups, jobs: s.jobs,
+    groupProfiles: s.groupProfiles, settings: s.settings, locale: s.locale }), shallow);
   const members = membersOf(g, s.assistants);
   const owner = members.find((m) => m.id === g.ownerId);
   const target = topic ?? g;
@@ -462,9 +471,21 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
 
 const PANEL_TYPING_LOOK = [-28, 28] as const;
 
+function PanelPet({ aid, sprite, thinking, busy, hasPendingAsk, finished }: {
+  aid: string; sprite: Assistant["sprite"]; thinking: boolean; busy: boolean; hasPendingAsk: boolean;
+  finished: ReturnType<typeof useJustFinished>;
+}) {
+  const draftText = useAppSelect(s => !s.gsel && s.sel === aid ? composerDraft(s).text : "");
+  const typing = useTypingPulse(draftText);
+  const mood = deriveChatMood({ thinking, busy, typing, justFinished: finished.justFinished, hasError: false, hasPendingAsk });
+  return <Avatar sprite={sprite} size={54} free live interactive follow glow={mood !== "idle"} petState={mood}
+    focusLook={typing ? PANEL_TYPING_LOOK : undefined} action={finished.justFinished ? "bounce" : undefined} actionSeq={finished.seq} />;
+}
+
 /** children 拿到云桌面行（空闲或别处正在用时才有），放进下面定时任务那组；打开全屏仍由这里管。 */
 function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile: boolean; focus: boolean; deskOnly?: boolean; topic?: AssistantTopicSummary; children?: (desktopRow: ReactNode) => ReactNode }) {
-  const s = useApp();
+  const s = useAppSelect(s => ({ ...pickPanel(s), jobs: s.jobs, approvals: s.approvals, delegations: s.delegations,
+    settings: s.settings, page: s.page, collapsed: s.collapsed, tick: s.tick }), shallow);
   // 群信息页上讲的是屏幕在跑的那个成员，其余就是右栏讲的那个助手
   const desktop = useDesktopScreens();
   const panelAid = panelAssistant(s.panelStack, s.sel);
@@ -491,17 +512,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     ? assistantStatus(topic ? { id: aid, busy: topic.busy } : assistant, scopedJobs, scopedApprovals, scopedDelegations)
     : "空闲";
   const panelBusy = status !== "空闲";
-  const draftText = !s.gsel && s.sel === aid ? composerDraft(s).text : "";
-  const typing = useTypingPulse(draftText);
   const finished = useJustFinished(panelBusy, `panel:${aid}${topic ? `@${topic.id}` : ""}`);
-  const panelMood = deriveChatMood({
-    thinking: Boolean(topic ? topic.busy : assistant?.busy),
-    busy: panelBusy,
-    typing,
-    justFinished: finished.justFinished,
-    hasError: false,
-    hasPendingAsk: scopedApprovals.some((ap) => ap.status === "pending" && ap.assistantId === aid),
-  });
   const next = nextRoutine(
     s.routines.filter((r) => r.assistantId === aid && !r.groupId && (!topic || r.topicId === topic.id)),
     s.settings.settings.general.timezone,
@@ -604,19 +615,8 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     <div className="group-card sidebar-card">
       {assistant ? (
         <div className="sidebar-identity">
-          <Avatar
-            sprite={assistant.sprite}
-            size={54}
-            free
-            live
-            interactive
-            follow
-            glow={panelMood !== "idle"}
-            petState={panelMood}
-            focusLook={typing ? PANEL_TYPING_LOOK : undefined}
-            action={finished.justFinished ? "bounce" : undefined}
-            actionSeq={finished.seq}
-          />
+          <PanelPet aid={aid} sprite={assistant.sprite} thinking={Boolean(topic ? topic.busy : assistant.busy)}
+            busy={panelBusy} hasPendingAsk={scopedApprovals.some(ap => ap.status === "pending" && ap.assistantId === aid)} finished={finished} />
           <span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span>
           <em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em>
         </div>

@@ -141,9 +141,7 @@ export function refreshSystemPrompt(session: AgentSession, tools = session.getAc
 }
 
 const requireFromHere = createRequire(import.meta.url);
-
-/** 捆绑的记忆插件包名（pi-memory 在 package.json 里钉死版本）。 */
-const MEMORY_PACKAGES = { local: "pi-memory", lore: "@local/lore-pi-extension" } as const;
+const loreEntry = new URL("./lore-entry.mjs", import.meta.url);
 
 /**
  * 不在 npm 上的插件：源码（固定版本）直接放在 vendor/ 下随包发布，按路径加载。
@@ -367,13 +365,11 @@ export class PiHost {
 
   /** 设置页先于任何会话打开时，也通过插件自己的发现流程取得目录。 */
   async discoverLoreSkills(): Promise<void> {
-    const pluginDir = dirname(bundledPluginEntry(MEMORY_PACKAGES.lore));
-    const api = await import(pathToFileURL(join(pluginDir, "api.ts")).href);
-    const skills = await import(pathToFileURL(join(pluginDir, "skills.ts")).href);
-    const config = api.pickPluginConfig({});
+    const { pickPluginConfig, registerSkillResourceDiscovery } = await import(loreEntry.href);
+    const config = pickPluginConfig({});
     if (!config.skillsEnabled) { this.loreSkillPaths = []; return; }
     let discover: (() => Promise<{ skillPaths?: string[] } | undefined>) | undefined;
-    skills.registerSkillResourceDiscovery({ on: (event: string, handler: typeof discover) => { if (event === "resources_discover") discover = handler; } }, config);
+    registerSkillResourceDiscovery({ on: (event: string, handler: typeof discover) => { if (event === "resources_discover") discover = handler; } }, config);
     const result = await discover?.();
     if (!result?.skillPaths?.length) throw new Error("无法从 Lore 获取技能目录，请检查连接和服务端技能能力。");
     this.loreSkillPaths = result.skillPaths;
@@ -398,7 +394,7 @@ export class PiHost {
     settingsManager: SettingsManager,
   ): Promise<ResourceLoader> {
     const provider = options.memory ?? "off";
-    const pluginPath = provider === "off" ? undefined : provider === "lore" ? fileURLToPath(new URL("./lore-entry.ts", import.meta.url)) : bundledPluginEntry(MEMORY_PACKAGES.local);
+    const pluginPath = provider === "off" ? undefined : provider === "lore" ? fileURLToPath(loreEntry) : bundledPluginEntry("pi-memory");
     if (provider === "local") {
       // 会话被频繁回收，退出总结只会白花一次模型调用（和参考产品一致）
       process.env.PI_MEMORY_EXIT_SUMMARY = "0";

@@ -99,7 +99,7 @@ export function seedHacker(store: Store, locale: Locale): void {
       duty: t(HACKER.duty, {}, locale),
       dutyLong: t(HACKER.dutyLong, {}, locale),
       sprite: HACKER.sprite,
-      instructions: readFileSync(new URL("./hacker-instructions.md", import.meta.url), "utf8").trim(),
+      instructions: readFileSync(new URL("../../server/src/hacker-instructions.md", import.meta.url), "utf8").trim(),
       primary: false,
       pinned: true,
       hidden: false,

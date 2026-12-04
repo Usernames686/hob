@@ -857,6 +857,38 @@ export function AssistantTopicCard({ topicId, fresh, itemId }: { topicId: string
 
 type GroupPos = "solo" | "first" | "mid" | "last";
 
+// First layout (including a prepended history page) needs the real scroll height.
+// Seed both axes before Chromium/WebKit can skip a never-painted, shrink-to-fit bubble.
+let historySizes: ResizeObserver | undefined;
+function measureHistoryBubble(el: HTMLDivElement | null) {
+  if (!el || typeof ResizeObserver === "undefined" || !globalThis.CSS?.supports?.("content-visibility", "auto")) return;
+  historySizes ??= new ResizeObserver(entries => {
+    for (const { target, contentRect } of entries) {
+      if (!contentRect.width || !contentRect.height) continue;
+      historySizes!.unobserve(target);
+      const bubble = target as HTMLElement;
+      bubble.style.setProperty("--history-width", `${contentRect.width}px`);
+      bubble.style.setProperty("--history-height", `${contentRect.height}px`);
+      bubble.dataset.historySized = "";
+    }
+  });
+  historySizes.observe(el);
+  return () => {
+    historySizes!.unobserve(el);
+    delete el.dataset.historySized;
+    el.style.removeProperty("--history-width");
+    el.style.removeProperty("--history-height");
+  };
+}
+
+export function remeasureHistoryBubbles(column: Element) {
+  if (!historySizes) return;
+  for (const bubble of column.querySelectorAll<HTMLElement>(".b[data-history-sized]")) {
+    delete bubble.dataset.historySized;
+    historySizes.observe(bubble);
+  }
+}
+
 function isTextBubble(item: Item | undefined): boolean {
   return item?.kind === "user" || item?.kind === "assistant";
 }
@@ -881,6 +913,7 @@ function bubbleGroupPos(prev: Item | undefined, cur: Item, next: Item | undefine
 
 type ItemProps = {
   item: Item;
+  historical?: boolean;
   inlineDraft?: Draft;
   fresh: boolean;
   /** 群里的成员名字：消息里的 @名字 标成强调色 */
@@ -892,17 +925,17 @@ type ItemProps = {
   groupPos?: GroupPos;
 };
 
-function ItemContent({ item, inlineDraft, fresh, tools, mentions, quoteWho, forwarded, groupPos = "solo" }: ItemProps & { tools: ToolsState }) {
+function ItemContent({ item, historical, inlineDraft, fresh, tools, mentions, quoteWho, forwarded, groupPos = "solo" }: ItemProps & { tools: ToolsState }) {
   const s = useAppSelect(useCallback((state: State) => ({
     sel: state.sel, gsel: state.gsel, locale: state.locale,
-    assistants: item.kind === "user" ? state.assistants : undefined,
+    assistants: item.kind === "user" && (item.from || (forwarded && "assistantId" in forwarded)) ? state.assistants : undefined,
     pending: item.kind === "user" ? pendingOf(state, pendingKeyOf(state), item.id) : undefined,
     approval: item.kind === "question" ? state.approvals[item.approvalId] : undefined,
     job: item.kind === "job" ? state.jobs[item.jobId] : undefined,
     draft: item.kind === "draft" ? state.drafts[item.draftId] : undefined,
     delegation: item.kind === "delegation" ? state.delegations[item.delegationId] : undefined,
     card: item.kind === "card" ? state.cards[item.cardId] : undefined,
-  }), [item]), shallow);
+  }), [item, forwarded]), shallow);
   const text = item.kind === "assistant" ? item.text : undefined;
   const parts = useMemo(() => text === undefined ? [] : splitTables(text), [text]);
   const enter = fresh ? " enter" : "";
@@ -997,6 +1030,7 @@ function ItemContent({ item, inlineDraft, fresh, tools, mentions, quoteWho, forw
 
   if (item.kind === "assistant") {
     const grpCls = groupPos !== "solo" ? ` grp-${groupPos}` : "";
+    const measure = historical && !fresh && !item.streaming && !inlineDraft ? measureHistoryBubble : undefined;
     return (
       <>
         {item.routine ? (
@@ -1016,7 +1050,7 @@ function ItemContent({ item, inlineDraft, fresh, tools, mentions, quoteWho, forw
                 <Markdown text={part.md} />
               </div>
             ) : (
-              <div key={i} className={`b${inlineDraft && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+              <div key={i} className={`b${inlineDraft && i === parts.length - 1 ? " wide" : ""}`} ref={measure} style={i === 0 ? swipeStyle : undefined}>
                 {i === 0 && item.quote ? <button className={`quote${quoteWho ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteWho ? t("{name}：", { name: quoteWho }) : ""}{item.quote.text}</button> : null}
                 <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
                 {inlineDraft && i === parts.length - 1 ? <DraftCard draft={inlineDraft} /> : null}
@@ -1335,7 +1369,7 @@ export const ItemList = memo(function ItemList({ items: all, onDialog }: { items
         ) : opensGroup(prev, item) ? (
           <div className="g" />
         ) : null}
-        <ItemView item={item} inlineDraft={inline} fresh={fresh} toolsFor={toolsFor} forwarded={item.kind === "user" ? item.forwardedFrom : undefined} groupPos={bubbleGroupPos(prev, item, inline ? undefined : next)} />
+        <ItemView item={item} historical={i < items.length - 1} inlineDraft={inline} fresh={fresh} toolsFor={toolsFor} forwarded={item.kind === "user" ? item.forwardedFrom : undefined} groupPos={bubbleGroupPos(prev, item, inline ? undefined : next)} />
       </Fragment>,
     );
   }
@@ -1353,7 +1387,7 @@ export const ItemList = memo(function ItemList({ items: all, onDialog }: { items
  * 你的消息照旧在右边，系统条目居中。
  */
 export const GroupItemList = memo(function GroupItemList({ g, items: all, onDialog }: { g: GroupSummary; items: GroupItem[]; onDialog?: OpenMessageDialog }) {
-  const s = useAppSelect(pickMembers, shallow);
+  const s = useAppSelect(s => ({ ...pickMembers(s), tick: s.tick }), shallow);
   const items = useMemo(() => visibleItems(all), [all]);
   const { toolsFor, popup } = useItemGestures(onDialog);
   const members = useMemo(() => membersOf(g, s.assistants), [g, s.assistants]);
@@ -1401,7 +1435,7 @@ export const GroupItemList = memo(function GroupItemList({ g, items: all, onDial
               <small>{fmtList(item.at)}</small>
             </div>
             {run.map((entry, idx) => (
-              <ItemView key={entry.id} item={entry} fresh={isFresh(entry.id)} toolsFor={toolsFor} mentions={names} quoteWho={entry.kind === "assistant" && entry.quote ? quoteWho(entry.quote.itemId) : undefined} groupPos={bubbleGroupPos(run[idx - 1], entry, run[idx + 1])} />
+              <ItemView key={entry.id} item={entry} historical={entry !== items.at(-1)} fresh={isFresh(entry.id)} toolsFor={toolsFor} mentions={names} quoteWho={entry.kind === "assistant" && entry.quote ? quoteWho(entry.quote.itemId) : undefined} groupPos={bubbleGroupPos(run[idx - 1], entry, run[idx + 1])} />
             ))}
           </div>
         </div>

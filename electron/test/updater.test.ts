@@ -10,6 +10,7 @@ import { computeShellCompat, runtimeBundleName } from "../scripts/runtime-compat
 import type { DesktopUpdateState } from "../../web/src/desktop-bridge.ts";
 import { getDesktopPrefs, normalizeDesktopPrefs, setDesktopPrefs } from "../src/prefs.ts";
 import { readBundledShellCompat, resolveActiveRuntime } from "../src/runtime-override.ts";
+import { backendArgs } from "../src/server-runner.ts";
 import { canInstallInPlace, DesktopUpdater, isAllowedDownloadUrl, isNewerSemver, isSafeZipEntry, parseSemver,
   parseSha256Sums, resolveAppBundlePath, selectMacAsset } from "../src/updater.ts";
 
@@ -426,7 +427,7 @@ describe.runIf(process.platform === "darwin")("native macOS installer", () => {
 describe.runIf(["darwin", "win32"].includes(process.platform))("lightweight runtime hot update", () => {
   const hotAsset = process.platform === "win32" ? winHot : macHot;
 
-  function createRuntimeZip(version = "1.21.0") {
+  function createRuntimeZip(version: string, compiled: boolean) {
     const src = join(dir, `rt-src-${version}`);
     mkdirSync(join(src, "electron/dist"), { recursive: true });
     mkdirSync(join(src, "dist/web"), { recursive: true });
@@ -434,7 +435,11 @@ describe.runIf(["darwin", "win32"].includes(process.platform))("lightweight runt
     writeFileSync(join(src, "package.json"), JSON.stringify({ name: "hob-bot", version }));
     writeFileSync(join(src, "electron/dist/backend.mjs"), "export {};\n");
     writeFileSync(join(src, "dist/web/index.html"), "<!doctype html><title>Hob</title>");
-    writeFileSync(join(src, "server/src/main.ts"), "export {};\n");
+    if (compiled) {
+      for (const file of ["electron/dist/server-main.mjs", "electron/dist/lore-entry.mjs", "server/src/provider-host.mjs", "server/src/script-tools-preload.mjs", "server/src/hacker-instructions.md"]) {
+        writeFileSync(join(src, file), "");
+      }
+    } else writeFileSync(join(src, "server/src/main.ts"), "export {};\n");
     const archive = join(dir, `rt-${version}.zip`);
     if (process.platform === "win32") execFileSync("tar.exe", ["-a", "-cf", archive, "-C", src, "."]);
     else execFileSync("/usr/bin/ditto", ["-c", "-k", "--norsrc", src, archive]);
@@ -449,10 +454,10 @@ describe.runIf(["darwin", "win32"].includes(process.platform))("lightweight runt
     return bundled;
   }
 
-  it("downloads, verifies, activates, symlinks node_modules/bin, and rolls back on failure", async () => {
+  it.each([true, false])("activates, selects launch arguments and rolls back a hot runtime (compiled=%s)", async compiled => {
     const bundled = createBundledRuntime();
     expect(readBundledShellCompat(bundled)).toBe(compat);
-    const bytes = createRuntimeZip("1.21.0");
+    const bytes = createRuntimeZip("1.21.0", compiled);
     const hash = createHash("sha256").update(bytes).digest("hex");
     const hotRelease = { ...release, assets: [zip, dmg, hotAsset, sums] };
     const fetchImpl = vi.fn(async (url: string) => {
@@ -476,6 +481,12 @@ describe.runIf(["darwin", "win32"].includes(process.platform))("lightweight runt
     expect(activatedVersion).toBe("1.21.0");
     expect(existsSync(join(activatedRoot, "node_modules/fake"))).toBe(true);
     expect(existsSync(join(activatedRoot, "bin"))).toBe(true);
+    const entry = join(activatedRoot, "electron", "dist", "backend.mjs");
+    const args = compiled ? [entry] : ["--import", "tsx", entry];
+    expect(backendArgs(activatedRoot)).toEqual(["--max-old-space-size=384", ...args]);
+    for (const options of ["--no-warnings --max-old-space-size=768", '"--max_old_space_size=1024"', "--max-old-space-size 512"]) {
+      expect(backendArgs(activatedRoot, options)).toEqual(args);
+    }
     expect(updater.getUpdateState()).toMatchObject({ status: "up-to-date", currentVersion: "1.21.0", latestVersion: "1.21.0" });
 
     // 同一 shellCompat 且高于内置版本时应加载热更目录；升级内置版本或变更 shellCompat 时自动回退。

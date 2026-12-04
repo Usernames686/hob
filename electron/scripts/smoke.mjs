@@ -93,6 +93,7 @@ try {
   assert.equal((await fetch(url + "/api/me")).status, 401);
   await promisify(execFile)(executablePath, args, { cwd: scratch, env, timeout: 10_000 });
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
+  assert.equal(await form.locator('input[name="cwd"]').inputValue(), scratch);
   await app.close();
   app = undefined;
   const bounds = JSON.parse(await readFile(join(profile, "window-state.json"), "utf8"));
@@ -106,7 +107,7 @@ try {
   config.port = Number(new URL(url).port);
   await writeFile(configPath, JSON.stringify(config));
   delete env.HOB_PORT;
-  external = spawn(executablePath, ["--import", "tsx", "electron/dist/backend.mjs"], {
+  external = spawn(executablePath, ["--max-old-space-size=384", "electron/dist/backend.mjs"], {
     cwd: runtime, env: { ...env, ELECTRON_RUN_AS_NODE: "1", PATH: env.PATH + ":" + join(runtime, "bin") },
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });

@@ -271,7 +271,7 @@ const pickSidebar = (s: State) => ({
   assistantTopics: s.assistantTopics, sel: s.sel, gsel: s.gsel, locale: s.locale,
 });
 
-export function Sidebar() {
+export const Sidebar = memo(function Sidebar() {
   const s = useAppSelect(pickSidebar, shallow);
   const pins = useMemo(() => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), ""),
     [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics]);
@@ -323,4 +323,4 @@ export function Sidebar() {
       <SidebarFooter />
     </aside>
   );
-}
+});

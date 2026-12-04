@@ -102,6 +102,26 @@ describe("命令面板与消息定位端到端", () => {
     expect(pos.inVisibleMiddle).toBe(true);
     expect(pos.scrollTop).toBeLessThan(pos.maxTop - 200);
 
+    const bubble = target.locator(".b");
+    await expect.poll(() => bubble.evaluate(el => getComputedStyle(el).contentVisibility)).toBe("auto");
+    const geometry = await target.evaluate(row => {
+      const scroller = row.closest(".msgs")!;
+      const before = { height: scroller.scrollHeight, top: row.getBoundingClientRect().top };
+      const style = document.createElement("style");
+      style.textContent = ".msgs .b[data-history-sized] { content-visibility: visible !important; }";
+      document.head.append(style);
+      try {
+        return { height: scroller.scrollHeight - before.height, top: row.getBoundingClientRect().top - before.top };
+      } finally { style.remove(); }
+    });
+    expect(Math.abs(geometry.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(geometry.top)).toBeLessThanOrEqual(1);
+    expect(await page.locator(".msgs .u[data-history-sized], .msgs .tablecard[data-history-sized]").count()).toBe(0);
+    await bubble.hover();
+    await target.getByRole("button", { name: "更多", exact: true }).click();
+    await page.locator("body > .amenu[role=menu]").waitFor();
+    await page.keyboard.press("Escape");
+
     // 跳到某条消息后，浏览器后退回到原来的对话
     const jumpedHash = await page.evaluate(() => location.hash);
     expect(jumpedHash).not.toBe(beforeHash);

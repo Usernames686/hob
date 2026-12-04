@@ -23,7 +23,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, getState, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openDesktopTarget, openGroup, openSettings, reconnectOnResume, saveDesktopWidth, savePanelWidth, saveSideWidth, setAssistantCreateOpen, setSection, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, closePanelPages, collapsePanel, getState, goHome, leaveChat, leaveTopicList, loadDesktopWidth, loadPanelWidth, loadSideWidth, openAssistant, openAssistantMain, openDesktopTarget, openGroup, openSettings, reconnectOnResume, saveDesktopWidth, savePanelWidth, saveSideWidth, setAssistantCreateOpen, setSection, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -138,8 +138,33 @@ function rawError(text: string): string {
   return text.replace(/^无法连接 Hob：/, "");
 }
 
+export function watchVisibleTicks() {
+  let timer = document.visibilityState === "visible" ? window.setInterval(tick, 30_000) : undefined;
+  const onVisibility = () => {
+    if (document.visibilityState !== "visible") {
+      window.clearInterval(timer);
+      timer = undefined;
+    } else if (timer === undefined) {
+      tick();
+      timer = window.setInterval(tick, 30_000);
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisibility); };
+}
+
+const pickShell = (s: State) => ({
+  phase: s.phase, page: s.page, mobile: s.mobile, sheet: s.sheet, panelStack: s.panelStack,
+  sel: s.sel, gsel: s.gsel, tsel: s.tsel, sideHome: s.sideHome, sideCollapsed: s.sideCollapsed,
+  collapsed: s.collapsed, nowWide: s.nowWide, viewer: s.viewer, desktopLogin: s.desktopLogin,
+  assistants: s.assistants, assistantTopics: s.assistantTopics, groups: s.groups,
+  groupPrefs: s.groupPrefs, approvals: s.approvals, jobs: s.jobs, sharedInbox: s.sharedInbox,
+  assistantCreateOpen: s.assistantCreateOpen, locale: s.locale, theme: s.theme,
+  error: s.error, notice: s.notice, offline: s.offline, updateReady: s.updateReady,
+});
+
 export function App() {
-  const s = useApp();
+  const s = useAppSelect(pickShell, shallow);
   const desktop = useDesktopScreens();
   const [narrow, setNarrow] = useState(isNarrow);
   const chat = useLeave(s.mobile === "chat" && Boolean(s.sel ?? s.gsel), 240);
@@ -296,11 +321,7 @@ export function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // “进行中 · N 分钟”要自己走
-  useEffect(() => {
-    const timer = setInterval(() => tick(), 30000);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(watchVisibleTicks, []);
 
   useEffect(() => {
     const n =

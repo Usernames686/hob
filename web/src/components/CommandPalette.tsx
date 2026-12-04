@@ -1,6 +1,6 @@
 // 全局命令面板（⌘K / Ctrl K，侧栏搜索框与手机首页搜索入口共用）：
 // 本地实时过滤助手、群、话题、任务、定时任务与常用命令，并防抖检索历史消息全文。
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { HistoryMatch, Theme } from "../../../shared/types.ts";
@@ -28,7 +28,8 @@ import {
   setTheme,
   togglePanel,
   toggleSideCollapsed,
-  useApp,
+  shallow,
+  useAppSelect,
   type State,
 } from "../store.ts";
 import { cronText, fmtWhen } from "../util.ts";
@@ -379,8 +380,16 @@ interface MessageSearchState {
   error?: string;
 }
 
-export function CommandPalette() {
-  const s = useApp();
+const pickPalette = (s: State) => ({
+  assistants: s.assistants, assistantTopics: s.assistantTopics, groups: s.groups, jobs: s.jobs,
+  routines: s.routines, theme: s.theme, page: s.page, sel: s.sel, gsel: s.gsel, tsel: s.tsel,
+  groupPrefs: s.groupPrefs, approvals: s.approvals, sideCollapsed: s.sideCollapsed, collapsed: s.collapsed, locale: s.locale,
+});
+const closedPalette = () => null;
+type PaletteState = ReturnType<typeof pickPalette> | null;
+const samePalette = (a: PaletteState, b: PaletteState) => a === b || (a !== null && b !== null && shallow(a, b));
+
+export const CommandPalette = memo(function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -388,6 +397,7 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const leave = useLeave(open, 165);
+  const s = useAppSelect<PaletteState>(leave.mounted ? pickPalette : closedPalette, samePalette);
 
   const openPalette = () => {
     setQuery("");
@@ -462,12 +472,12 @@ export function CommandPalette() {
   }, [searchMessages, trimmed]);
 
   const localItems = useMemo(
-    () => (leave.mounted ? buildLocalPaletteItems(s, query) : []),
-    [leave.mounted, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.jobs, s.routines, s.theme, s.page, s.sel, s.gsel, s.tsel, s.sideCollapsed, s.collapsed, query],
+    () => (s ? buildLocalPaletteItems(s, query) : []),
+    [s, query],
   );
 
   const messageItems = useMemo<PaletteItem[]>(() => {
-    if (!leave.mounted || !searchMessages || !msgState || msgState.query !== trimmed || msgState.loading || msgState.error) {
+    if (!s || !searchMessages || !msgState || msgState.query !== trimmed || msgState.loading || msgState.error) {
       return [];
     }
     const msgGroup = t("消息");
@@ -487,7 +497,7 @@ export function CommandPalette() {
       ),
       run: () => void jumpToHistory(row.conversation, row.itemId),
     }));
-  }, [leave.mounted, searchMessages, msgState, trimmed, s.assistants, s.groups, s.assistantTopics]);
+  }, [s, searchMessages, msgState, trimmed]);
 
   const items = useMemo(() => {
     if (!messageItems.length) return localItems;
@@ -639,4 +649,4 @@ export function CommandPalette() {
     </div>,
     document.body,
   );
-}
+});

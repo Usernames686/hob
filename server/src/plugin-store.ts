@@ -56,7 +56,7 @@ export class PluginStore {
     if (!validId.test(id)) throw new Error(`插件 id 无效：${id}`);
     return join(this.home, "plugins", id);
   }
-  private builtinRoot(): string { return fileURLToPath(new URL("../mcp/vault", import.meta.url)); }
+  private builtinRoot(): string { return fileURLToPath(new URL("../../server/mcp/vault", import.meta.url)); }
   private builtinCatalog(): { id: string; version: string; manifest: Obj; source: string; sourceName: string; path: string; error?: string }[] {
     const path = this.builtinRoot();
     try {

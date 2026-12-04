@@ -2,7 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ page: "main", panelStack: [] as unknown[] }));
-vi.mock("../store.ts", () => ({ useApp: () => state, backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn() }));
+vi.mock("../store.ts", () => ({
+  useAppSelect: (pick: (s: typeof state) => unknown) => pick(state), shallow: Object.is,
+  backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
+}));
 import { PanelHead } from "./PanelHead.tsx";
 
 it("主界面叠层保留返回，隐藏旧关闭入口并在最后提供收起右栏", () => {

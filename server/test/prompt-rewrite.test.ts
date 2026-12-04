@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { answerApproval } from "../src/actions.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { registerAskTool, registerLoginTool, registerReportTool } from "../src/worker-tools.ts";
-import loreEntry from "../src/lore-entry.ts";
+import loreEntry from "../src/lore-entry.mjs";
 import { makeHob } from "./helpers.ts";
 
 describe("工具说明和确认选项", () => {

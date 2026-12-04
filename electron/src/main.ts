@@ -9,6 +9,7 @@ import { clearActiveRuntime, readBundledShellCompat, resolveActiveRuntime } from
 import { currentConfig, home, ServerRunner } from "./server-runner.ts";
 import { createTray, dockBadgeText, sanitizeTrayStatus } from "./tray.ts";
 import { canInstallInPlace, DesktopUpdater, resolveAppBundlePath } from "./updater.ts";
+import { watchWindowResources } from "./window-resources.ts";
 
 const bundledRoot = app.isPackaged ? join(process.resourcesPath, "runtime") : resolve(__dirname, "../..");
 const assets = app.isPackaged ? process.resourcesPath : join(bundledRoot, "electron/build");
@@ -212,11 +213,10 @@ function initialBounds() {
   } catch { return fallback; }
 }
 
-function saveBounds() {
-  if (!win || win.isDestroyed()) return;
+function saveBounds(window: BrowserWindow) {
   try {
     const path = stateFile();
-    writeFileSync(path + ".tmp", JSON.stringify(win.getNormalBounds()));
+    writeFileSync(path + ".tmp", JSON.stringify(window.getNormalBounds()));
     renameSync(path + ".tmp", path);
   } catch (error) { console.error("保存窗口位置失败", error); }
 }
@@ -229,7 +229,8 @@ function createWindow() {
     ...initialBounds(), minWidth: 960, minHeight: 620, show: false, title: "Hob",
     ...(mac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 } } : { autoHideMenuBar: false, icon: join(assets, "tray.png") }),
     backgroundColor: background(),
-    webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    paintWhenInitiallyHidden: !startHidden,
+    webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: true },
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
     void openExternal(url).catch(console.error);
@@ -244,15 +245,13 @@ function createWindow() {
   window.webContents.on("will-redirect", (event, url, _inPlace, mainFrame) => {
     if (mainFrame && !trustedPage(url)) event.preventDefault();
   });
+  watchWindowResources(window, () => saveBounds(window), startHidden);
   window.on("close", (event) => {
-    saveBounds();
     if (isQuitting) return;
     event.preventDefault();
     if (getDesktopPrefs().closeToTray) window.hide();
     else app.quit();
   });
-  window.on("moved", saveBounds);
-  window.on("resized", saveBounds);
   win = window;
   return window;
 }
@@ -345,7 +344,6 @@ if (!app.requestSingleInstanceLock()) {
     isQuitting = true;
     origin = "";
     lifetime.abort();
-    saveBounds();
     void Promise.allSettled([runner.stop(), updater.cancelUpdateDownload()]).then(() => { stopped = true; tray?.destroy(); app.quit(); });
   });
   void app.whenReady().then(() => {

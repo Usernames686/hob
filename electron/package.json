@@ -9,7 +9,7 @@
   "main": "dist/main.cjs",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "compile": "npm run typecheck && esbuild src/main.ts src/preload.ts --bundle --platform=node --target=node22 --external:electron --out-extension:.js=.cjs --outdir=dist && esbuild src/backend.ts --format=esm --platform=node --target=node22 --outfile=dist/backend.mjs",
+    "compile": "npm run typecheck && esbuild src/main.ts src/preload.ts --bundle --platform=node --target=node22 --external:electron --out-extension:.js=.cjs --outdir=dist && node scripts/compile-backend.mjs",
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/make-icns.mjs",
     "dev": "npm run icons && npm run compile && electron .",

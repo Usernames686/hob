@@ -8,14 +8,19 @@ import { Icon } from "../icons.tsx";
 import { jobStatusIcon } from "./status-meta.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
-import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupArtifacts, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openArtifact, openFilePreview, openJob, openPlugins, openSidebarPage, setGroupPanelRootTab, useApp } from "../store.ts";
+import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupArtifacts, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openArtifact, openFilePreview, openJob, openPlugins, openSidebarPage, setGroupPanelRootTab, shallow, useAppSelect } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
 function LoadingRow() { return <div className="sidebar-loading" role="status"><DelayedText text={t("正在读取…")} /></div>; }
 
 export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow, replyModeRow, exportable = false }: { groupId?: string; topicId?: string; part?: "info" | "tabs"; desktopRow?: ReactNode; modelsRow?: ReactNode; replyModeRow?: ReactNode; exportable?: boolean } = {}) {
-  const s = useApp();
+  const s = useAppSelect(s => ({
+    sel: s.sel, panelStack: s.panelStack, panelRootTab: s.panelRootTab, groups: s.groups, assistants: s.assistants,
+    groupProfiles: s.groupProfiles, assistantTopicConfigs: s.assistantTopicConfigs, assistantTopics: s.assistantTopics,
+    profiles: s.profiles, assistantSkills: s.assistantSkills, routines: s.routines, knowledge: s.knowledge,
+    sidebarJobs: s.sidebarJobs, sidebarFiles: s.sidebarFiles, jobs: s.jobs, settings: s.settings, tick: s.tick, locale: s.locale,
+  }), shallow);
   const aid = groupId ?? panelAssistant(s.panelStack, s.sel);
   const currentGroup = groupId ? s.groups.find((item) => item.id === groupId) : undefined;
   const isTopic = Boolean(currentGroup?.parentId);
@@ -131,12 +136,11 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
 }
 
 function ArtifactList({ groupId }: { groupId: string }) {
-  const s = useApp();
-  const page = s.groupArtifacts[groupId];
+  const { page, assistants } = useAppSelect(s => ({ page: s.groupArtifacts[groupId], assistants: s.assistants, locale: s.locale }), shallow);
   return <div className="sidebar-tab-content"><div className="group-card sidebar-list">
     <DetailRow leading={<Icon name="plus" size={16} />} title={t("新建文档")} onClick={() => openArtifact(groupId)} />
     {page?.items.map((entry) => {
-      const author = entry.updatedBy === "user" ? t("用户") : s.assistants.find((item) => item.id === entry.updatedBy)?.name ?? (entry.updatedBy || t("未知作者"));
+      const author = entry.updatedBy === "user" ? t("用户") : assistants.find((item) => item.id === entry.updatedBy)?.name ?? (entry.updatedBy || t("未知作者"));
       return <DetailRow key={entry.name} leading={<Icon name="doc" size={18} />} title={entry.title === entry.name ? entry.name : `${entry.title} · ${entry.name}`}
         detail={`${author} · v${entry.version} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openArtifact(groupId, entry.name)} />;
     })}
