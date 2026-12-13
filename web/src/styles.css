@@ -5427,7 +5427,7 @@ button:not(:disabled):active {
   transition-timing-function: var(--ease-out);
 }
 /* 宽列表行按压缩放更克制，避免整行抖动感 */
-:is(.home-row, .navrow, .setitem, .sidebar-info > button, .sidebar-row, .gm-row, .gm-open, .rt, .run, .opt, .disclosure-row, .todobar, .history-row, .amenu button, .tzlist button, .plus-menu button, .mention-pop .mp-row, .hc-option-row, .jd-think > button, .plugin-list-row, .plugin-model):not(:disabled):active {
+:is(.home-row, .navrow, .settings-link, .sidebar-info > button, .sidebar-row, .gm-row, .gm-open, .rt, .run, .opt, .disclosure-row, .todobar, .history-row, .amenu button, .tzlist button, .plus-menu button, .mention-pop .mp-row, .hc-option-row, .jd-think > button, .plugin-list-row, .plugin-model):not(:disabled):active {
   transform: scale(0.988);
 }
 .upd:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
@@ -5523,24 +5523,6 @@ button:not(:disabled):active {
   flex-direction: column;
   gap: 2px;
   padding: 6px 12px 20px;
-}
-.settings-page .setnav-scroll {
-  display: block;
-}
-.setnav-group + .setnav-group {
-  margin-top: 18px;
-}
-.setnav-group-title {
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 400;
-  color: var(--text3);
-  padding: 0 10px 6px;
-}
-.setnav-group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 .setnav .navrow {
   width: 100%;
@@ -5741,80 +5723,6 @@ button:not(:disabled):active {
   flex: 1;
   overflow-y: auto;
   padding: 8px 12px 40px;
-}
-.setitem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: 46px;
-  padding: 0 12px;
-  border-radius: 10px;
-  font-size: 15px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-}
-@media (hover: hover) {
-  .setitem:hover {
-    background: var(--field);
-  }
-}
-.setitem svg {
-  color: var(--text3);
-}
-.setitem-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-/* 手机设置列表：按组放在无边框浅灰圆角底块上，组外小号灰字标题，行间无分割线 */
-.settings-page.narrow .setbody {
-  padding: 14px 16px calc(36px + env(safe-area-inset-bottom, 0px));
-}
-.settings-page.narrow .set-mgroup + .set-mgroup {
-  margin-top: 20px;
-}
-.settings-page.narrow .set-mgroup-title {
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 400;
-  color: var(--text3);
-  padding: 0 12px 6px;
-}
-.settings-page.narrow .set-mgroup-card {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--field);
-}
-.settings-page.narrow .set-mgroup-card .setitem {
-  justify-content: flex-start;
-  gap: 11px;
-  height: 46px;
-  padding: 0 10px 0 12px;
-  border-radius: 9px;
-  background: transparent;
-}
-.settings-page.narrow .set-mgroup-card .setitem:active {
-  background: var(--sel);
-}
-@media (hover: hover) {
-  .settings-page.narrow .set-mgroup-card .setitem:hover {
-    background: var(--sel);
-  }
-}
-.settings-page.narrow .set-mgroup-card .setitem-ic {
-  color: var(--text2);
-}
-.settings-page.narrow .set-mgroup-card .setitem-label {
-  flex: 1;
-  min-width: 0;
-}
-.settings-page.narrow .set-mgroup-card .setitem-chev {
-  color: var(--text3);
 }
 /* 设置 → 通知：已订阅的设备一行（名称、时间、删除） */
 .dev {
@@ -10713,7 +10621,7 @@ button.screen,
   background: color-mix(in srgb, var(--text3) 45%, transparent);
 }
 
-/* 10. 设置页快速筛选、视图过渡与移动端毛玻璃顶栏 */
+/* 10. 设置页的视图过渡和搜索 */
 .setmain-view {
   animation: setview-in 180ms var(--ease-soft);
 }
@@ -10789,43 +10697,14 @@ button.screen,
   font-size: 13px;
   color: var(--text3);
 }
-.settings-page .setnav .navrow {
-  position: relative;
-  isolation: isolate;
-}
-.settings-page .setnav .navrow.sel {
-  background: transparent;
-  box-shadow: none;
-}
-.setnav-pill {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--sel);
-  box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-xs);
-  animation: enter-fade var(--t-fast) var(--ease-soft);
-}
 .settings-page.narrow .sethead {
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(20px) saturate(1.5);
   backdrop-filter: blur(20px) saturate(1.5);
   border-bottom: 0.5px solid var(--line);
 }
-.settings-page.narrow .set-msearch {
-  margin-bottom: 14px;
-}
-.settings-page.narrow .set-mgroup-card {
-  border-radius: 16px;
-  padding: 5px;
-  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
-}
-.settings-page.narrow .set-mgroup-card .setitem {
-  border-radius: 12px;
-}
 @media (prefers-reduced-motion: reduce) {
-  .setmain-view,
-  .setnav-pill {
+  .setmain-view {
     animation: none;
   }
 }
@@ -10960,45 +10839,6 @@ button.screen,
     transform: scale(1.07);
     opacity: 0.22;
   }
-}
-.about-hero {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 18px 20px;
-  margin-bottom: 16px;
-  border-radius: 20px;
-  background: var(--field);
-  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
-}
-.about-hero-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.about-hero-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--text);
-}
-.about-ver-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-.about-hero-sub {
-  font-size: 13px;
-  color: var(--text2);
 }
 .kvrow-copy {
   align-items: center;

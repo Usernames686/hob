@@ -275,10 +275,11 @@ export function ModelServicesWorkbench({
       <div className="ms-top-header">
         <PageHead
           title={t("模型服务")}
-          desc={t("一站式管理 API 服务商、多协议中转、模型启用及默认分派策略。API Key 仅保存于本机。")}
+          desc={t("添加服务商后，选择对话和任务使用的模型。API Key 仅保存在本机。")}
         />
         <div className="ms-top-right">
           <Seg
+            label={t("模型服务")}
             value={tab}
             onChange={switchTab}
             items={[

@@ -20,29 +20,31 @@ export function UpdateDot({ version, label }: { version?: string; label?: string
   return <span className="update-dot" title={text} role="img" aria-label={text} />;
 }
 
-export function PageHead({ title, desc }: { title: string; desc: ReactNode }) {
+export function PageHead({ title, desc }: { title: string; desc?: ReactNode }) {
   return (
     <div className="setintro">
-      <div className="h">{title}</div>
-      <div className="d">{desc}</div>
+      <h1 className="h">{title}</h1>
+      {desc && <div className="d">{desc}</div>}
     </div>
   );
 }
 
 /** 几选一：分段控件（一条底槽里几段，选中的那段抬起来）。 */
 export function Seg<K extends string>({
+  label,
   items,
   value,
   onChange,
   disabled,
 }: {
+  label?: string;
   items: { key: K; label: string }[];
   value: K;
   onChange: (key: K) => void;
   disabled?: boolean;
 }) {
   return (
-    <div className="seg" role="radiogroup" style={{ "--seg-count": items.length, "--seg-index": Math.max(0, items.findIndex((item) => item.key === value)) } as CSSProperties}>
+    <div className="seg" role="radiogroup" aria-label={label} style={{ "--seg-count": items.length, "--seg-index": Math.max(0, items.findIndex((item) => item.key === value)) } as CSSProperties}>
       {items.map((item) => (
         <button
           key={item.key}

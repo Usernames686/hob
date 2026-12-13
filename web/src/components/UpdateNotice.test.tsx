@@ -26,7 +26,7 @@ const state = vi.hoisted(() => ({
       providers: [],
       models: { roster: [], conversation: { ref: "", thinking: "low" }, work: { ref: "", thinking: "high" } },
       image: { source: "off" },
-      search: { providers: [] },
+      search: [],
       work: { maxJobs: 2, jobStallMinutes: 15, routerStallMinutes: 6 },
       push: { email: "" },
     },
@@ -93,7 +93,7 @@ describe("新版本小箭头提示", () => {
     expect(withUpdate).toContain('aria-label="有新版本 1.15.0"');
   });
 
-  it("设置页桌面导航和手机列表中「关于」有新版本时带小箭头，没有时不显示", () => {
+  it("设置页桌面导航和手机列表中「关于 Hob」有新版本时带更新提示，没有时不显示", () => {
     const desktopPlain = renderToStaticMarkup(<SettingsPage narrow={false} leaving={false} />);
     expect(desktopPlain).not.toContain("update-dot");
 
@@ -104,11 +104,11 @@ describe("新版本小箭头提示", () => {
     state.update = { status: "available", latest: "1.15.0" };
     state.section = "about";
     const desktopUpdate = renderToStaticMarkup(<SettingsPage narrow={false} leaving={false} />);
-    expect(desktopUpdate).toMatch(/关于<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0">/);
+    expect(desktopUpdate).toMatch(/关于 Hob<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0">/);
 
     state.section = null;
     const mobileUpdate = renderToStaticMarkup(<SettingsPage narrow leaving={false} />);
-    expect(mobileUpdate).toMatch(/关于<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0">/);
+    expect(mobileUpdate).toMatch(/关于 Hob<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0">/);
   });
 
   it("手机端首页设置入口有新版本时带小箭头，没有时保持原样", () => {

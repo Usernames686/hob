@@ -148,7 +148,7 @@ export function UsageSection() {
   if (error) {
     return (
       <>
-        <PageHead title={t("消耗")} desc={t("对话和任务消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
+        <PageHead title={t("用量与费用")} desc={t("用量由服务商返回。费用按模型单价估算，以实际账单为准。")} />
         <div className="badline" role="status">{error}</div>
       </>
     );
@@ -374,7 +374,7 @@ function UsagePage({ view }: { view: UsageView }) {
 
   return (
     <>
-      <PageHead title={t("消耗")} desc={t("对话和任务消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
+      <PageHead title={t("用量与费用")} desc={t("用量由服务商返回。费用按模型单价估算，以实际账单为准。")} />
 
       <Group>
         <div className="u-seg">

@@ -1,0 +1,269 @@
+/* 只调整设置工作区。插件、收藏和知识库也使用 setpage 外壳。 */
+.settings-page .setnav { width: clamp(216px, 20vw, 250px); }
+.settings-page .setnav-head { gap: 6px; padding-bottom: 14px; }
+.settings-page .setnav-title { font-size: 18px; }
+.settings-page .setnav-search-wrap { padding: 0 15px 16px; }
+.settings-page .setnav-search { height: 37px; background: var(--bg); border: 1px solid var(--surface-hairline); box-shadow: none; }
+.settings-page .setnav-search:focus-within { box-shadow: var(--focus-ring); }
+.settings-page .setnav-search input::placeholder,
+.settings-page .setnav-search-ic, .settings-page .setnav-empty { color: var(--text2); }
+.settings-page .setnav-search input::-webkit-search-cancel-button { display: none; }
+.settings-page .setnav-search-clear { width: 26px; height: 26px; color: var(--text2); margin-right: -5px; }
+.settings-page .setnav-scroll { display: block; padding: 0 14px 18px; }
+.settings-group + .settings-group { margin-top: 21px; }
+.settings-group:last-child { border-top: 1px solid var(--surface-hairline); padding-top: 12px; }
+.settings-group h2 {
+  color: var(--text2);
+  font-weight: 500;
+  font-size: 12.5px;
+  line-height: 1.4;
+  margin: 0 11px 6px;
+}
+.settings-links { display: grid; gap: 2px; }
+.settings-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  gap: 11px;
+  padding: 9px 11px;
+  min-height: 39px;
+  border-radius: var(--r-sm);
+  font-size: 14px;
+  color: var(--text);
+  line-height: 1.4;
+  transition: background-color var(--t-fast) var(--ease-soft);
+}
+.settings-link > svg, .pref-fold summary > svg { flex: none; color: var(--text2); }
+.settings-link-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.settings-link-name .update-dot { display: inline-block; margin-left: 6px; vertical-align: middle; }
+.settings-link.sel {
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+  font-weight: 600;
+}
+.settings-link.sel > svg { color: var(--accent); }
+.settings-hint, .settings-more small {
+  font-size: 12.5px;
+  color: var(--text2);
+  font-weight: 400;
+  line-height: 1.45;
+}
+.settings-hint { min-width: 0; max-width: 53%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-more small { display: block; text-wrap: balance; word-break: keep-all; margin-top: 3px; }
+.settings-link > .settings-chevron, .pref-fold .settings-chevron { color: var(--text3); }
+.settings-more[aria-expanded="true"] .settings-chevron { transform: rotate(180deg); }
+.settings-extra { margin: 0 0 6px 12px; border-left: 1px solid var(--surface-hairline); padding-left: 6px; }
+.settings-page:not(.narrow) .settings-results .settings-link { display: grid; grid-template-columns: 17px 1fr; row-gap: 2px; }
+.settings-page:not(.narrow) .settings-results .settings-hint { grid-column: 2; max-width: 100%; }
+.settings-page .setmain { padding: 26px clamp(24px, 3.5vw, 60px) 36px; }
+.settings-page .setmain-view:not(.wide):has(> .pref-block, > .kvcard) { max-width: 744px; }
+.settings-page .setintro .h { font-size: 22px; line-height: 1.3; }
+.settings-page .setintro .d { max-width: 68ch; font-size: 13.5px; }
+.settings-page .setmain-view > .setintro { margin-bottom: 22px; }
+.settings-page .setmain :is(.note, .lbl.sub) { color: var(--text2); }
+.settings-page :is(button, summary):focus-visible,
+.settings-page [data-setting]:focus,
+.settings-page .pref-fold summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+.settings-page .pref-block:not(:last-child) { margin-bottom: 18px; }
+.pref-block h2 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0 0 5px; }
+.pref-row, .pref-fold summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 11px 0;
+  min-height: 48px;
+  font-size: 14px;
+  color: var(--text);
+  line-height: 1.45;
+}
+.pref-row + .pref-row, .pref-fold + .pref-fold { border-top: 1px solid var(--line); }
+.pref-copy { flex: 1; min-width: 0; }
+.pref-copy p, .pref-fields p { margin-top: 3px; font-size: 12.5px; color: var(--text2); line-height: 1.5; }
+.pref-row > .badline { flex-basis: 100%; }
+.pref-row .seg { align-self: center; }
+.pref-row .tz { width: min(55%, 230px); }
+.pref-row .tz label { display: flex; align-items: center; gap: 6px; }
+.pref-row .tz label svg { color: var(--text2); flex: none; pointer-events: none; }
+.pref-row .tzlist { left: auto; width: max(100%, min(290px, 82vw)); }
+.pref-row .tzlist button { overflow-wrap: anywhere; }
+.pref-row .field, .pref-fields .field { padding: 8px 12px; border-radius: var(--r-sm); }
+.pref-duration { display: flex; align-items: center; gap: 10px; color: var(--text2); }
+.pref-duration .field { width: 88px; }
+.pref-duration input { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.pref-fold summary {
+  list-style: none;
+  cursor: pointer;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+.pref-fold summary::-webkit-details-marker { display: none; }
+.pref-fold summary .settings-hint { margin-left: auto; }
+.pref-fold[open] .settings-chevron { transform: rotate(90deg); }
+.pref-fields {
+  display: grid;
+  gap: 12px;
+  padding: 0 0 20px 27px;
+  max-width: 600px;
+}
+.pref-fields > label { font-size: 13px; color: var(--text2); }
+.pref-fields > label .field { margin-top: 6px; color: var(--text); }
+.pref-fields .sfoot { margin: 0; flex-wrap: wrap; }
+
+/* 主题缩略图对应 Hob 的会话列表、消息和输入框。系统模式并排展示两种明暗。 */
+.pref-theme {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(12px, 2vw, 20px);
+  padding: 9px 3px 4px;
+}
+.pref-choice, .pref-swatches label {
+  position: relative;
+  display: grid;
+  cursor: pointer;
+  place-items: center;
+}
+.pref-choice { gap: 9px; font-size: 13.5px; color: var(--text2); }
+.pref-choice:has(:checked) { font-weight: 600; color: var(--text); }
+.pref-choice input, .pref-swatches input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; z-index: 1; }
+.pref-choice input:focus-visible + span, .pref-swatches input:focus-visible + span { outline: 2px solid var(--text); outline-offset: 5px; }
+.pref-demo {
+  --paper: #fff;
+  --rail: #efefec;
+  --ink: #bcbdbf;
+  --reply: #2c2c30;
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: clamp(74px, 7vw, 90px);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--text) 15%, transparent);
+  transition: box-shadow var(--t-fast) var(--ease-soft);
+}
+.pref-demo.mode-dark, .pref-demo.mode-system {
+  --paper: #242426;
+  --rail: #1b1b1d;
+  --ink: #737378;
+  --reply: #f1f1ef;
+}
+.pref-demo.mode-system {
+  --rail: #efefec;
+  --ink: #bcbdbf;
+  background: linear-gradient(90deg, #fff 50%, var(--paper) 50%);
+}
+.pref-choice input:checked + .pref-demo { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.pref-demo-side, .pref-demo-chat { display: flex; flex-direction: column; }
+.pref-demo-side { width: 29%; background: var(--rail); gap: 12%; padding: 10% 5%; }
+.pref-demo-side i { width: 85%; height: 4px; border-radius: 6px; background: var(--ink); }
+.pref-demo-side i:first-child { width: 100%; background: var(--accent); }
+.pref-demo-side i:last-child { width: 65%; }
+.pref-demo-chat { position: relative; flex: 1; }
+.pref-demo-chat i { position: absolute; border-radius: 8px; height: 15%; }
+.pref-demo-chat i:first-child { right: 10%; width: 46%; top: 16%; background: var(--reply); }
+.pref-demo-chat i:nth-child(2) { left: 10%; width: 51%; top: 43%; background: var(--ink); }
+.pref-demo-chat i:last-child { left: 10%; right: 10%; height: 17%; bottom: 10%; border: 1px solid var(--ink); }
+.pref-demo-chat i:last-child::after {
+  content: "";
+  position: absolute;
+  right: 3%;
+  top: 12%;
+  height: 76%;
+  aspect-ratio: 1;
+  background: var(--accent);
+  border-radius: 50%;
+}
+.pref-swatches { display: flex; align-items: center; }
+.pref-swatches label { width: 42px; height: 42px; color: white; }
+.pref-swatches label span {
+  --swatch: var(--swatch-light);
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--swatch);
+}
+html.dark .pref-swatches label span { --swatch: var(--swatch-dark); }
+.pref-swatches input:checked + span { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--swatch); }
+.pref-swatches svg { stroke-width: 2.5; }
+
+@media (hover: hover) {
+  .settings-link:not(.sel):hover, .pref-fold summary:hover { background: var(--hover); }
+  .pref-choice input:not(:checked):hover + .pref-demo { box-shadow: 0 0 0 2px var(--hover-strong); }
+  .pref-swatches label:hover { background: var(--hover); border-radius: 50%; }
+}
+
+.settings-page.narrow .settings-menu {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--side);
+}
+.settings-page.narrow .sethead { min-height: calc(50px + env(safe-area-inset-top, 0px)); }
+.settings-page.narrow .sethead .t { min-width: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-page.narrow .setnav-search-wrap { padding: 14px 16px; }
+.settings-page.narrow .setnav-search { height: 40px; }
+.settings-page.narrow .setnav-search input { font-size: 16px; }
+.settings-page.narrow .setnav-scroll { padding: 2px 16px calc(28px + env(safe-area-inset-bottom, 0px)); }
+.settings-menu .settings-links { gap: 0; background: var(--bg); border-radius: var(--r-md); padding: 0 14px; }
+.settings-menu .settings-group h2 { margin: 0 5px 7px; font-size: 13px; }
+.settings-menu .settings-group + .settings-group { margin-top: 18px; padding: 0; border: none; }
+.settings-menu .settings-link { font-size: 15px; min-height: 48px; padding: 10px 0; border-radius: 0; }
+.settings-menu .settings-link + .settings-link, .settings-menu .settings-extra { border-top: 1px solid var(--line); }
+.settings-menu .settings-link:active { background: var(--hover); }
+.settings-menu .settings-link-name { flex: 0 1 auto; }
+.settings-menu .settings-link-name + .settings-chevron, .settings-menu .settings-hint { margin-left: auto; }
+.settings-menu .settings-extra { padding-left: 12px; border-left: 0; margin: 0; border-bottom: 1px solid var(--line); }
+.settings-page.narrow .setmain { padding: 18px 18px calc(30px + env(safe-area-inset-bottom, 0px)); }
+.settings-page.narrow .setintro:not(:has(.d)) { display: none; }
+.settings-page.narrow .setmain-view > .setintro { margin-bottom: 18px; }
+.settings-page.narrow .pref-block:not(:last-child) { margin-bottom: 16px; }
+.settings-page.narrow .pref-block h2 { font-size: 14px; }
+.settings-page.narrow .pref-theme { gap: 14px; }
+.settings-page.narrow .pref-demo { height: clamp(52px, 15vw, 84px); }
+.settings-page.narrow .pref-row { gap: 6px 10px; padding: 11px 0; }
+.settings-page.narrow .pref-fields { padding-left: 0; }
+.settings-page.narrow .pref-fields .sfoot .note { flex-basis: 100%; }
+.settings-page.narrow .pref-row .tz { min-width: 0; }
+.settings-page.narrow .pref-fields input, .settings-page.narrow .pref-fields textarea,
+.settings-page.narrow .pref-row input:not([type="radio"]) { font-size: 16px; }
+.settings-page.narrow .dev { flex-wrap: wrap; }
+.settings-page.narrow .dev .n { overflow-wrap: anywhere; }
+
+@media (max-width: 400px) {
+  .settings-page.narrow .setmain { padding-inline: 14px; }
+  .pref-swatches label { width: 36px; }
+  .pref-swatches label span { width: 22px; height: 22px; }
+  .pref-row .seg > button { padding-inline: 9px; }
+  .pref-copy p { font-size: 12px; text-wrap: balance; }
+}
+
+/* 模型名称由服务商提供。窄栏将控件移到标签下面，避免长名称遮住用途。 */
+.settings-page .ms-top-right { max-width: 100%; }
+.settings-page .ms-defaults-wrap { container-type: inline-size; }
+.settings-page .ms-defaults-wrap .vals .ctl { min-width: 0; }
+.settings-page .ms-defaults-wrap .vals .ctl:last-child:not(:only-child) { flex-shrink: 0; }
+.settings-page .ms-defaults-wrap .vals .select-trigger { min-width: 0; }
+@container (max-width: 535px) {
+  .ms-defaults-wrap .mline { flex-direction: column; align-items: stretch; gap: 6px; padding-block: 12px; }
+  .ms-defaults-wrap .vals { gap: 8px; }
+  .ms-defaults-wrap .vals .ctl:first-child { flex: 1; }
+  .ms-defaults-wrap .vals .ctl:first-child .select-trigger { width: 100%; }
+  .ms-defaults-wrap .vals .ctl { gap: 5px; }
+  .ms-defaults-wrap .vals .pick { padding-inline: 8px; gap: 5px; background: var(--bg); }
+}
+.settings-page.narrow .ms-top-right, .settings-page.narrow .ms-top-right .seg { width: 100%; }
+.settings-page.narrow .setmain .seg > button { white-space: normal; text-wrap: balance; height: auto; min-height: 36px; padding: 4px 6px; }
+@media (max-width: 360px) {
+  .settings-page.narrow .pref-row { column-gap: 6px; }
+  .settings-page.narrow .pref-row .tz { width: 53%; }
+  .settings-page.narrow .setmain .seg > button { font-size: 12.5px; padding-inline: 3px; }
+  .settings-page.narrow .pref-row .seg > button { padding-inline: 10px; }
+}
