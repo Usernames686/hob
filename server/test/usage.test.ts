@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Assistant, Job, UsageView } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
+import { UsageService } from "../src/usage.ts";
+import { UsagePrices } from "../src/usage-prices.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
 const PRICES = {
@@ -224,5 +226,51 @@ describe("消耗统计", () => {
     } finally {
       hob.close();
     }
+  });
+});
+
+describe("话题与跨日统计", () => {
+  it("主会话、助手话题和群话题在归档及冷启动后保持相同总量，只有话题也会统计", async () => {
+    const hob = makeHob({}, { fetchImpl: fakePrices() });
+    try {
+      const { store, usage } = hob.runtime;
+      const user = addAssistant(hob, "writer", "编辑");
+      const at = "2026-11-06T02:00:00.000Z";
+      store.saveAssistantTopic({ id: "tp-a", assistantId: user.id, name: "试点", createdAt: at, createdBy: "user" });
+      const group = { id: "g-main", name: "测试群", purpose: "", ownerId: user.id, members: [user.id], createdAt: at };
+      store.saveGroup(group);
+      store.saveGroup({ ...group, id: "g-topic", parentId: group.id });
+      const add = (path: string, input: number) => writeSession(path, [assistantLine(at, { input })]);
+      const sum = async () => (await usage.view()).rows.reduce((n, r) => n + r.input, 0);
+      add(store.assistantTopicRouterFile(user.id, "tp-a"), 20);
+      expect(await sum()).toBe(20);
+      add(store.routerFile(user.id), 10);
+      add(store.groupMemberFile(group.id, user.id), 40);
+      add(store.groupMemberFile("g-topic", user.id), 80);
+      expect(await sum()).toBe(150);
+      store.archiveGroup(group.id, "g-archive", ["g-topic"]);
+      expect(await sum()).toBe(150);
+      store.archiveAssistant(user.id, "writer-archive");
+      expect(await sum()).toBe(150);
+      for (let i = 0; i < 2; i++) {
+        const prices = new UsagePrices({ home: hob.home, fetchImpl: fakePrices() });
+        const service = new UsageService({ home: hob.home, store, settings: hob.runtime.settings, prices });
+        expect((await service.view()).rows).toMatchObject([{ assistantId: "writer", input: 150, requests: 4 }]);
+      }
+    } finally { hob.close(); }
+  });
+  it.each([
+    ["Asia/Kolkata", "18:29", "18:30"], ["Asia/Kathmandu", "18:14", "18:15"],
+    ["Asia/Shanghai", "15:59", "16:00"], ["America/New_York", "04:59", "05:00"],
+  ])("按 %s 的当地午夜划分用量", async (timezone, before, after) => {
+    const hob = makeHob({}, { settings: { general: { timezone } }, fetchImpl: fakePrices() });
+    try {
+      const date = timezone === "America/New_York" ? "2026-11-05" : "2026-11-04";
+      writeSession(hob.runtime.store.routerFile("hob"), [
+        assistantLine(date + "T" + before + ":59Z", { input: 11 }),
+        assistantLine(date + "T" + after + ":00Z", { input: 22 }),
+      ]);
+      expect((await hob.runtime.usage.view()).rows.map(r => [r.day, r.input])).toEqual([["2026-11-04", 11], ["2026-11-05", 22]]);
+    } finally { hob.close(); }
   });
 });

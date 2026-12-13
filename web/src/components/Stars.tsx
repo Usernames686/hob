@@ -45,9 +45,9 @@ function StarRow({ star }: { star: StarredMessage }) {
     {long ? <Disclosure label={open ? t("收起") : t("展开")} open={open} onToggle={() => setOpen(!open)} /> : null}
     <div className="star-actions">
       <button className={`hob-icon-btn${copied ? " copied" : ""}`} title={copied ? t("已复制") : t("复制")} aria-label={copied ? t("已复制") : t("复制")} onClick={() => void copy()}><Icon name={copied ? "check" : "copy"} /></button>
-      <button className="hob-icon-btn" title={t("跳到原文")} aria-label={t("跳到原文")} onClick={() => void jumpToHistory(star.conversation, star.itemId)}><Icon name="out" /></button>
+      <button className="hob-icon-btn" title={t("跳到原文")} aria-label={t("跳到原文")} onClick={() => void jumpToHistory(star.conversation, star.itemId, star)}><Icon name="out" /></button>
       <button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={(event) => menu.toggle("star", event.currentTarget)}><Icon name="more" /></button>
-      {menu.menu ? createPortal(<div className="amenu" ref={menu.box}><button onClick={() => { menu.close(); void toggleStar(star.conversation, star.itemId); }}>{t("取消收藏")}</button></div>, document.body) : null}
+      {menu.menu ? createPortal(<div className="amenu" ref={menu.box}><button onClick={() => { menu.close(); void toggleStar(star.conversation, star.itemId, star); }}>{t("取消收藏")}</button></div>, document.body) : null}
     </div>
   </div>;
 }
@@ -103,7 +103,7 @@ export function Stars({ narrow, leaving = false }: { narrow: boolean; leaving?: 
         <div className="stars-empty"><span className="stars-empty-ic" aria-hidden="true"><Icon name="star" size={22} /></span><p>{t("还没有收藏的消息。在消息上点收藏，常用的结论、地址就能在这里找到。")}</p></div>
       ) : !stars.length ? (
         <div className="stars-empty"><span className="stars-empty-ic" aria-hidden="true"><Icon name="search" size={20} /></span><p>{t("没有找到匹配的收藏消息")}</p></div>
-      ) : <div className="stars-list">{stars.map((star) => <StarRow key={`${conversationKey(star)}:${star.itemId}`} star={star} />)}</div>}
+      ) : <div className="stars-list">{stars.map((star) => <StarRow key={`${conversationKey(star)}:${star.itemId}:${star.at}:${star.starredAt}`} star={star} />)}</div>}
     </section>
   </main>;
 }

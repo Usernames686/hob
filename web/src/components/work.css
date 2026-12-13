@@ -1,0 +1,114 @@
+/* 事项入口沿用首页颜色。原生对话框负责焦点和键盘隔离。 */
+.wi-entry, .wi-dialog { color:var(--text); font-size:14px; line-height:1.55; }
+.wi-entry { margin-top:20px; display:flex; align-items:center; justify-content:flex-start; gap:9px; border:1px solid var(--surface-hairline); border-radius:16px; width:100%; min-width:0; padding:14px 16px; background:var(--card); text-align:left }
+.wi-entry:hover { background:var(--panel) }
+.mlist .wi-entry { margin:8px 0 12px; padding:12px; }
+.wi-entry b { white-space:nowrap; font-weight:600 }
+.wi-entry svg { flex-shrink:0 }
+.wi-count { color:var(--utext); background:var(--user); border-radius:20px; padding:0 7px; min-width:20px; font-size:12px; text-align:center }
+.wi-hint { margin-left:auto; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text2); font-size:13px }
+.wi-dialog { position:fixed; inset:0; margin:auto; border:1px solid var(--surface-hairline); padding:0; border-radius:23px; width:min(1170px,95vw); max-width:none; height:min(830px,91dvh); max-height:none; background:var(--panel); box-shadow:0 25px 80px #0002; overflow:hidden; text-align:left }
+.wi-dialog[open] { display:flex; flex-direction:column }
+.wi-dialog::backdrop { background:#16171b52; backdrop-filter:blur(6px) }
+.wi-dialog h2, .wi-dialog h3, .wi-dialog p { margin:0 }
+.wi-dialog button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:36px; padding:6px 10px; border-radius:11px; font-size:14px; line-height:1.45; color:var(--text) }
+.wi-dialog button:hover { background:var(--sel) }
+.wi-dialog button:disabled { opacity:.45; cursor:default }
+.wi-dialog button:focus-visible, .wi-entry:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+.wi-dialog h2 { font-size:19px; font-weight:650; letter-spacing:-.02em }
+.wi-dialog h3 { font-size:15px; font-weight:620; margin:18px 0 10px }
+.wi-dialog .wi-head { display:flex; gap:7px; padding:14px 18px 14px 22px; align-items:center; border-bottom:1px solid var(--line); background:var(--bg) }
+.wi-head .wi-view { margin-left:14px }
+.wi-dialog .wi-back { display:none }
+.wi-refresh { margin-left:auto }
+.wi-dialog .wi-view { display:flex; align-items:center; background:var(--field); gap:2px; padding:3px; border-radius:13px }
+.wi-dialog .wi-view button { min-height:32px; padding:6px 13px; border-radius:10px; color:var(--text2); font-size:13px; font-weight:510; white-space:nowrap }
+.wi-dialog .wi-view [aria-pressed=true] { color:var(--text); background:var(--card); box-shadow:0 1px 4px #0001; font-weight:610 }
+.wi-main { flex:1; min-height:0; display:grid; grid-template-columns:clamp(255px,24vw,307px) minmax(0,1fr) }
+.wi-queue { display:flex; flex-direction:column; border-right:1px solid var(--line); background:var(--side); min-height:0 }
+.wi-list { flex:1; min-height:0; overflow:auto; padding:11px; overscroll-behavior:contain }
+.wi-dialog .wi-list button { width:100%; justify-content:flex-start; border-radius:16px; padding:14px 11px; margin:2px 0; gap:9px; text-align:left }
+.wi-list button[aria-current=true] { background:var(--sel) }
+.wi-list button>span:not(:first-child) { flex:1; min-width:0 }
+.wi-list b,.wi-list small { display:block; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+.wi-list b { font-size:14px; font-weight:610 }
+.wi-list small { margin-top:5px; color:var(--text2); font-size:12px }
+.wi-list time { flex:none; align-self:flex-start; color:var(--text2); font-size:11.5px; margin-left:auto; font-variant-numeric:tabular-nums }
+.wi-dialog strong { font-weight:590 }
+.wi-dialog .issue { color:color-mix(in srgb,var(--danger) 73%,var(--text)) }
+.wi-dialog .confirm,.wi-dialog .verify { color:color-mix(in srgb,#c88014 70%,var(--text)) }
+.wi-dialog .review { color:color-mix(in srgb,#9666ee 77%,var(--text)) }
+.wi-dialog .handled { color:color-mix(in srgb,var(--ok) 76%,var(--text)) }
+.wi-pages,.wi-buttons,.wi-line { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.wi-pages { justify-content:space-between; padding:7px 12px; border-top:1px solid var(--line); color:var(--text2); font-size:12px }
+.wi-line { justify-content:space-between; color:var(--text2); font-size:13px; margin-bottom:14px }
+.wi-line h3 { margin:0; color:var(--text) }
+.wi-main .wi-empty,.wi-error { margin:auto; padding:30px 16px; text-align:center; color:var(--text2); overflow-wrap:anywhere }
+.wi-detail { display:flex; flex-direction:column; background:var(--bg); min-height:0; min-width:0 }
+.wi-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(206px,27%); overflow:auto; flex:1; overscroll-behavior:contain; overflow-wrap:anywhere }
+.wi-content { padding:clamp(22px,2.35vw,38px); min-width:0 }
+.wi-content h2 { font-size:clamp(21px,2vw,26px); line-height:1.4 }
+.wi-content .wi-description { margin:10px 0 20px; color:var(--text2); line-height:1.78 }
+.wi-round { color:var(--text2); font-size:12.5px; padding:13px 0; margin:4px 0; border-top:1px solid var(--line) }
+.wi-report { max-width:100%; overflow:auto; white-space:normal; line-height:1.8 }
+.wi-report p+p { margin-top:10px }
+.wi-report ul,.wi-report ol { padding-inline-start:1.6em }
+.wi-report img { max-width:100% }
+.wi-diff { display:grid; gap:3px; margin-bottom:14px }
+.wi-diff>div { padding:10px 13px; display:grid; grid-template-columns:20px minmax(0,1fr); white-space:pre-wrap; line-height:1.8; border-radius:9px }
+.wi-diff .added { color:color-mix(in srgb,var(--ok) 60%,var(--text)); background:color-mix(in srgb,var(--ok) 10%,var(--bg)) }
+.wi-diff .removed { color:color-mix(in srgb,var(--danger) 55%,var(--text)); background:color-mix(in srgb,var(--danger) 8%,var(--bg)) }
+.wi-diff .removed span { text-decoration:line-through; text-decoration-color:color-mix(in srgb,currentColor 50%,transparent) }
+.wi-diff + small { color:var(--text2); font-size:12px }
+.wi-context { border-left:1px solid var(--line); background:var(--panel); padding:27px 20px; min-width:0 }
+.wi-context h3 { font-size:14px }
+.wi-context h3:first-child { margin-top:0 }
+.wi-context p { color:var(--text2); white-space:pre-wrap; font-size:13px; line-height:1.82 }
+.wi-dialog .wi-link { gap:9px; color:var(--text); font-size:13px; padding:8px 0; display:flex; width:100%; justify-content:flex-start; text-align:left; overflow-wrap:anywhere }
+.wi-dialog .wi-link:hover { background:transparent; color:var(--accent) }
+.wi-link svg { flex:none }
+.wi-link.origin { border-top:1px solid var(--line); padding-top:17px; border-radius:0; margin-top:21px }
+.wi-actions { padding:14px 20px; border-top:1px solid var(--line); max-height:55%; overflow:auto }
+.wi-actions textarea { width:100%; padding:13px; border-radius:14px; background:var(--field); border:1px solid var(--line); margin-bottom:9px; resize:vertical; font:inherit; color:var(--text) }
+.wi-buttons { justify-content:flex-end }
+.wi-buttons button { min-height:42px; border-radius:24px; padding:9px 16px; background:var(--field) }
+.wi-buttons .primary,.wi-buttons .primary:hover { color:var(--utext); background:var(--user); font-weight:610 }
+.wi-buttons .primary:hover { opacity:.87 }
+.wi-actions p,.wi-dialog .wi-error { color:var(--danger); padding:8px 14px; overflow-wrap:anywhere; font-size:13px }
+.wi-form { flex:1; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain }
+.wi-form h2 { color:var(--text) }
+.wi-form label { display:block; font-size:14px; font-weight:590; margin-top:20px }
+.wi-form label :is(input,textarea,select) { display:block; width:100%; margin-top:6px; color:var(--text); background:var(--field); border:1px solid var(--line); border-radius:12px; padding:11px 13px; font-family:inherit; font-size:15px; font-weight:400; line-height:1.6; resize:vertical }
+.wi-form small { display:block; color:var(--text2); font-size:13px; margin-top:6px }
+.wi-form .wi-preview { white-space:pre-wrap; color:var(--text2); line-height:1.8; padding-left:14px; border-left:2px solid var(--line) }
+.wi-dialog .wi-notice { padding:9px 22px; font-size:13px; color:var(--text); background:color-mix(in srgb,var(--ok) 8%,var(--bg)); border-bottom:1px solid var(--line) }
+@media (max-width:1050px) {
+  .wi-body { grid-template-columns:minmax(0,1fr); display:block }
+  .wi-context { border-left:none; border-top:1px solid var(--line); padding:22px }
+}
+@media (max-width:767px) {
+  .wi-dialog { width:100vw; height:100dvh; border:none; border-radius:0; padding-top:env(safe-area-inset-top) }
+  .wi-dialog .wi-head { flex-wrap:wrap; padding:8px 12px; gap:5px }
+  .wi-dialog .wi-head button { min-width:40px; min-height:40px }
+  .wi-head h2 { font-size:17px; margin-left:5px }
+  .wi-head .wi-view { width:100%; margin:0; order:3 }
+  .wi-dialog .wi-head .wi-view button { flex:1; min-height:36px; padding:5px 2px; white-space:normal; font-size:12.5px }
+  .wi-main { grid-template-columns:minmax(0,1fr) }
+  .wi-dialog:not(.selected) .wi-main>:not(.wi-queue),.wi-dialog.selected .wi-queue,.wi-dialog.selected .wi-head .wi-view { display:none }
+  .wi-dialog.selected .wi-back { display:inline-flex }
+  .wi-list { padding:4px 8px }
+  .wi-list b { font-size:15.5px }
+  .wi-list button[aria-current=true] { background:transparent }
+  .wi-list small,.wi-list time { font-size:13px }
+  .wi-context,.wi-content { padding:18px 17px }
+  .wi-actions,.wi-pages { padding:12px 13px max(12px,env(safe-area-inset-bottom)) }
+  .wi-actions textarea { font-size:16px }
+  .wi-form label :is(input,textarea,select) { font-size:16px }
+  .wi-head .wi-view button { overflow-wrap:anywhere; text-align:center }
+  .wi-form .wi-line h2 { max-width:100% }
+  .wi-buttons button { min-height:44px; padding:9px 13px; font-size:13.5px }
+  .wi-buttons { gap:6px }
+  .wi-content .wi-view button { padding-inline:9px; min-height:36px }
+  .wi-buttons button svg { width:15px }
+  .wi-dialog .wi-link { min-height:44px }
+}

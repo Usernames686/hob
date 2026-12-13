@@ -2,7 +2,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { Approval, ApprovalOption } from "../../../shared/types.ts";
-import { collectAwayDigest } from "../away-digest.ts";
+import { awayDigestItems } from "../away-digest.ts";
 import { homeGroups } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { isImeCompositionEvent } from "../mention.ts";
@@ -22,7 +22,9 @@ import {
   sendFromHome,
   useApp,
 } from "../store.ts";
+import { PushPrompt } from "./PushPrompt.tsx";
 import { AwayDigest } from "./AwayDigest.tsx";
+import { WorkInbox } from "./WorkInbox.tsx";
 import { ComposerAttachments, sendName } from "./Chat.tsx";
 
 function greeting(hour = new Date().getHours()): string {
@@ -54,9 +56,10 @@ export function Home() {
   const fileInput = useRef<HTMLInputElement>(null);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const g = useMemo(() => homeGroups(s), [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.routines, s.query, s.homeFilter, s.homeOrder, s.delegations, s.tick]);
-  const awayItems = useMemo(() => collectAwayDigest(s, s.awayDismissedAt), [s.assistants, s.assistantTopics, s.groups, s.jobs, s.delegations, s.awayDismissedAt, s.tick]);
-  const waiting = g.asks.length;
-  const summary = [waiting ? t("{n} 件等你确认", { n: waiting }) : "", g.live.length ? t("{n} 件进行中", { n: g.live.length }) : ""].filter(Boolean).join(" · ") || t("现在没有要你处理的事");
+  const awayItems = useMemo(() => awayDigestItems(s, s.awayDismissedAt), [s.assistants, s.assistantTopics, s.groups, s.jobs, s.delegations, s.awayDismissedAt, s.awayReceipts, s.tick]);
+  const [pending, setPending] = useState<number>();
+  const waiting = Math.max(pending ?? 0, g.asks.length);
+  const summary = [waiting ? t("{n} 件待处理", { n: waiting }) : "", g.live.length ? t("{n} 件进行中", { n: g.live.length }) : ""].filter(Boolean).join(" · ") || (pending === 0 ? t("现在没有要你处理的事") : "");
   const hasPayload = Boolean(text.trim() || s.homeAttachments.length);
 
   useLayoutEffect(() => {
@@ -156,12 +159,12 @@ export function Home() {
           />
         ) : null}
         <h1>{greeting(hour)}</h1>
-        <p className="home-sum">
+        {summary && <p className="home-sum">
           <span className="home-sum-pill">
             <span className={`home-sum-dot${waiting > 0 ? " ask" : g.live.length > 0 ? " live" : ""}`} aria-hidden="true" />
             {summary}
           </span>
-        </p>
+        </p>}
         <div className="comp home-ask" onPaste={onPaste}>
           <ComposerAttachments attachments={s.homeAttachments} onRemove={removeHomeAttachment} />
           <div className="comp-main">
@@ -205,6 +208,7 @@ export function Home() {
             </button>
           </div>
         </div>
+        <WorkInbox onCount={setPending} />
         {(askCards.length || liveCards.length || awayItems.length) ? (
           <div className="home-deck">
             {askCards.length ? (
@@ -313,6 +317,7 @@ export function Home() {
             ) : null}
           </div>
         ) : null}
+        <PushPrompt />
       </div>
     </main>
   );

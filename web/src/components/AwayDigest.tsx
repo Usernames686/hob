@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { plainText } from "../../../shared/plain-text.ts";
-import { collectAwayDigest, type AwayDigestItem } from "../away-digest.ts";
+import { AWAY_DIGEST_LIMIT, awayDigestItems, type AwayDigestItem } from "../away-digest.ts";
 import {
   closePanelPages, dismissAwayDigest, openAssistantMain, openAssistantTopic, openGroupHome, openJob,
   shallow, useAppSelect, type State,
@@ -9,7 +10,7 @@ import { fmtList } from "../util.ts";
 
 const pickDigest = (s: State) => ({
   assistants: s.assistants, assistantTopics: s.assistantTopics, groups: s.groups,
-  jobs: s.jobs, delegations: s.delegations, awayDismissedAt: s.awayDismissedAt, tick: s.tick,
+  jobs: s.jobs, delegations: s.delegations, awayDismissedAt: s.awayDismissedAt, awayReceipts: s.awayReceipts, tick: s.tick,
 });
 
 function openItem(item: AwayDigestItem) {
@@ -22,14 +23,20 @@ function openItem(item: AwayDigestItem) {
 
 export function AwayDigest({ compact = false, items: providedItems }: { compact?: boolean; items?: AwayDigestItem[] }) {
   const s = useAppSelect(pickDigest, shallow);
-  const items = providedItems ?? collectAwayDigest(s, s.awayDismissedAt);
-  if (!items.length) return null;
-  const title = t("你离开时办完的事");
+  const [limit, setLimit] = useState(AWAY_DIGEST_LIMIT);
+  const all = providedItems ?? awayDigestItems(s, s.awayDismissedAt);
+  if (!all.length) return null;
+  const items = all.slice(0, limit);
+  const issues = all.filter(row => row.status === "issue").length;
+  const title = t("离开期间 · 共 {n} 条", { n: all.length }) + (issues ? " · " + t("{n} 条需跟进", { n: issues }) : "");
   return (
     <section className={`away-digest${compact ? " compact" : ""}`} aria-label={title}>
       <div className="home-sec-head">
         <span>{title}</span>
-        <button type="button" className="home-sec-more" onClick={() => dismissAwayDigest()}>{t("知道了")}</button>
+        <button type="button" className="home-sec-more" onClick={() => {
+          dismissAwayDigest(items);
+          setLimit(AWAY_DIGEST_LIMIT);
+        }}>{t("知道了")}</button>
       </div>
       <div className="away-list">
         {items.map((item) => (
@@ -43,6 +50,9 @@ export function AwayDigest({ compact = false, items: providedItems }: { compact?
           </button>
         ))}
       </div>
+      {all.length > limit && <button type="button" className="home-sec-more away-more" onClick={() => setLimit(n => n + AWAY_DIGEST_LIMIT)}>
+        {t("再显示 {n} 条", { n: Math.min(AWAY_DIGEST_LIMIT, all.length - limit) })}
+      </button>}
     </section>
   );
 }

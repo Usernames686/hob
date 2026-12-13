@@ -3,7 +3,7 @@ import { isSentAs, pendingItem, type PendingMessage } from "../src/outbox.ts";
 
 const base: PendingMessage = {
   localId: "local-1",
-  assistantId: "hob",
+  to: "hob",
   at: "2026-11-03T04:00:00.000Z",
   text: "我吃的啥",
   attachments: [
@@ -14,6 +14,16 @@ const base: PendingMessage = {
 };
 
 describe("发件箱", () => {
+  it("同文的另一条消息、不同引用和转发不会认领占位消息，迟到的精确回执可以确认未送达项", () => {
+    const sent = { ...base, quote: { itemId: "j1", text: "这份吗" }, attachments: [] };
+    const incoming = { ...pendingItem(sent), kind: "user" as const, id: "remote" };
+    expect(isSentAs(sent, { ...incoming, clientMessageId: "other" })).toBe(false);
+    expect(isSentAs(sent, { ...incoming, quote: { itemId: "j2", text: "这份吗" } })).toBe(false);
+    expect(isSentAs(sent, { ...incoming, quote: undefined })).toBe(false);
+    expect(isSentAs(sent, { ...incoming, forwardedFrom: { assistantId: "hob" } })).toBe(false);
+    expect(isSentAs(sent, incoming)).toBe(true);
+    expect(isSentAs({ ...sent, status: "failed" }, { ...incoming, clientMessageId: sent.localId })).toBe(true);
+  });
   it("待发消息画成用户消息：没传好的附件用带原名的占位路径", () => {
     expect(pendingItem(base)).toEqual({
       kind: "user",

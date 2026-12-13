@@ -151,7 +151,7 @@ export const Panel = memo(function Panel({ mobile = false, page }: { mobile?: bo
         {kind === "now" && !group && !assistantTopic ? <button className="hob-icon-btn" title={t("编辑助手")} onClick={openAssistantPanel}><Icon name="edit" size={17} /></button> : null}
         {kind === "now" && group ? <button className="hob-icon-btn" title={t("编辑群")} onClick={() => openGroupSettings(group.parentId ?? group.id)}><Icon name="edit" size={17} /></button> : null}
         {kind === "routines" ? <button className="hob-icon-btn" title={t("新建定时任务")} onClick={openNewRoutine}><Icon name="plus" size={17} /></button> : null}
-        {panel.kind === "routine" ? <button className="hob-btn hob-btn-primary hob-btn-compact" onClick={() => void runRoutine(panel.id)}>{t("立即运行")}</button> : null}
+        {panel.kind === "routine" ? <button className="hob-btn hob-btn-primary hob-btn-compact" disabled={s.routines.some((r) => r.id === panel.id && r.stopReason === "unconfirmed")} onClick={() => void runRoutine(panel.id)}>{t("立即运行")}</button> : null}
       </PanelHead> : null}
       <div className={`pbody sidebar-page-${kind}`}>
         {panel.kind === "artifact" ? (
@@ -726,6 +726,7 @@ function GroupMemberModels({ aid, groupId }: { aid: string; groupId: string }) {
 
 /** 停了的定时任务怎么说：列表和详情用同一句，详情后面再带时间。 */
 function stoppedText(routine: Routine): string | undefined {
+  if (routine.stopReason === "unconfirmed") return t("交接未确认，已暂停，请核对后再启用");
   if (routine.stopReason === "hit") return t("已触发，已停止");
   if (routine.stopReason === "finished") return t("已完成");
   if (routine.stopReason === "expiredWhileClosed") return t("已过期，已停止");
@@ -736,7 +737,7 @@ function routineDetail(r: Routine, s: ReturnType<typeof useApp>) {
   const topic = r.groupId ? s.groups.find((g) => g.id === r.groupId) : undefined;
   const assistantTopic = !r.groupId && r.topicId ? (s.assistantTopics ?? []).find((item) => item.id === r.topicId && item.assistantId === r.assistantId) : undefined;
   const topicName = topic?.parentId ? topic.name : assistantTopic?.name;
-  return <>{r.active ? <>{cronText(r.schedules[0] ?? "")}{r.check ? r.checks?.failing ? <> · <span className="rt-bad">{t("检查失败")}</span></> : ` · ${t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}` : r.runs[0] ? <> · {t("上次")} {r.runs[0].status === "handed" ? t("交给群主") : <StatusTag meta={JOB_STATUS[r.runs[0].status]} />} {fmtWhen(r.runs[0].at)}</> : null}</> : stoppedText(r) ?? t("已暂停")}{topicName ? ` · ${t("发到话题「{name}」", { name: topicName })}` : ""}</>;
+  return <>{r.active ? <>{cronText(r.schedules[0] ?? "")}{r.check ? r.checks?.failing ? <> · <span className="rt-bad">{t("检查失败")}</span></> : ` · ${t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}` : r.runs[0] ? <> · {t("上次")} {r.runs[0].status === "handed" ? (r.groupId ? t("交给群主") : t("交给助手")) : <StatusTag meta={JOB_STATUS[r.runs[0].status]} />} {fmtWhen(r.runs[0].at)}</> : null}</> : stoppedText(r) ?? t("已暂停")}{topicName ? ` · ${t("发到话题「{name}」", { name: topicName })}` : ""}</>;
 }
 
 function RoutineList({ groupId, topicId }: { groupId?: string; topicId?: string }) {
@@ -968,17 +969,21 @@ function ScheduleRow({
   value,
   onSave,
   onRemove,
+  onAdd,
 }: {
   value: string;
   onSave: (next: string) => void;
-  /** 不止一个执行时间时才能删 */
   onRemove?: () => void;
+  /** 新增行先在本地编辑，按完成后才写入计划。 */
+  onAdd?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!onAdd);
+  const [custom, setCustom] = useState(false);
   const sch = parseCron(value);
+  if (custom) sch.kind = "raw";
 
   // 具体时间点只显示、能删；cron 编辑器改不了它
-  if (timePointText(value)) {
+  if (!onAdd && timePointText(value)) {
     return (
       <div className="w">
         <Icon name="clock" size={15} />
@@ -1002,6 +1007,7 @@ function ScheduleRow({
   }
 
   const update = (patch: Partial<Schedule>) => {
+    if (patch.kind) setCustom(patch.kind === "raw");
     const base: Schedule = sch.kind === "raw" ? { ...sch, kind: "daily" } : sch;
     onSave(scheduleCron({ ...base, ...patch }));
   };
@@ -1035,11 +1041,11 @@ function ScheduleRow({
         />
       )}
       {onRemove ? (
-        <button className="hob-btn hob-btn-danger" onClick={onRemove}>
-            {t("删除")}
-          </button>
+        <button className={onAdd ? "hob-btn" : "hob-btn hob-btn-danger"} onClick={onRemove}>
+          {onAdd ? t("取消") : t("删除")}
+        </button>
       ) : null}
-      <button className="hob-btn" onClick={() => setOpen(false)}>
+      <button className="hob-btn" onClick={onAdd ?? (() => setOpen(false))}>
         {t("完成")}
       </button>
     </div>
@@ -1121,7 +1127,22 @@ function RoutineEditor({ id }: { id: string }) {
   const place = s.groups.find((group) => group.id === r?.groupId);
   const group = s.groups.find((item) => item.id === (place?.parentId ?? place?.id));
   const [scriptOpen, setScriptOpen] = useState(false);
+  const [draftTime, setDraftTime] = useState<string>();
   if (!r) return <Empty>{t("这个定时任务已不存在。")}</Empty>;
+
+  const saveTime = (value: string, index: number) => {
+    const normalize = (s: string) => s.trim().replace(/\s+/g, " ");
+    const next = normalize(value);
+    if (!next) return;
+    if (r.schedules.some((s, i) => i !== index && normalize(s) === next)) {
+      setNotice(t("这个执行时间已存在"));
+      return;
+    }
+    const schedules = r.schedules.slice();
+    schedules[index] = next;
+    void saveRoutine(r.id, { schedules });
+    if (index === r.schedules.length) setDraftTime(undefined);
+  };
 
   return (
     <>
@@ -1168,11 +1189,7 @@ function RoutineEditor({ id }: { id: string }) {
           <ScheduleRow
             key={i}
             value={c}
-            onSave={(next) => {
-              const arr = r.schedules.slice();
-              arr[i] = next;
-              void saveRoutine(r.id, { schedules: arr });
-            }}
+            onSave={(next) => saveTime(next, i)}
             onRemove={
               r.schedules.length > 1
                 ? () => void saveRoutine(r.id, { schedules: r.schedules.filter((_, j) => j !== i) })
@@ -1180,10 +1197,14 @@ function RoutineEditor({ id }: { id: string }) {
             }
           />
         ))}
-        <button className="w" onClick={() => void saveRoutine(r.id, { schedules: [...r.schedules, "0 9 * * *"] })}>
-          <Icon name="plus" size={14} />
-          {t("添加执行时间")}
-        </button>
+        {draftTime !== undefined ? (
+          <ScheduleRow value={draftTime} onSave={setDraftTime} onAdd={() => saveTime(draftTime, r.schedules.length)} onRemove={() => setDraftTime(undefined)} />
+        ) : (
+          <button className="w" onClick={() => setDraftTime("0 9 * * *")}>
+            <Icon name="plus" size={14} />
+            {t("添加执行时间")}
+          </button>
+        )}
       </div>
       {r.once || stoppedText(r) ? (
         <div className="rt-when-note">
@@ -1200,7 +1221,7 @@ function RoutineEditor({ id }: { id: string }) {
               {t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}{r.checks?.lastAt ? ` · ${t("上次")} ${fmtWhen(r.checks.lastAt)}` : ""}
             </div>
             {r.checks?.failing ? <div className="rt-check-line badline">{t("失败原因：{error}", { error: r.checks.failing })}</div> : null}
-            {r.checks?.history?.filter(check => check.outcome !== "quiet").map((check, index) => <div className={`rt-check-line${check.outcome === "failed" ? " badline" : ""}`} key={`${check.at}-${index}`}>{fmtWhen(check.at)} · {check.outcome === "failed" ? t("检查失败") : r.check?.then === "notify" ? t("有输出，已发到对话") : r.groupId ? t("有输出，已交给群主") : t("有输出，已交给助手")}</div>)}
+            {r.checks?.history?.filter(check => check.outcome !== "quiet").map((check, index) => <div className={`rt-check-line${check.outcome === "failed" ? " badline" : ""}`} key={`${check.at}-${index}`}>{fmtWhen(check.at)} · {check.outcome === "failed" ? t("检查失败") : t("检查有输出")}</div>)}
           </div>
           <Disclosure className="rt-script" label={t("检查脚本")} count={t("{n} 行", { n: r.check.script.split("\n").length })} open={scriptOpen} onToggle={() => setScriptOpen(value => !value)}>
             <pre className="mono">{r.check.script}</pre>
@@ -1212,7 +1233,7 @@ function RoutineEditor({ id }: { id: string }) {
       <div className="group-card sidebar-card-group sidebar-runs">
       {r.runs.length ? (
         r.runs.map((run) => {
-          if (!run.jobId) return <div className="run" key={run.at}><span className="rt">{fmtWhen(run.at)} · {t("交给群主")}</span></div>;
+          if (!run.jobId) return <div className="run" key={run.at}><span className="rt">{fmtWhen(run.at)} · {r.groupId ? t("交给群主") : t("交给助手")}</span></div>;
           const job = s.jobs[run.jobId];
           const st = job?.status ?? run.status;
           const spinning = st === "running" || st === "queued";

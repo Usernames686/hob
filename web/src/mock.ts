@@ -75,6 +75,9 @@ import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from ".
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type HobApi } from "./api.ts";
+import { workJob, workJobDetail, workPage, workLists, type WorkItem, type WorkDetail } from "../../shared/work.ts";
+import { templateText, type WorkTemplate } from "../../shared/work-templates.ts";
+import { matchesStar } from "../../shared/stars.ts";
 import { jobActionsEn } from "../../server/src/i18n/en/user-facing.ts";
 import { addEnglish, currentLocale, t } from "../../shared/i18n.ts";
 import { assistantAbilities, assistantDetails, assistantGreeting, assistantNameError, assistantNameTaken, assistantSlugBase, manualAssistantSprite } from "../../shared/assistant-create.ts";
@@ -1322,6 +1325,15 @@ cp now.txt "$seen"`,
   ];
 
   if (scene === "home-attention") {
+    jobs["demo-report"] = {
+      id: "demo-report", title: "产品试点周报", assistantId: "po", groupId: "g-dev", status: "done",
+      createdAt: minsAgo(50), endedAt: minsAgo(5), reviewRequested: true, stats: { reads: 2, edits: 1, commands: 0 }, activity: [],
+      instruction: "整理本周试点情况，区分已确认的事和下周要决定的事，先给我看。",
+      rounds: [{ status: "done", summary: "试点已对全公司开放。\n下周继续跟进反馈。", followUp: "核对试点范围和复盘日期。" }],
+      summary: "目前仅设计组开放试点。\n小林周二汇总反馈，产品组周三复盘并决定是否扩围。",
+    };
+    jobs["demo-export"] = { ...jobs["demo-report"], id: "demo-export", title: "导出访谈纪要", status: "failed", reviewRequested: false,
+      summary: undefined, rounds: [], statusReason: "导出 PDF 时服务重启，原始草稿已保留。", instruction: "将访谈纪要导出为 PDF。" };
     approvals["ap-home-attention"] = {
       id: "ap-home-attention",
       assistantId: "po",
@@ -3685,6 +3697,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   let embeddingKeyConfigured = false;
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
+  const workReceipts = new Map<string, WorkItem>();
+  const workSnapshots = new Map<string, WorkDetail>();
+  let templates: WorkTemplate[] = [];
+  const workSources = () => ({ jobs: Object.values(db.jobs).map(workJob), approvals: Object.values(db.approvals),
+    delegations: Object.values(db.delegations), routines: db.routines, receipts: [...workReceipts.values()] });
+  const workDetail = async (key: string): Promise<WorkDetail> => {
+    const saved = workSnapshots.get(key);
+    if (saved) return clone(saved);
+    const { pending, results } = workLists(workSources());
+    const item = [...pending, ...results].find(r => r.key === key);
+    if (!item) throw new ApiError(409, "事项已更新");
+    const detail = item.source === "job" ? workJobDetail(item, db.jobs[item.id]) :
+      { item, request: db.routines.find(r => r.id === item.id)?.instruction ?? db.delegations[item.id]?.text ?? item.title,
+        result: db.approvals[item.id]?.detail ?? db.delegations[item.id]?.reply };
+    if (!detail) throw new ApiError(409, "事项已更新");
+    return clone({ ...detail, revision: key });
+  };
   const assistant = (id: string) => db.assistants.find((a) => a.id === id);
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
@@ -3866,17 +3895,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   }) : [];
   return {
     stars: async () => ({ stars: clone(stars) }),
-    addStar: async ({ conversation, itemId }) => {
-      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
+    addStar: async ({ conversation, itemId, snapshot }) => {
+      const owner = conversation.kind === "topic" ? db.assistantTopics.find(t => t.id === conversation.id)?.assistantId : undefined;
+      const id = owner ? owner + "@" + conversation.id : conversation.id;
+      const item = (conversation.kind === "group" ? db.groupItems[id] : db.items[id])?.find((entry) => entry.id === itemId);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
       const starItem = item as { id: string; at: string; text: string; speaker?: string };
-      const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : conversation.id);
+      if (snapshot && (snapshot.at !== starItem.at || snapshot.text !== starItem.text)) throw new ApiError(409, "原文已变化");
+      const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : owner ?? conversation.id);
       const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker, at: starItem.at, starredAt: new Date().toISOString(), text: starItem.text };
-      stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
+      stars = [star, ...stars.filter(old => !matchesStar(old, conversation, itemId, star))];
       emit({ type: "stars" });
       return { star: clone(star) };
     },
-    deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    deleteStar: async ({ conversation, itemId, snapshot }) => { stars = stars.filter(star => !matchesStar(star, conversation, itemId, snapshot)); emit({ type: "stars" }); return { ok: true }; },
     searchHistory: async (query) => {
       const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
       const snippetOf = (text: string) => {
@@ -3907,7 +3939,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           : ref.kind === "assistant"
             ? assistantName
             : db.groups.find((g) => g.id === ref.id)?.name ?? ref.id;
-        return [{ conversation: ref, conversationName, itemId: item.id, speaker, speakerName: speaker === "user" ? "用户" : db.assistants.find((a) => a.id === speaker)?.name ?? speaker, at: item.at, snippet: snippetOf(item.text), starred: stars.some((star) => star.conversation.kind === ref.kind && star.conversation.id === ref.id && star.itemId === item.id) }];
+        return [{ conversation: ref, conversationName, itemId: item.id, speaker, speakerName: speaker === "user" ? "用户" : db.assistants.find((a) => a.id === speaker)?.name ?? speaker, at: item.at, snippet: snippetOf(item.text), starred: stars.some(star => matchesStar(star, ref, item.id, item)) }];
       }).sort((a, b) => b.at.localeCompare(a.at));
       return { results: results.slice(0, 50), total: results.length };
     },
@@ -3945,6 +3977,47 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     deleteKnowledgeEntry: async (id) => { entries = entries.filter((e) => e.id !== id); emit({ type: "knowledge" }); return { ok: true }; },
     uploadKnowledge: async (collection, files) => { const added = files.map((file, i): KnowledgeEntry => ({ id: `k-${Date.now()}-${i}`, origin: "upload", name: file.name, kind: "other", path: URL.createObjectURL(file), hash: `mock-${Date.now()}-${i}`, size: file.size, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), collections: [collection] })); entries.unshift(...added); emit({ type: "knowledge" }); return { entries: clone(added) }; },
     me: async () => {},
+    work: async (tab, page) => workPage(workSources(), tab, page),
+    workDetail,
+    workTemplates: async () => clone(templates),
+    changeWorkTemplate: async command => {
+      const { key, revision } = command;
+      const old = templates.find(row => row.key === key);
+      const source = workReceipts.get(key);
+      if (source?.decision !== "accepted" || old?.revision !== revision) throw new ApiError(409, "事项已更新");
+      const next = templates.filter(row => row.key !== key);
+      if (command.action === "save") {
+        const text = templateText(command.text);
+        if (!text) throw new ApiError(400, "事项操作无效");
+        next.unshift({ ...text, key, assistantId: source.assistantId, revision: String(Date.now()), updatedAt: new Date().toISOString() });
+      }
+      templates = next;
+      emit({ type: "work", templates: true });
+      return clone(templates);
+    },
+    workAction: async (key, cmd) => {
+      const detail = await workDetail(key);
+      const { item } = detail;
+      const at = new Date().toISOString();
+      if (item.decision || (cmd.action === "read" && item.readAt)) return { ok: true };
+      if (cmd.action === "revise" || cmd.action === "continue") {
+        const j = db.jobs[item.id];
+        const rounds = [...(j.rounds ?? []), { status: j.status, summary: j.summary, endedAt: j.endedAt, followUp: cmd.note }];
+        const next = { ...j, rounds, pendingReplies: [], status: "queued" as const, endedAt: undefined, summary: undefined, statusReason: undefined };
+        db.jobs[j.id] = next;
+        emit({ type: "job", job: clone(next) });
+      } else {
+        item.readAt ??= at;
+        if (cmd.action !== "read") {
+          item.decision = cmd.action === "accept" ? "accepted" : "acknowledged";
+          item.decidedAt = at;
+          workSnapshots.set(key, clone(detail));
+        }
+        workReceipts.set(key, clone(item));
+        emit({ type: "work" });
+      }
+      return { ok: true };
+    },
     login: async () => {},
     logout: async () => {},
     bootstrap: async () => ({
@@ -4999,7 +5072,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return {
         artifacts: [...artifacts.values()]
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name))
-          .map(({ content: _content, ...meta }) => meta),
+          .map(({ content: _content, revision: _revision, ...meta }) => meta),
       };
     },
     groupArtifact: async (id, name) => {
@@ -5012,7 +5085,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const { group, artifacts } = artifactsOf(id);
       const key = artifactKeyOf(name);
       const previous = artifacts.get(key);
-      if (body.expectedVersion !== undefined && previous && previous.version !== body.expectedVersion) {
+      if (!previous && body.expectedVersion !== undefined) throw new ApiError(409, t("文档不存在"));
+      if (previous && (previous.version !== body.expectedVersion || (body.expectedRevision !== undefined && previous.revision !== body.expectedRevision))) {
         throw new ApiError(409, t("文档已在别处更新（当前 v{version}），请刷新后再保存", { version: previous.version }));
       }
       const filename = previous?.name ?? normalizeArtifactName(name);
@@ -5025,6 +5099,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         updatedBy: "user",
         updatedAt: new Date().toISOString(),
         version: (previous?.version ?? 0) + 1,
+        revision: crypto.randomUUID(),
         size,
       };
       artifacts.set(key, artifact);
@@ -5033,9 +5108,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "group-artifacts", groupId: id });
       return { artifact: clone(artifact) };
     },
-    deleteGroupArtifact: async (id, name) => {
+    deleteGroupArtifact: async (id, name, version, revision) => {
       const { group, artifacts } = artifactsOf(id);
-      if (!artifacts.delete(artifactKeyOf(name))) throw new ApiError(404, t("文档不存在"));
+      const key = artifactKeyOf(name);
+      const previous = artifacts.get(key);
+      if (!previous) throw new ApiError(404, t("文档不存在"));
+      if (previous.version !== version || previous.revision !== revision) {
+        throw new ApiError(409, t("文档已在别处更新（当前 v{version}），请刷新后再保存", { version: previous.version }));
+      }
+      artifacts.delete(key);
       group.artifactCount = artifacts.size || undefined;
       emitGroup(id);
       emit({ type: "group-artifacts", groupId: id });

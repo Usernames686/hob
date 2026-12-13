@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../shared/types.ts";
 import { cronToChinese, timePointText } from "../src/cron-text.ts";
+import { RoutineScheduler } from "../src/routines.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { makeHob, type TestHob } from "./helpers.ts";
+import { makeHob, type TestHob, waitFor } from "./helpers.ts";
 
 /** 只假 Date：定时器、子进程照常走真的，时间点靠 fake system time 走过去。 */
 function setNow(iso: string): void {
@@ -122,11 +123,138 @@ describe("定时任务：具体时间点和一次就停", () => {
       vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
       const routine = hob.runtime.routines.create({ assistantId: "hob", name: "交房租", instruction: "提醒我交房租", schedules: ["0 9 * * *"], once: true });
       expect((await hob.runtime.routines.runNow(routine.id)).outcome).toBe("handed");
+      expect(routineNotes(hob)).toEqual(["定时任务「交房租」已手动运行"]);
       expect(hob.runtime.store.routine(routine.id)).toMatchObject({ active: true });
       expect(hob.runtime.routines.nextRuns(routine.id)).toHaveLength(1);
     } finally {
       hob.close();
     }
+  });
+
+  it("同一时间只排一次，单聊并发回调、立即运行和计划碰撞只交接一次", async () => {
+    const hob = makeHob();
+    const { routines, router, store } = hob.runtime;
+    try {
+      const event = vi.spyOn(router, "event").mockResolvedValue(true);
+      const r = routines.create({ assistantId: "hob", name: "提醒", instruction: "提醒", schedules: ["0 9 * * *", " 0  9 * * * "], once: true });
+      expect(r.schedules).toEqual(["0 9 * * *"]);
+      expect(routines.update(r.id, { schedules: ["0 10 * * *", "0 10 * * *"] }).schedules).toHaveLength(1);
+      store.saveRoutine({ ...r, schedules: ["0 9 * * *", "0 9 * * *"] });
+      routines.reload();
+      expect(routines.nextRuns(r.id)).toHaveLength(1);
+      await Promise.all([routines.runNow(r.id), ...Array.from({ length: 100 }, () => routines.fire(r.id))]);
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "hit", runs: [{ status: "handed" }] });
+      expect(routineNotes(hob)).toHaveLength(1);
+    } finally { routines.stop(); hob.close(); }
+  });
+
+  it("不同 cron 命中同一时刻只触发一次，下一分钟仍执行", async () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-11-09T00:59:59Z"));
+    const hob = makeHob();
+    try {
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      vi.spyOn(hob.runtime.router, "addItem").mockResolvedValue({ id: "note", at: new Date().toISOString(), kind: "note", icon: "routine", text: "测试" });
+      hob.runtime.routines.create({ assistantId: "hob", name: "测试", instruction: "查看", schedules: ["* * * * *", "0 9 * * *"] });
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(event).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(event).toHaveBeenCalledTimes(2);
+    } finally { hob.runtime.routines.stop(); hob.close(); }
+  });
+
+  it("交接前已保存暂停状态，重启或投递结果不明时不自动重试，人工核对后可再启用", async () => {
+    const hob = makeHob();
+    const { routines, router, store } = hob.runtime;
+    const restarted = new RoutineScheduler(hob.runtime);
+    try {
+      const r = routines.create({ assistantId: "hob", name: "提醒", instruction: "提醒", schedules: ["0 9 * * *"], once: true });
+      const event = vi.spyOn(router, "event").mockImplementationOnce(async () => {
+        expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "unconfirmed" });
+        restarted.start();
+        await restarted.fire(r.id);
+        return false;
+      });
+      await Promise.all([routines.fire(r.id), routines.fire(r.id)]);
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(restarted.nextRuns(r.id)).toEqual([]);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "unconfirmed", runs: [] });
+      expect(routineNotes(hob).at(-1)).toContain("核对");
+      routines.update(r.id, { active: true });
+      event.mockResolvedValue(true);
+      await routines.fire(r.id);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "hit" });
+      expect(event).toHaveBeenCalledTimes(2);
+    } finally { restarted.stop(); routines.stop(); hob.close(); }
+  });
+
+  it("群内并发到点只派一次，重开后手动运行仍遵循群定时规则", async () => {
+    const hob = makeHob();
+    const { groups, routines, store } = hob.runtime;
+    try {
+      const group = groups.create({ name: "团队", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const event = vi.spyOn(groups, "deliverEvent").mockResolvedValue(undefined);
+      const r = routines.create({ assistantId: "hob", groupId: group.id, name: "提醒", instruction: "提醒", schedules: ["0 9 * * *"], once: true });
+      await Promise.all([routines.fire(r.id), routines.fire(r.id)]);
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(store.routine(r.id)?.runs).toHaveLength(1);
+      routines.update(r.id, { active: true });
+      await routines.runNow(r.id);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "hit" });
+      expect(event).toHaveBeenCalledTimes(2);
+    } finally { routines.stop(); hob.close(); }
+  });
+
+  it("群主入队报错保留未确认状态，不写成功记录或自动重发", async () => {
+    const hob = makeHob();
+    const { groups, routines, store } = hob.runtime;
+    try {
+      const group = groups.create({ name: "团队", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const submit = vi.spyOn(groups, "deliverEvent").mockRejectedValue(new Error("入队失败"));
+      const r = routines.create({ assistantId: "hob", groupId: group.id, name: "提醒", instruction: "提醒", schedules: ["0 9 * * *"], once: true });
+      await routines.fire(r.id);
+      await routines.fire(r.id);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "unconfirmed", runs: [] });
+      await expect(routines.runNow(r.id)).rejects.toThrow("核对");
+    } finally { routines.stop(); hob.close(); }
+  });
+
+  it("检查过程中用户暂停或修改计划，旧结果不能唤醒助手或停掉新计划", async () => {
+    const hob = makeHob();
+    const { routines, router, store } = hob.runtime;
+    try {
+      const event = vi.spyOn(router, "event").mockResolvedValue(true);
+      const r = routines.create({ assistantId: "hob", name: "提醒", instruction: "提醒", schedules: ["0 9 * * *"], once: true, check: { script: "echo hit", then: "job" } });
+      const firing = routines.fire(r.id);
+      routines.update(r.id, { instruction: "新的要求", schedules: ["0 10 * * *"] });
+      await firing;
+      expect(event).not.toHaveBeenCalled();
+      expect(store.routine(r.id)).toMatchObject({ active: true, instruction: "新的要求" });
+      expect(store.routine(r.id)?.checks).toBeUndefined();
+    } finally { routines.stop(); hob.close(); }
+  });
+
+  it("旧检查还在运行时，新计划的首次到点仍能独立派发", async () => {
+    const hob = makeHob();
+    const { routines, router, store, scriptTools } = hob.runtime;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const start = vi.spyOn(scriptTools, "start").mockReturnValueOnce(pending);
+    const event = vi.spyOn(router, "event").mockResolvedValue(true);
+    const r = routines.create({ assistantId: "hob", name: "提醒", instruction: "旧计划", schedules: ["0 9 * * *"], once: true, check: { script: "echo hit", then: "job" } });
+    const old = routines.fire(r.id);
+    try {
+      await waitFor(() => start.mock.calls.length > 0);
+      routines.update(r.id, { instruction: "新计划", schedules: ["0 10 * * *"], check: null });
+      await routines.fire(r.id);
+      expect(event).toHaveBeenCalledWith("hob", expect.stringContaining("新计划"), expect.anything());
+      release();
+      await old;
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(store.routine(r.id)).toMatchObject({ active: false, stopReason: "hit", instruction: "新计划", runs: [{ status: "handed" }] });
+      expect(store.routine(r.id)?.checks).toBeUndefined();
+    } finally { release(); await old; routines.stop(); hob.close(); }
   });
 
   it("重新打开：停下的记录清掉，又会按时交给助手", async () => {

@@ -6,7 +6,9 @@ import { Icon } from "../icons.tsx";
 import { closeSheet, openKnowledge, openPlugins, openSettings, openStars, shallow, useAppSelect, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
+import { PushPrompt } from "./PushPrompt.tsx";
 import { AwayDigest } from "./AwayDigest.tsx";
+import { WorkInbox } from "./WorkInbox.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { Panel } from "./Panel.tsx";
@@ -76,7 +78,9 @@ export const MobileList = memo(function MobileList() {
         ))}
       </div>
       <div className="mlist">
+        <WorkInbox />
         <AwayDigest compact />
+        <PushPrompt />
         <HomeSections size={36} />
       </div>
     </>

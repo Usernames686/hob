@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { canShowPushPrompt, currentSubscription, PUSH_PROMPT_DISMISSED, pushSupported } from "../push.ts";
+import { desktopBridge } from "../desktop-bridge.ts";
 import { connectPush, setNotice } from "../store.ts";
 
 export function PushPrompt() {
@@ -9,7 +10,7 @@ export function PushPrompt() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!pushSupported()) return;
+    if (desktopBridge() || !pushSupported()) return;
     const dismissed = localStorage.getItem(PUSH_PROMPT_DISMISSED) === "1";
     if (dismissed || Notification.permission === "denied") return;
     let active = true;

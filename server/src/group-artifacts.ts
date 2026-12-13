@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "../../shared/i18n.ts";
@@ -57,13 +58,22 @@ function findArtifact(items: GroupArtifactMeta[], name: string): GroupArtifactMe
   return items.find((item) => item.name === name) ?? items.find((item) => artifactNameKey(item.name) === key);
 }
 
+// 只给单篇读取计算指纹，列表不读取 Markdown 正文。直接编辑和删除后重建都可能沿用旧版本号。
+function revisionOf(path: string, content: string): string {
+  const stat = lstatSync(path, { bigint: true });
+  return createHash("sha256").update([stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs].join("/") + "/").update(content).digest("hex");
+}
+
 export function readGroupArtifact(home: string, gid: string, rawName: string): GroupArtifact | undefined {
   const name = normalizeArtifactName(rawName);
   const dir = artifactDir(home, gid);
   const meta = findArtifact(listArtifacts(dir), name);
   if (!meta) return undefined;
-  try { return { ...meta, content: readFileSync(join(dir, meta.name), "utf8") }; }
-  catch (error) {
+  try {
+    const path = join(dir, meta.name);
+    const content = readFileSync(path, "utf8");
+    return { ...meta, content, revision: revisionOf(path, content) };
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
@@ -108,7 +118,22 @@ export class ArtifactConflictError extends Error {
   }
 }
 
-export function writeGroupArtifact(home: string, gid: string, input: { name: string; title?: string; content: string; updatedBy: string; expectedVersion?: number }): GroupArtifact {
+function checkVersion(dir: string, current: GroupArtifactMeta | undefined, expectedVersion?: number, expectedRevision?: string): void {
+  if (!current) {
+    if (expectedVersion !== undefined || expectedRevision !== undefined) throw new ArtifactConflictError(0);
+    return;
+  }
+  // 不带版本只允许新建。旧网页可以只传版本号，新客户端额外核对文件指纹。
+  if (current.version !== expectedVersion) throw new ArtifactConflictError(current.version);
+  if (expectedRevision !== undefined) {
+    const path = join(dir, current.name);
+    if (revisionOf(path, readFileSync(path, "utf8")) !== expectedRevision) throw new ArtifactConflictError(current.version);
+  }
+}
+
+export function writeGroupArtifact(home: string, gid: string, input: {
+  name: string; title?: string; content: string; updatedBy: string; expectedVersion?: number; expectedRevision?: string;
+}): GroupArtifact {
   const requested = normalizeArtifactName(input.name);
   const size = Buffer.byteLength(input.content, "utf8");
   if (size > MAX_ARTIFACT_BYTES) throw new Error(t("文档不能超过 512 KiB"));
@@ -117,25 +142,23 @@ export function writeGroupArtifact(home: string, gid: string, input: { name: str
   if (!lstatSync(dir).isDirectory()) throw new Error(t("白板目录无效"));
   const items = listArtifacts(dir);
   const current = findArtifact(items, requested);
-  if (input.expectedVersion !== undefined) {
-    if (!current) throw new ArtifactConflictError(0);
-    if (current.version !== input.expectedVersion) throw new ArtifactConflictError(current.version);
-  }
+  checkVersion(dir, current, input.expectedVersion, input.expectedRevision);
   const name = current?.name ?? requested;
   const meta = {
     name, title: input.title?.trim() || current?.title || name.slice(0, -3), size,
     updatedBy: input.updatedBy, updatedAt: new Date().toISOString(), version: (current?.version ?? 0) + 1,
   };
   saveChange(dir, name, [...items.filter((item) => item.name !== name), meta], input.content);
-  return { ...meta, content: input.content };
+  return { ...meta, content: input.content, revision: revisionOf(join(dir, name), input.content) };
 }
 
-export function deleteGroupArtifact(home: string, gid: string, rawName: string): boolean {
+export function deleteGroupArtifact(home: string, gid: string, rawName: string, expectedVersion?: number, expectedRevision?: string): boolean {
   const name = normalizeArtifactName(rawName);
   const dir = artifactDir(home, gid);
   const items = listArtifacts(dir);
   const current = findArtifact(items, name);
   if (!current) return false;
+  checkVersion(dir, current, expectedVersion, expectedRevision);
   saveChange(dir, current.name, items.filter((item) => item.name !== current.name));
   return true;
 }

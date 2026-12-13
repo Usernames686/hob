@@ -6,7 +6,7 @@ import { ApiError } from "../api.ts";
 import { copyText } from "../clipboard.ts";
 import { downloadMarkdownFile } from "../download.ts";
 import { Icon } from "../icons.tsx";
-import { backPanel, deleteGroupArtifact, getGroupArtifact, saveGroupArtifact, setNotice, useApp } from "../store.ts";
+import { backPanel, deleteGroupArtifact, getGroupArtifact, openArtifact, saveGroupArtifact, setNotice, useApp } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { DelayedText } from "./Empty.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -28,6 +28,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [filename, setFilename] = useState("");
+  const [asCopy, setAsCopy] = useState(false);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,7 +41,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   useEffect(() => {
-    if (editing || !name) return;
+    if (editing || confirmDelete || !name) return;
     let active = true;
     setLoadError(undefined);
     void getGroupArtifact(groupId, name).then((value) => {
@@ -51,7 +52,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
       setLoadError(t("加载失败：{error}", { error: messageOf(error) }));
     });
     return () => { active = false; };
-  }, [groupId, name, rev, editing, retry]);
+  }, [groupId, name, rev, editing, confirmDelete, retry]);
 
   const byteLength = useMemo(() => new TextEncoder().encode(content).length, [content]);
   const overLimit = byteLength > MAX_ARTIFACT_BYTES;
@@ -60,6 +61,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
     : Boolean(filename.trim() || title.trim() || content.trim()));
 
   function edit(current: GroupArtifact) {
+    setAsCopy(false);
     setTitle(current.title);
     setContent(current.content);
     setPreview(false);
@@ -99,32 +101,48 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
     downloadMarkdownFile(current.name, current.content);
   }
 
+  function saveAsCopy() {
+    const stem = (name ?? "").replace(/\.md$/i, "").slice(0, 64).replace(/[\uD800-\uDBFF]$/, "");
+    setFilename(stem + t("-副本.md"));
+    setAsCopy(true);
+    setConflict(false);
+    setActionError(undefined);
+  }
+
   async function save() {
-    if (busy || overLimit || !(name ?? filename.trim())) return;
+    const target = asCopy || !name ? filename.trim() : name;
+    if (busy || overLimit || !target) return;
     setBusy(true);
     setActionError(undefined);
     setConflict(false);
     setConfirmDiscard(false);
     try {
-      const saved = await saveGroupArtifact(groupId, name ?? filename, {
+      const saved = await saveGroupArtifact(groupId, target, {
         title,
         content,
-        ...(name && artifact ? { expectedVersion: artifact.version } : {}),
+        ...(name && artifact && !asCopy ? { expectedVersion: artifact.version, expectedRevision: artifact.revision } : {}),
       });
       // 新建时 store 把表单页换成正式的文档页。
       if (name) {
-        setArtifact(saved);
+        if (asCopy) openArtifact(groupId, saved.name);
+        else setArtifact(saved);
         setPreview(false);
         setEditing(false);
       }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) setConflict(true);
+      if (error instanceof ApiError && error.status === 409) {
+        if (asCopy || !name) {
+          setActionError(t("已存在同名文档，请更换文件名"));
+          return;
+        }
+        setConflict(true);
+      }
       setActionError(t("保存失败：{error}", { error: messageOf(error) }));
     } finally { setBusy(false); }
   }
 
   async function reloadLatest() {
-    if (!name || busy) return;
+    if (!name || busy || (dirty && !window.confirm(t("放弃当前修改并加载最新内容？")))) return;
     setBusy(true);
     setActionError(undefined);
     try {
@@ -159,11 +177,14 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
   }, [editing]);
 
   async function remove() {
-    if (!name || busy) return;
+    if (!name || !artifact || busy) return;
     setBusy(true);
     setActionError(undefined);
-    try { await deleteGroupArtifact(groupId, name); }
-    catch (error) { setActionError(t("删除失败：{error}", { error: messageOf(error) })); }
+    try { await deleteGroupArtifact(groupId, name, artifact.version, artifact.revision); }
+    catch (error) {
+      setConfirmDelete(false);
+      setActionError(t("删除失败：{error}", { error: messageOf(error) }));
+    }
     finally { setBusy(false); }
   }
 
@@ -171,7 +192,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
     return (
       <form className="artifact-page" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="group-card artifact-editor">
-          {!name ? (
+          {!name || asCopy ? (
             <label className="artifact-field">
               <span className="artifact-label">{t("文件名称")}</span>
               <span className="field">
@@ -191,7 +212,7 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
             <span className="artifact-label">{t("文档标题")}</span>
             <span className="field">
               <input
-                autoFocus={Boolean(name)}
+                autoFocus={Boolean(name) && !asCopy}
                 value={title}
                 placeholder={t("例如：技术方案（可选）")}
                 disabled={busy}
@@ -232,7 +253,12 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
           {actionError ? (
             <div className="badline" role="alert">
               <span>{actionError}</span>
-              {conflict && name ? <button type="button" disabled={busy} onClick={() => void reloadLatest()}>{t("重新加载最新内容")}</button> : null}
+              {conflict && name ? (
+                <div className="artifact-actions">
+                  <button className="hob-btn" type="button" disabled={busy} onClick={saveAsCopy}>{t("另存为副本")}</button>
+                  <button className="hob-btn" type="button" disabled={busy} onClick={() => void reloadLatest()}>{t("重新加载最新内容")}</button>
+                </div>
+              ) : null}
             </div>
           ) : null}
           {confirmDiscard ? (
@@ -260,9 +286,9 @@ export function ArtifactPage({ groupId, name }: { groupId: string; name?: string
             <button
               className="hob-btn hob-btn-primary"
               type="submit"
-              disabled={busy || overLimit || (!name && !filename.trim())}
+              disabled={busy || overLimit || ((!name || asCopy) && !filename.trim())}
             >
-              {busy ? t("正在保存…") : t("保存")}
+              {busy ? t("正在保存…") : asCopy ? t("另存为副本") : t("保存")}
             </button>
           </div>
         </div>

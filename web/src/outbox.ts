@@ -31,7 +31,7 @@ export function localPath(att: Pick<Attachment, "id" | "name">): string {
 }
 
 /** 画成一条普通的用户消息；附件传好了用真路径，没传好用占位路径。 */
-export function pendingItem(p: PendingMessage): Item {
+export function pendingItem(p: PendingMessage): Extract<Item, { kind: "user" }> {
   return {
     kind: "user",
     id: p.localId,
@@ -42,9 +42,12 @@ export function pendingItem(p: PendingMessage): Item {
   };
 }
 
-/** 服务端推来的这条用户消息是不是这条待发的（字一样、附件路径一样）。 */
+/** 回执按发送编号匹配。兼容旧服务器时必须核对引用，排除转发和其他助手代发。 */
 export function isSentAs(p: PendingMessage, item: Item): boolean {
-  if (item.kind !== "user" || p.status !== "sending" || item.text !== p.text) return false;
+  if (item.kind !== "user" || item.from || item.forwardedFrom) return false;
+  if (item.clientMessageId) return item.clientMessageId === p.localId;
+  if (p.status !== "sending" || item.text !== p.text ||
+      p.quote?.itemId !== item.quote?.itemId || p.quote?.text !== item.quote?.text) return false;
   const paths = p.attachments.map((a) => a.path);
   const files = item.files ?? [];
   return paths.length === files.length && paths.every((path, i) => path === files[i]);

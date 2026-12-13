@@ -1,5 +1,6 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
 import { t } from "../../../shared/i18n.ts";
+import { matchesStar } from "../../../shared/stars.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
@@ -151,17 +152,19 @@ const pickTopics = (s: State) => ({ assistants: s.assistants, groups: s.groups, 
 function Tools({
   kind,
   text,
+  at,
   itemId,
   openDialog,
 }: {
   kind: "user" | "assistant";
   text: string;
+  at: string;
   itemId: string;
   openDialog?: ItemDialog;
 }) {
   const s = useAppSelect(pickStars, shallow);
   const conversation = starConversation(s);
-  const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId);
+  const starred = s.stars.some(star => matchesStar(star, conversation, itemId, { at, text }));
   const more = useMenu();
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
@@ -191,7 +194,7 @@ function Tools({
       >
         <Icon name="reply" size={16} />
       </button>
-      <button title={starred ? t("取消收藏") : t("收藏")} aria-label={starred ? t("取消收藏") : t("收藏")} onClick={() => void toggleStar(conversation, itemId)}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
+      <button title={starred ? t("取消收藏") : t("收藏")} aria-label={starred ? t("取消收藏") : t("收藏")} onClick={() => void toggleStar(conversation, itemId, { at, text })}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
       <button
         className={copied ? "copied" : ""}
         title={copied ? t("已复制") : t("复制")}
@@ -233,7 +236,8 @@ function popupActionInfo(action: Exclude<MessageAction, MessageDialogAction>, st
 function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
   const s = useAppSelect(pickStars, shallow);
   const conversation = starConversation(s);
-  const starred = s.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === popup.item.id);
+  const snapshot = { at: popup.item.at, text: popup.text };
+  const starred = s.stars.some(star => matchesStar(star, conversation, popup.item.id, snapshot));
   const menu = useRef<HTMLDivElement>(null);
   const actions = availableActions(popup.item.kind, popup.text, popup.openDialog);
   const [position, setPosition] = useState<{ top: number; left: number; above: boolean } | null>(null);
@@ -283,7 +287,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     }
     if (action === "reply") { setQuote({ itemId: popup.item.id, text: plain(popup.text).slice(0, 60) }); focusComposer(); close(); }
     if (action === "copy") void copyText(popup.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); close(); });
-    if (action === "star") { void toggleStar(conversation, popup.item.id); close(); }
+    if (action === "star") { void toggleStar(conversation, popup.item.id, snapshot); close(); }
     if (action === "select") selectText();
     if (action === "job" && popup.item.kind === "job") { openJob(popup.item.jobId); close(); }
   };
@@ -1022,7 +1026,7 @@ function ItemContent({ item, historical, inlineDraft, fresh, tools, mentions, qu
           </div>
         ) : null}
         {pend ? null : <Reactions itemId={item.id} reactions={item.reactions ?? []} group={Boolean(mentions)} />}
-        {pend ? null : <Tools kind="user" text={item.text} itemId={item.id} openDialog={tools.openDialog} />}
+        {pend ? null : <Tools kind="user" text={item.text} at={item.at} itemId={item.id} openDialog={tools.openDialog} />}
         </div>
       </div>
     );
@@ -1057,7 +1061,7 @@ function ItemContent({ item, historical, inlineDraft, fresh, tools, mentions, qu
               </div>
             ),
           )}
-          <Tools kind="assistant" text={item.text} itemId={item.id} openDialog={tools.openDialog} />
+          <Tools kind="assistant" text={item.text} at={item.at} itemId={item.id} openDialog={tools.openDialog} />
           </div>
         </div>
       </>

@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { HobEvent } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { readSessionFile } from "../src/rewind.ts";
+import { searchHistory } from "../src/history.ts";
+import { GroupManager } from "../src/groups.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
 function backupOf(file: string): string {
@@ -129,6 +131,9 @@ describe("对话回退", () => {
       await reply("删掉的答案");
       const file = store.routerFile("hob");
       const original = readFileSync(file, "utf8");
+      const old = router.items("hob").items.at(-1)!;
+      store.saveStar({ itemId: old.id, at: old.at, conversation: { kind: "assistant", id: "hob" },
+        text: "删掉的答案", starredAt: old.at, speaker: "hob" });
       store.saveState("hob", { reactions: { [first.id]: { hob: "👍" }, [cut.id]: { hob: "👀" } } });
       expect(await router.rewind("hob", cut.id)).toEqual({ ok: true, removedCount: 2, restoredText: "这条要改" });
       expect(backupOf(file)).toBe(original);
@@ -138,8 +143,11 @@ describe("对话回退", () => {
 
       const retry = await router.send("hob", { text: "已经改过的问题" });
       await reply("重新回答");
-      expect(router.items("hob").items.map(({ id }) => id)).toEqual([first.id, "a-1", retry.id, "a-2"]);
-      expect(await router.rewind("hob", "a-2")).toEqual({ ok: true, removedCount: 1 });
+      expect(router.items("hob").items.map(({ id }) => id)).toEqual([first.id, "a-1", retry.id, "a-3"]);
+      expect((await searchHistory(store, { query: "重新回答" })).results).toMatchObject([{ itemId: "a-3", starred: false }]);
+      expect((await searchHistory(store, { starred: true })).results).toMatchObject([{ itemId: "a-2", starred: true }]);
+      expect(await router.rewind("hob", "a-2")).toBeUndefined();
+      expect(await router.rewind("hob", "a-3")).toEqual({ ok: true, removedCount: 1 });
       expect(router.items("hob").items.map(({ id }) => id)).toEqual([first.id, "a-1", retry.id]);
       expect(readSessionFile(file).header?.type).toBe("session");
       expect(events).toEqual(Array.from({ length: 2 }, () => ({ type: "conversation-rewound", target: "assistant", id: "hob" })));
@@ -178,6 +186,7 @@ describe("对话回退", () => {
 
       await router.send("multi", { text: "改写后的问题" }, place);
       await reply("回退后回复");
+      expect(router.items("multi", {}, place).items.at(-1)?.id).toBe("a-3");
       expect(router.items("multi", {}, place).items.map(({ text }) => text)).toEqual(["保留问题", "保留回复", "改写后的问题", "回退后回复"]);
       off();
     } finally {
@@ -234,6 +243,8 @@ describe("对话回退", () => {
       store.saveGroupState(gid, { readAt: g4.at });
       await groups.rewind(gid, g4.id);
       expect(store.groupState(gid).readAt).toBe(g2.at);
+      const afterRestart = new GroupManager(hob.runtime).appendItem(gid, "user", { kind: "user", text: "重启后" });
+      expect(Number(afterRestart.id.slice(2))).toBeGreaterThan(Number(g4.id.slice(2)));
 
       hob.faux.setResponses([text("答1"), text("答2")]);
       const a1 = await router.send("hob", { text: "问1" });

@@ -5,6 +5,24 @@ import { newId } from "./ids.ts";
 
 const MAX_REWIND_BACKUPS = 20;
 
+// 回退后在会话中留下一条引擎忽略的自定义记录。保留 a-N 链接，并跳过已删回复用过的编号。
+const SEQUENCE = "hob.reply-sequence";
+
+export function replySequence(previous: number, entry: SessionEntry): number {
+  if (entry.type === "message" && entry.message?.role === "assistant") return previous + 1;
+  if (entry.type === "custom" && entry.customType === SEQUENCE && typeof entry.data === "number" && Number.isSafeInteger(entry.data)) {
+    return Math.max(previous, entry.data);
+  }
+  return previous;
+}
+
+export function preserveReplySequence(all: SessionEntry[], kept: SessionEntry[]): SessionEntry[] {
+  const high = all.reduce(replySequence, 0);
+  if (high <= kept.reduce(replySequence, 0)) return kept;
+  return [...kept, { type: "custom", customType: SEQUENCE, data: high, id: newId("seq-", 14),
+    parentId: kept.at(-1)?.id ?? null, timestamp: new Date().toISOString() }];
+}
+
 function isBeforeTimestamp(ts: string, before: string): boolean {
   const a = Date.parse(ts);
   const b = Date.parse(before);

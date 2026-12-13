@@ -1,5 +1,6 @@
 import { issueCookie, validCookie } from "./auth.ts";
 export { validCookie } from "./auth.ts";
+import { registerWorkRoutes } from "./work.ts";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,7 +34,8 @@ import type {
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createAssistant, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { TopicError } from "./assistant-topics.ts";
-import { createChatMessageSender } from "./chat-messages.ts";
+import { createChatMessageSender, createTopicSender } from "./chat-messages.ts";
+import { MessageReceipts } from "./message-receipts.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { checkDesktopUrl } from "./desktop.ts";
@@ -100,7 +102,9 @@ async function optionalJobOptions(request: Request): Promise<Record<string, unkn
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;
   const app = new Hono();
-  const sendMessage = createChatMessageSender();
+  const receipts = new MessageReceipts(runtime.home);
+  const sendMessage = createChatMessageSender(runtime, receipts);
+  const sendTopic = createTopicSender(runtime, receipts);
   app.use("*", async (c, next) => {
     await next();
     if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
@@ -141,6 +145,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/me", (c) => c.json({ ok: true }));
 
   app.get("/api/bootstrap", (c) => c.json(router.bootstrap()));
+  registerWorkRoutes(app, runtime);
 
   app.get("/api/history/search", async (c) => {
     const query = c.req.query("query")?.trim() ?? "";
@@ -156,18 +161,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string" || !body.itemId) return c.json({ error: "对话或消息无效" }, 400);
     const assistantTopic = ref.kind === "topic" ? store.assistantTopicById(ref.id) : undefined;
     if (ref.kind === "assistant" ? !store.assistant(ref.id) : ref.kind === "group" ? !store.group(ref.id) : !assistantTopic) return c.json({ error: "对话不存在" }, 404);
-    let before: string | undefined;
-    let item: import("../../shared/types.ts").Item | import("../../shared/types.ts").GroupItem | undefined;
-    do {
-      const page = ref.kind === "assistant"
-        ? router.items(ref.id, { before, limit: 200 })
-        : ref.kind === "topic"
-          ? router.items(assistantTopic!.assistantId, { before, limit: 200 }, { topicId: assistantTopic!.id })
-          : runtime.groups.items(ref.id, { before, limit: 200 });
-      item = page.items.find((entry) => entry.id === body.itemId);
-      before = page.hasMore ? page.items[0]?.id : undefined;
-    } while (!item && before);
+    // 只定位原文。逐页加载会重复解析整条群时间线以及所有审批、卡片。
+    const rows = ref.kind === "group" ? runtime.groups.timeline(ref.id)
+      : router.messageHistory(assistantTopic?.assistantId ?? ref.id, assistantTopic ? { topicId: assistantTopic.id } : undefined);
+    const item = rows.find(entry => entry.id === body.itemId);
     if (!item || (item.kind !== "user" && item.kind !== "assistant") || !item.text.trim() || (item.kind === "assistant" && item.streaming)) return c.json({ error: "原消息已不在，或不能收藏" }, 404);
+    if (body.snapshot && (body.snapshot.at !== item.at || body.snapshot.text !== item.text)) return c.json({ error: t("收藏对应的原文已变化，请刷新重试。") }, 409);
     const speaker = "speaker" in item ? String(item.speaker) : item.kind === "user" ? "user" : assistantTopic ? assistantTopic.assistantId : ref.id;
     const star = store.saveStar({ conversation: ref, itemId: item.id, speaker, at: item.at, starredAt: new Date().toISOString(), text: item.text });
     bus.emit({ type: "stars" });
@@ -177,7 +176,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = await c.req.json().catch(() => null) as import("../../shared/types.ts").StarRequest | null;
     const ref = body?.conversation;
     if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string") return c.json({ error: "对话或消息无效" }, 400);
-    store.deleteStar(ref, body.itemId);
+    if (!store.deleteStar(ref, body.itemId, body.snapshot)) return c.json({ error: t("收藏对应的原文已变化，请刷新重试。") }, 409);
     bus.emit({ type: "stars" });
     return c.json({ ok: true });
   });
@@ -1513,16 +1512,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/assistants/:id/topics", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      title?: unknown;
-      cwd?: unknown;
-      text?: unknown;
-      quote?: unknown;
-      files?: unknown;
-    };
     try {
-      const result = await runtime.assistantTopics.create(c.req.param("id"), body);
-      return c.json(result, 201);
+      return await sendTopic(c, c.req.param("id"));
     } catch (error) {
       return topicErr(c, error);
     }
@@ -1983,16 +1974,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/groups/:id/artifacts/:name", async (c) => {
     const { id, name } = c.req.param();
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
-    const body = await c.req.json().catch(() => undefined) as { title?: unknown; content?: unknown; expectedVersion?: unknown } | undefined;
+    const body = await c.req.json().catch(() => undefined) as { title?: unknown; content?: unknown; expectedVersion?: unknown; expectedRevision?: unknown } | undefined;
     if (typeof body?.content !== "string") return c.json({ error: t("文档内容必须是字符串") }, 400);
-    const expectedVersion = typeof body.expectedVersion === "number" && Number.isSafeInteger(body.expectedVersion) ? body.expectedVersion : undefined;
+    const { expectedVersion, expectedRevision } = body;
+    if ((expectedVersion !== undefined && (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1))
+        || (expectedRevision !== undefined && typeof expectedRevision !== "string")) return c.json({ error: t("文档版本无效") }, 400);
     try {
       const artifact = writeGroupArtifact(runtime.home, id, {
         name,
         title: typeof body.title === "string" ? body.title : undefined,
         content: body.content,
         updatedBy: "user",
-        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        expectedVersion, expectedRevision,
       });
       bus.emit({ type: "group-artifacts", groupId: id });
       runtime.groups.publish(id);
@@ -2006,12 +1999,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.delete("/api/groups/:id/artifacts/:name", (c) => {
     const { id, name } = c.req.param();
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
+    const version = c.req.query("expectedVersion");
+    const expectedVersion = version === undefined ? undefined : Number(version);
+    if (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1)) return c.json({ error: t("文档版本无效") }, 400);
     try {
-      if (!deleteGroupArtifact(runtime.home, id, name)) return c.json({ error: t("文档不存在") }, 404);
+      if (!deleteGroupArtifact(runtime.home, id, name, expectedVersion, c.req.query("expectedRevision"))) return c.json({ error: t("文档不存在") }, 404);
       bus.emit({ type: "group-artifacts", groupId: id });
       runtime.groups.publish(id);
       return c.json({ ok: true });
     } catch (error) {
+      if (error instanceof ArtifactConflictError) return c.json({ error: error.message, currentVersion: error.currentVersion }, 409);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   });

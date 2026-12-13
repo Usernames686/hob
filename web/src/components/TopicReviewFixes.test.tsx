@@ -98,6 +98,9 @@ describe("issue 269 step 3 component fixes", () => {
 
     // 话题的 a-1 收藏在话题里显示已收藏，在收藏页显示「日程统筹 · 搬家筹备」
     mockState.stars = [{ conversation: { kind: "topic", id: "tp-move" }, itemId: "a-1", speaker: "user", text: "记下新地址", at: "2026-11-26T01:05:00Z", starredAt: "2026-11-26T01:06:00Z" }];
+    const reused = renderToStaticMarkup(<ItemList items={[{ kind: "assistant", id: "a-1", at: "2026-11-26T01:05:00Z", text: "话题回复" }]} />);
+    expect(reused).not.toContain("message-star");
+    mockState.stars = [{ ...mockState.stars[0], speaker: "planner", text: "话题回复" }];
     const htmlWithTopicStar = renderToStaticMarkup(<ItemList items={[{ kind: "assistant", id: "a-1", at: "2026-11-26T01:05:00Z", text: "话题回复" }]} />);
     expect(htmlWithTopicStar).toContain("message-star");
 

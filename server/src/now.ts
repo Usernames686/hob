@@ -31,13 +31,14 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   const isGroupGeneral = isGroup && !isGroupTopic;
   const isAssistantMain = !isGroup && !current?.topicId && Boolean(runtime.store.assistant?.(assistantId)?.topics);
 
-  const jobs = runtime.store.jobs().filter((job) => {
+  const jobs = (runtime.store.jobListing?.() ?? runtime.store.jobs()).filter((job) => {
+    if (!ACTIVE.has(job.status) && (!job.endedAt || job.routineId || Date.parse(job.endedAt) < now.getTime() - 86_400_000)) return false;
     if (isGroup) {
       if (isGroupTopic) return job.groupId === current!.groupId;
       return runtime.store.groupMatches(current!.groupId!, job.groupId);
     }
     return job.assistantId === assistantId;
-  });
+  }).sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
 
   const lines = [`【现在】${nowText(timezone, now)}`];
   // 手上的这份待办：每轮都带给模型，它自己清或换；收起的（旧的那几份）不带，历史不进上下文
@@ -65,7 +66,8 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     return true;
   };
   const originOf = (where: Place) => sessionOrigin(runtime.store, where, current, assistantId);
-  const stateOf = (job: Job) => {
+  type Info = Pick<Job, "id" | "title" | "status" | "assistantId" | "assistantName" | "after" | "startedAt" | "startedBy">;
+  const stateOf = (job: Info) => {
     if (job.status === "queued") return job.after?.length ? `排队中（等 ${job.after.join("、")}）` : "排队中";
     if (job.status === "waiting") {
       const responder = job.startedBy ?? job.assistantId;
@@ -74,12 +76,12 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     const minutes = job.startedAt ? Math.floor((now.getTime() - new Date(job.startedAt).getTime()) / 60_000) : 0;
     return minutes < 1 ? "刚开始" : `运行 ${minutes} 分钟`;
   };
-  const jobLabel = (job: Job) => {
+  const jobLabel = (job: Info) => {
     const label = `${job.id}「${short(job.title)}」`;
     if (!isGroup || job.assistantId === assistantId) return label;
     return `${label}（${nameOf(job.assistantId, job.assistantName)}）`;
   };
-  const activeLine = (job: Job) => `${jobLabel(job)}，${stateOf(job)}`;
+  const activeLine = (job: Info) => `${jobLabel(job)}，${stateOf(job)}`;
   const active = jobs.filter((job) => mine(placeOf(job)) && ACTIVE.has(job.status)).map(activeLine);
   if (active.length) lines.push(`进行中：${active.join("；")}`);
 
@@ -98,7 +100,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     });
   if (handedOver.length) lines.push(`交给群的：${handedOver.join("；")}`);
 
-  const pending = runtime.store.approvals().filter((item) => {
+  const pending = (runtime.store.pendingApprovals?.() ?? runtime.store.approvals()).filter((item) => {
     if (item.status !== "pending" || item.source === "job") return false;
     if (isGroup) {
       if (isGroupTopic) return item.groupId === current!.groupId;

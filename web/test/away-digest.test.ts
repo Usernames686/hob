@@ -164,3 +164,21 @@ describe("collectAwayDigest", () => {
     ]);
   });
 });
+
+it("关闭只确认看到的五条，同一时刻的失败和后来到达的旧消息仍可读，新轮次重新提醒", () => {
+  const source = {
+    assistants: [assistant("hob")], assistantTopics: [], groups: [], delegations: {},
+    jobs: Object.fromEntries(Array.from({ length: 7 }, (_, i) =>
+      ["j" + i, job("j" + i, { status: i === 6 ? "failed" : "done" })])),
+  };
+  const seen = collectAwayDigest(source, "", NOW);
+  expect(seen).toHaveLength(5);
+  expect(seen[0]).toMatchObject({ id: "job:j6", status: "issue" });
+  const rest = collectAwayDigest({ ...source, awayReceipts: seen }, "", NOW);
+  expect(rest.map(i => i.id)).toEqual(["job:j4", "job:j5"]);
+  source.jobs.j6 = { ...source.jobs.j6, rounds: [{ status: "failed" }] };
+  source.jobs.j0 = { ...source.jobs.j0, endedAt: "2026-11-28T11:00:00Z" };
+  source.jobs.late = job("late", { endedAt: "2026-11-28T09:45:00Z" });
+  expect(collectAwayDigest({ ...source, awayReceipts: [...seen, ...rest] }, "", NOW).map(i => i.id))
+    .toEqual(["job:j6:round-1", "job:j0", "job:late"]);
+});

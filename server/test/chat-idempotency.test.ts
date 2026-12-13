@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueCookie } from "../src/auth.ts";
@@ -29,6 +29,76 @@ describe("聊天消息幂等", () => {
     });
   });
   afterEach(() => { hob.close(); vi.restoreAllMocks(); });
+
+  function restart() {
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = `hob=${issueCookie(hob.runtime.config)}`;
+    post = async (path, body, key) => app.request(path, { method: "POST",
+      headers: { cookie, "content-type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) }, body: JSON.stringify(body) });
+  }
+
+  it("首条消息并发、重启和尾行损坏都只创建一个话题，回退后拒绝原键", async () => {
+    const { store, router } = hob.runtime;
+    store.saveAssistant({ ...store.assistant("hob")!, topics: { enabledAt: at } });
+    const path = "/api/assistants/hob/topics";
+    const body = { title: "计划", text: "下周情况", clientMessageId: "create", createdBy: "fake", publish: false, id: "tp-test" };
+    expect((await post(path, { ...body, title: 0 })).status).toBe(400);
+    hob.faux.setResponses([text("收到")]);
+    const [first, retry] = await Promise.all([post(path, body), post(path, body)]);
+    expect([first.status, retry.status].sort()).toEqual([200, 201]);
+    const { topic, item } = await first.json();
+    expect(topic.createdBy).toBe("user");
+    expect(topic.id).not.toBe("tp-test");
+    expect(item.clientMessageId).toBe("create");
+    expect((await retry.json()).topic.id).toBe(topic.id);
+    expect((await post(path, { ...body, title: "新标题" })).status).toBe(409);
+    const place = { topicId: topic.id };
+    await router.waitIdle("hob", 5000, place);
+    router.forgetSession("hob", place);
+    const journal = join(hob.home, "system", "message-receipts.jsonl");
+    const rows = readFileSync(journal, "utf8").trim().split("\n");
+    restart();
+    expect((await (await post(path, body)).json()).item.id).toBe(item.id);
+    writeFileSync(journal, rows.at(-2) + "\n{");
+    restart();
+    expect((await post(path, body)).status).toBe(200);
+    await router.rewind("hob", item.id, place);
+    expect((await post(path, body)).status).toBe(409);
+    expect(store.assistantTopics("hob")).toHaveLength(2);
+    expect(hob.faux.state.callCount).toBe(1);
+    const empty = await post(path, { title: "空白" }, "another");
+    expect(empty.status).toBe(201);
+    restart();
+    expect((await (await post(path, { title: "空白" }, "another")).json()).topic.id).toBe((await empty.json()).topic.id);
+  });
+
+  it.each([direct, topic, group])("%s 重新打开服务后原请求重放，回退后只提示核对", async path => {
+    const { router, groups } = hob.runtime;
+    const input = { text: "唯一的测试内容", quote: { itemId: "v1", text: "原引用" }, clientMessageId: "client-A" };
+    hob.faux.setResponses([text("收到")]);
+    const original = (await (await post(path, input)).json()).item;
+    expect(original.clientMessageId).toBe(input.clientMessageId);
+    const place = path === topic ? { topicId: "tp-test" } : path === group ? { groupId: "hob" } : undefined;
+    await router.waitIdle("hob", 5000, place);
+    router.forgetSession("hob", place);
+    const journal = join(hob.home, "system", "message-receipts.jsonl");
+    const data = readFileSync(journal, "utf8");
+    expect(data).not.toContain(input.text);
+    expect(data).not.toContain(input.quote.text);
+    restart();
+    const replay = await post(path, input);
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).item.id).toBe(original.id);
+    expect((await post(path, { ...input, text: "不同请求" })).status).toBe(409);
+    // 模拟消息已落盘，但进程未写完第二条回执。
+    writeFileSync(journal, data.split("\n")[0] + "\n{");
+    restart();
+    expect((await post(path, input)).status).toBe(200);
+    if (path === group) await groups.rewind("hob", original.id);
+    else await router.rewind("hob", original.id, place);
+    expect((await post(path, input)).status).toBe(409);
+    expect(hob.faux.state.callCount).toBe(1);
+  });
 
   it.each([direct, topic, group])("%s 并发和事后重试只写一条用户消息、只调用一次模型", async (path) => {
     const { router, groups } = hob.runtime;

@@ -740,6 +740,7 @@ export interface GroupArtifactMeta {
 
 export interface GroupArtifact extends GroupArtifactMeta {
   content: string;
+  revision: string; // 读取时的文件指纹，防止外部修改或同名重建后版本号复用
 }
 
 /** 话题的配置视图：两种话题同形，群话题多 memberModels（成员只有任务模型可改，对话模型只读显示）和 replyMode。 */
@@ -840,7 +841,7 @@ export interface Routine {
   checks?: RoutineChecks; // 检查计数和最近一次失败的原因
   once?: boolean; // 做成一次就停：没有检查脚本的跑完就停，有检查的第一次有输出就停
   stoppedAt?: Iso; // 上次停下的时间
-  stopReason?: "hit" | "finished" | "expiredWhileClosed"; // hit=按 once 停了；finished=所有执行时间都跑完了；expiredWhileClosed=执行时间在话题关闭期间已过，没有运行
+  stopReason?: "hit" | "finished" | "expiredWhileClosed" | "unconfirmed"; // unconfirmed=交接未确认，禁止自动重放。hit=按 once 停了；finished=所有执行时间都跑完了；expiredWhileClosed=执行时间在话题关闭期间已过，没有运行
 }
 
 export interface Delegation {
@@ -970,6 +971,7 @@ export interface Job {
   stats: { reads: number; commands: number; edits: number };
   summary?: string; // report 的完整结果
   reportPath?: string; // 完整报告
+  reviewRequested?: boolean; // 本轮成果进入待验收。验收决定独立于执行状态。
   files?: string[]; // 产出文件（绝对路径）
   cwd?: string; // 工作目录（缺省为 HOB_HOME/jobs/<id>/work）
   worktree?: JobWorktree;
@@ -1148,7 +1150,7 @@ export interface Draft {
 export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill" | "artifact";
 
 export type Item = (
-  | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
+  | { kind: "user"; id: string; at: Iso; text: string; clientMessageId?: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
   | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string } }
   | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[]; artifact?: { groupId: string; name: string } } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
   | { kind: "todos"; id: string; at: Iso; items: TodoItem[]; why: TodoArchiveWhy } // 老数据：以前收起的一份待办。现在不再写入，界面不显示（对话里只放用户需要看的东西）
@@ -1201,7 +1203,7 @@ export interface HistoryMatch {
 }
 export interface HistorySearchResult { results: HistoryMatch[]; total: number }
 
-export interface StarRequest { conversation: ConversationRef; itemId: string }
+export interface StarRequest { conversation: ConversationRef; itemId: string; snapshot?: Pick<StarredMessage, "at" | "text"> }
 
 /** 对话导出为 Markdown 的接口响应。 */
 export interface ExportedMarkdown {
@@ -1554,6 +1556,7 @@ export interface Bootstrap {
 }
 
 export type HobEvent =
+  | { type: "work"; templates?: boolean }
   | { type: "stars" }
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }

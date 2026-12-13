@@ -19,6 +19,7 @@ interface UsageRecord {
 
 /** 一个会话文件：大小和修改时间没变就不重读，变长时只读追加的那一段。 */
 interface CachedFile {
+  identity: string;
   size: number;
   mtimeMs: number;
   offset: number; // 已读到的字节位置（只到最后一个完整换行，半行留着下次读）
@@ -90,22 +91,30 @@ async function readUsage(file: string, start: number): Promise<{ offset: number;
   return { offset: read - pending.length, records };
 }
 
-/** 时间戳 → 设置时区下的日期（同一小时里的本地日期一样，按时段记一下省掉重复的时区换算）。 */
+/** UTC 整小时内可能跨过当地午夜（半小时或 45 分钟偏移）。 */
 function dayKeyer(timezone: string): (at: number) => string {
   const format = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
   const memo = new Map<number, string>();
   return (at) => {
-    const hour = Math.floor(at / 3_600_000);
-    const hit = memo.get(hour);
+    const minute = Math.floor(at / 60_000);
+    const hit = memo.get(minute);
     if (hit) return hit;
     const day = format.format(new Date(at));
-    memo.set(hour, day);
+    memo.set(minute, day);
     return day;
   };
 }
 
 function readDir(path: string): string[] {
-  return existsSync(path) ? readdirSync(path) : [];
+  try { return readdirSync(path); }
+  catch (e) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes((e as NodeJS.ErrnoException).code ?? "")) return [];
+    throw e;
+  }
+}
+
+function withTopics(root: string): string[] {
+  return [root, ...readDir(join(root, "topics")).map(id => join(root, "topics", id))];
 }
 
 /** 所有任务的会话目录：在的助手和归档的助手都算。 */
@@ -231,30 +240,27 @@ export class UsageService {
     const home = this.options.home;
     const seen = new Set<string>();
     const assistants = new Map<string, UsageAssistant>();
-    for (const id of readDir(join(home, "assistants"))) {
-      const file = join(home, "assistants", id, "router.jsonl");
-      if (!existsSync(file)) continue;
-      const name = this.options.store.assistant(id)?.name ?? id;
-      assistants.set(id, { id, name, archived: false });
-      await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen);
-    }
-    const archiveRoot = join(home, "archive", "assistants");
-    for (const folder of readDir(archiveRoot)) {
-      const file = join(archiveRoot, folder, "router.jsonl");
-      if (!existsSync(file)) continue;
-      // 归档目录名是 <助手 id>-<归档时间>，id 从归档里的档案读
-      const profile = readJson(join(archiveRoot, folder, "profile.json"));
-      const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
-      const name = typeof profile?.name === "string" && profile.name ? profile.name : id;
-      if (!assistants.has(id)) assistants.set(id, { id, name, archived: true });
-      await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen);
+    for (const archived of [false, true]) {
+      const root = join(home, archived ? "archive/assistants" : "assistants");
+      for (const folder of readDir(root)) {
+        const dir = join(root, folder);
+        const files = withTopics(dir).map(d => join(d, "router.jsonl")).filter(file => existsSync(file));
+        if (!files.length) continue;
+        // 只有话题、主会话尚未写入时也要计入。归档后按 profile 中的原助手归属。
+        const profile = archived ? readJson(join(dir, "profile.json")) : this.options.store.assistant(folder);
+        const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
+        const name = typeof profile?.name === "string" && profile.name ? profile.name : id;
+        if (!assistants.has(id)) assistants.set(id, { id, name, archived });
+        for (const file of files) await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen);
+      }
     }
     // 群会话（groups/<gid>/members/<aid>.jsonl，归档群也算）：记在成员助手名下，算对话
+    // 活跃群的话题和群平级。归档时才移动到父群的 topics 下。
     const groupRoots = [
-      ...readDir(join(home, "groups")).map((gid) => ({ root: join(home, "groups", gid), archived: false })),
-      ...readDir(join(home, "archive", "groups")).map((folder) => ({ root: join(home, "archive", "groups", folder), archived: true })),
+      ...readDir(join(home, "groups")).map(gid => join(home, "groups", gid)),
+      ...readDir(join(home, "archive", "groups")).flatMap(folder => withTopics(join(home, "archive", "groups", folder))),
     ];
-    for (const { root: dir } of groupRoots) {
+    for (const dir of groupRoots) {
       for (const file of readDir(join(dir, "members"))) {
         if (!file.endsWith(".jsonl")) continue;
         const path = join(dir, "members", file);
@@ -295,7 +301,8 @@ export class UsageService {
       return;
     }
     const cached = this.files.get(target.file);
-    const usable = cached && cached.assistantId === target.assistantId && cached.source === target.source;
+    const identity = `${stat.dev}:${stat.ino}`;
+    const usable = cached && cached.identity === identity && cached.assistantId === target.assistantId && cached.source === target.source;
     if (usable && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return;
     // 会话文件只往后写：变长时接着上次的位置读，否则整份重读
     const appendFrom = usable && stat.size > cached.size ? cached.offset : 0;
@@ -310,6 +317,7 @@ export class UsageService {
     let records = fresh;
     if (appendFrom && cached) records = [...cached.records, ...fresh];
     this.files.set(target.file, {
+      identity,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       offset: parsed.offset,

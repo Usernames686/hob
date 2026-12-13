@@ -178,6 +178,7 @@ describe("助手多话题 store 状态机", () => {
     await store.send();
 
     expect(createTopic).toHaveBeenCalledWith("planner", {
+      clientMessageId: expect.any(String),
       title: "下月出差",
       cwd: "/workspace/trip",
       text: "帮我订下周去上海的高铁票",
@@ -187,6 +188,68 @@ describe("助手多话题 store 状态机", () => {
     expect(store.getState().assistantTopics.map((t) => t.id)).toEqual(["tp-created"]);
     expect(store.getState().items["planner@tp-created"]?.map((i) => i.id)).toEqual(["u-1"]);
     expect(store.composerDraft(store.getState(), "planner@new").text).toBe("");
+  });
+
+  it("新话题首条响应丢失时沿用发送编号，改稿与新建另起编号", async () => {
+    const { realApi } = await import("../src/api.ts");
+    const store = await import("../src/store.ts");
+    const { primary, multi, topic } = setupAssistants();
+    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    const create = vi.spyOn(realApi, "createAssistantTopic").mockRejectedValue(new Error("断开"));
+    Object.assign(store.getState(), { assistants: [primary, multi] });
+    store.openNewAssistantTopic("planner");
+    store.setText("首条");
+    await store.send();
+    await store.send();
+    store.setText("修改");
+    await store.send();
+    store.openNewAssistantTopic("planner");
+    store.setText("修改");
+    create.mockResolvedValueOnce({ topic });
+    await store.send();
+    const ids = create.mock.calls.map(([, body]) => body.clientMessageId);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set(ids).size).toBe(3);
+    expect(store.getState().tsel).toBe(topic.id);
+  });
+
+  it("用模板只填入所选助手的草稿，保留原有文字、附件和引用", async () => {
+    const { realApi } = await import("../src/api.ts");
+    const store = await import("../src/store.ts");
+    const { multi, primary } = setupAssistants();
+    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    vi.spyOn(realApi, "items").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "markRead").mockResolvedValue(undefined);
+    const send = vi.spyOn(realApi, "sendMessage");
+    Object.assign(store.getState(), { assistants: [primary, multi] });
+    const old = { text: "旧稿", quote: { itemId: "u1", text: "引用" }, attachments: [{ id: "att", name: "单据", status: "done" as const }] };
+    store.getState().composerDrafts.set("hob", old);
+    expect(store.draftFromTemplate("hob", "尝试覆盖")).toBe(false);
+    expect(store.draftFromTemplate("missing", "新稿")).toBe(false);
+    expect(store.draftFromTemplate("planner", "新稿")).toBe(true);
+    expect(store.getState().sel).toBe("planner");
+    expect(store.composerDraft(store.getState())).toMatchObject({ text: "新稿", attachments: [], quote: null });
+    expect(store.composerDraft(store.getState(), "hob")).toEqual(old);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("重连拉历史只按本次发送的编号收起失败提示", async () => {
+    const { realApi } = await import("../src/api.ts");
+    const store = await import("../src/store.ts");
+    const { primary, multi, topic } = setupAssistants();
+    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    vi.spyOn(realApi, "readAssistantTopic").mockResolvedValue(undefined);
+    const items = ["mine", "foreign", undefined].map((clientMessageId, i) => ({
+      kind: "user" as const, text: "同文", at: topic.createdAt, id: "u-" + i, clientMessageId,
+    }));
+    vi.spyOn(realApi, "assistantTopicItems").mockResolvedValue({ items, approvals: [], jobs: [], drafts: [], hasMore: false });
+    const key = "planner@tp-move";
+    Object.assign(store.getState(), { assistants: [primary, multi], assistantTopics: [topic], pending: {
+      [key]: ["mine", "waiting"].map(localId => ({ localId, text: "同文", status: "failed", attachments: [] })),
+    } });
+    await store.openAssistantTopic("planner", topic.id);
+    expect(store.getState().pending[key].map(p => p.localId)).toEqual(["waiting"]);
   });
 
   it("assistant_topic SSE 更新列表且正在看时自动已读；assistant_removed 一并清理该助手话题", async () => {

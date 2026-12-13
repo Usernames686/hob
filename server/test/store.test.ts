@@ -10,6 +10,32 @@ import { cronToChinese } from "../src/cron-text.ts";
 import { createApp } from "../src/http.ts";
 
 describe("store", () => {
+  it("目录中的普通文件不影响启动、群说明迁移和列表，实体内的 JSON 损坏仍需报告", () => {
+    const hob = makeHob();
+    try {
+      const dirs = ["assistants", "groups", "archive/assistants", "archive/groups", "archive/groups/old/topics"];
+      for (const name of dirs) {
+        const dir = join(hob.home, name);
+        mkdirSync(dir, { recursive: true });
+        for (const file of [".DS_Store", "Thumbs.db", "desktop.ini", "notes.txt"]) {
+          writeFileSync(join(dir, file), "metadata");
+        }
+      }
+      const store = new Store(hob.home);
+      store.validate();
+      store.migrateInstructions();
+      expect(store.assistants().map((entry) => entry.id)).toContain("hob");
+      expect(store.archivedAssistantName("absent")).toBeUndefined();
+      expect(store.groups().some((g) => g.id === "notes.txt")).toBe(false);
+      expect(readFileSync(join(hob.home, "assistants", "notes.txt"), "utf8")).toBe("metadata");
+      const broken = join(hob.home, "assistants", "hob", "profile.json");
+      writeFileSync(broken, "{bad");
+      expect(() => store.validate()).toThrow(broken);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("原子写和读回", () => {
     const hob = makeHob();
     try {
@@ -111,6 +137,29 @@ describe("store", () => {
     } finally { hob.close(); }
   });
 
+  it("待审批索引隔离修改，完成、归档和删除后与磁盘一致", () => {
+    const hob = makeHob();
+    try {
+      const { store } = hob.runtime;
+      const approval = { id: "q-pending", assistantId: "other", title: "原稿", options: [], status: "pending" as const, source: "router" as const, createdAt: new Date().toISOString() };
+      store.saveAssistant({ ...store.assistant("hob")!, id: "other", name: "其他", primary: false });
+      expect(store.pendingApprovals()).toEqual([]);
+      store.saveApproval(approval);
+      approval.title = "改动";
+      store.pendingApprovals()[0].title = "修改副本";
+      expect(store.pendingApprovals()[0].title).toBe("原稿");
+      store.archiveAssistant("other", "archived");
+      expect(store.pendingApprovals()).toEqual(store.approvals());
+      store.saveApproval({ ...approval, status: "expired" });
+      expect(store.pendingApprovals()).toEqual([]);
+      store.saveAssistant({ ...store.assistant("hob")!, id: "temp", name: "临时", primary: false });
+      store.saveApproval({ ...approval, assistantId: "temp", id: "tmp" });
+      expect(store.pendingApprovals()).toHaveLength(1);
+      store.deleteAssistant("temp");
+      expect(store.pendingApprovals()).toEqual([]);
+    } finally { hob.close(); }
+  });
+
   it("跨助手转移审批时清理旧文件失败仍读取新记录", () => {
     const hob = makeHob();
     try {
@@ -120,11 +169,13 @@ describe("store", () => {
       store.saveApproval(approval);
       const original = fs.default.renameSync;
       const oldPath = join(hob.home, "assistants", "other", "approvals.json");
+      expect(store.pendingApprovals()[0].title).toBe("旧");
       fs.default.renameSync = ((from, to) => { if (String(to) === oldPath) throw new Error("旧文件清理失败"); return original(from, to); }) as typeof fs.renameSync;
       syncBuiltinESMExports();
       try { expect(() => store.saveApproval({ ...approval, assistantId: "hob", title: "新" })).toThrow("旧文件清理失败"); }
       finally { fs.default.renameSync = original; syncBuiltinESMExports(); }
       expect(store.approvals().filter((item) => item.id === approval.id)).toEqual([expect.objectContaining({ title: "新", assistantId: "hob" })]);
+      expect(store.pendingApprovals()).toEqual(store.approvals());
     } finally { hob.close(); }
   });
 

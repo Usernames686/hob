@@ -6,6 +6,7 @@ import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize
 import { useRef, useSyncExternalStore } from "react";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
+import { matchesStar } from "../../shared/stars.ts";
 import type {
   PluginModelOverridePatch,
   StarredMessage,
@@ -78,7 +79,7 @@ import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
 import { normalizeArtifactName } from "../../shared/group-artifact.ts";
-import { loadAwayDismissedAt, saveAwayDismissedAt } from "./away-digest.ts";
+import { loadAwayDismissedAt, loadAwayReceipts, saveAwayReceipts, type AwayReceipt } from "./away-digest.ts";
 import { consumeIncomingShare, type SharedInboxPayload } from "./share-target.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
@@ -221,6 +222,7 @@ export interface State {
   homeOrder: "recent" | "custom";
   homeAttachments: Attachment[];
   awayDismissedAt: string;
+  awayReceipts: AwayReceipt[];
   sharedInbox: SharedInboxPayload | null;
   assistantCreateOpen: boolean;
   composerModelPicker: boolean;
@@ -416,6 +418,12 @@ if (typeof document !== "undefined" && document.documentElement) document.docume
 // 演示模式在 start() 中按需动态加载 mock.ts，避免将数千行演示数据打进生产主包
 let api: HobApi = realApi;
 
+export const getWork: HobApi["work"] = (tab, page) => api.work(tab, page);
+export const getWorkDetail: HobApi["workDetail"] = key => api.workDetail(key);
+export const actOnWork: HobApi["workAction"] = (key, command) => api.workAction(key, command);
+export const getWorkTemplates: HobApi["workTemplates"] = () => api.workTemplates();
+export const changeWorkTemplate: HobApi["changeWorkTemplate"] = command => api.changeWorkTemplate(command);
+
 const GROUP_PREFS_KEY = "hob.groups.local";
 
 /** 本地记的群设置；坏了就当没有，不影响打开界面。 */
@@ -548,6 +556,7 @@ function initial(ui?: MockSceneUi, restore = true): State {
     homeOrder: storedHomeOrder(),
     homeAttachments: [],
     awayDismissedAt: loadAwayDismissedAt(),
+    awayReceipts: loadAwayReceipts(),
     sharedInbox: null,
     assistantCreateOpen: false,
     availableModels: [],
@@ -1438,6 +1447,7 @@ export async function logout() {
   settingsWrite = Promise.resolve();
   ++rulesGeneration;
   ++newTopicSeq;
+  topicAttempt = undefined;
   ++scrollNonce;
   cancelBootstrapRetries();
   stopEvents?.();
@@ -2447,9 +2457,12 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
 
 /** 点「创建新话题」进入空白新话题页（此时不发创建请求；未发送离开不留空话题）。 */
 let newTopicSeq = 0;
+let topicAttempt: { payload: string; clientMessageId: string } | undefined;
+const localMessageId = () => `local-${crypto.getRandomValues(new Uint32Array(4)).join("-")}`;
 
 export function openNewAssistantTopic(aid: string) {
   newTopicSeq += 1;
+  topicAttempt = undefined;
   const previous = state.gsel ?? (state.sel ? assistantSessionKey(state.sel, state.tsel) : null);
   const nextKey = `${aid}@new`;
   set((s) => ({
@@ -2522,6 +2535,14 @@ const itemEvents = new Map<string, HobEvent[]>();
 /** 拉时间线期间到的新条目/增量：拉完再按顺序合上，不然这一段就丢了。 */
 const groupEvents = new Map<string, HobEvent[]>();
 
+/** 重连后仅凭本次发送的编号收起待发条目，不能用历史里的同文消息猜测。 */
+function reconcilePending(s: State, key: string, rows: Item[]) {
+  const list = s.pending[key];
+  if (!list?.length) return s.pending;
+  const left = list.filter(p => !rows.some(row => row.kind === "user" && row.clientMessageId && isSentAs(p, row)));
+  return left.length === list.length ? s.pending : { ...s.pending, [key]: left };
+}
+
 async function loadItems(id: string, topicId?: string | null) {
   const key = assistantSessionKey(id, topicId);
   const request = ++dataRequest;
@@ -2545,6 +2566,7 @@ async function loadItems(id: string, topicId?: string | null) {
     for (const live of page.pageLive ?? []) applyEvent({ type: "page-live", ...live });
     set((s) => ({
       items: { ...s.items, [key]: page.items },
+      pending: reconcilePending(s, key, page.items),
       itemGen: { ...s.itemGen, [key]: (s.itemGen[key] ?? 0) + 1 },
       itemPages: { ...s.itemPages, [key]: { hasMore: page.hasMore, loading: false, error: null } },
       jobs: mergeJobSnapshot(before, page.jobs ?? []),
@@ -2579,6 +2601,7 @@ export function loadOlderItems(id: string, retry = false, topicId?: string | nul
         const known = new Set(current.map((item) => item.id));
         return {
           items: { ...s.items, [key]: [...page.items.filter((item) => !known.has(item.id)), ...current] },
+          pending: reconcilePending(s, key, page.items),
           itemPages: { ...s.itemPages, [key]: { hasMore: page.hasMore, loading: false, error: null } },
           jobs: { ...index(page.jobs), ...s.jobs }, approvals: { ...index(page.approvals), ...s.approvals },
           cards: { ...index(page.cards ?? []), ...s.cards },
@@ -2615,6 +2638,7 @@ async function loadGroupItems(id: string) {
     clearFresh(); // 这一批是历史，不播入场
     set((s) => ({
       groupItems: { ...s.groupItems, [id]: page.items },
+      pending: reconcilePending(s, `group:${id}`, page.items),
       groupGen: { ...s.groupGen, [id]: (s.groupGen[id] ?? 0) + 1 },
       groupPages: { ...s.groupPages, [id]: { hasMore: page.hasMore, loading: false, error: null } },
       jobs: mergeJobSnapshot(before, page.jobs ?? []),
@@ -2645,6 +2669,7 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> { 
         const known = new Set(current.map((item) => item.id));
         return {
           groupItems: { ...s.groupItems, [id]: [...page.items.filter((item) => !known.has(item.id)), ...current] },
+          pending: reconcilePending(s, `group:${id}`, page.items),
           groupPages: { ...s.groupPages, [id]: { hasMore: page.hasMore, loading: false, error: null } },
           jobs: { ...index(page.jobs), ...s.jobs },
           approvals: { ...index(page.approvals), ...s.approvals },
@@ -2695,6 +2720,14 @@ function updatedDrafts(s: State, patch: Partial<ComposerDraft>, key = pendingKey
 /** 推荐提问不跟着打字清：发出去时（send）才清，服务端也在新一轮开始时清。 */
 export function setText(text: string) {
   set((s) => ({ composerDrafts: updatedDrafts(s, { text }) }));
+}
+
+/** 明确写入选中的助手主对话。原草稿（包括附件和引用）存在时不混入模板。 */
+export function draftFromTemplate(aid: string, text: string): boolean {
+  if (!text.trim() || !state.assistants.some(a => a.id === aid) || state.composerDrafts.has(aid)) return false;
+  set(s => ({ composerDrafts: updatedDrafts(s, { text }, aid), nonce: s.nonce + 1 }));
+  void openAssistantMain(aid);
+  return true;
 }
 
 export function setQuote(quote: ComposerDraft["quote"]) {
@@ -2905,9 +2938,8 @@ export async function sendFromHome(text: string, files?: File[]) {
   }
 }
 
-export function dismissAwayDigest(at = new Date().toISOString()) {
-  saveAwayDismissedAt(at);
-  set({ awayDismissedAt: at });
+export function dismissAwayDigest(items: AwayReceipt[]) {
+  set({ awayReceipts: saveAwayReceipts([...state.awayReceipts, ...items]) });
 }
 
 export function clearSharedInbox() {
@@ -2974,14 +3006,20 @@ async function sendNewAssistantTopic(aid: string, meta: { title: string; cwd: st
     if (session !== sessionGeneration) return;
     const title = meta.title.trim();
     const cwd = meta.cwd.trim();
-    const created = await api.createAssistantTopic(aid, {
+    const body = {
       ...(title ? { title } : {}),
       ...(cwd ? { cwd } : {}),
       ...(text ? { text } : {}),
       ...(draft.quote ? { quote: draft.quote } : {}),
       ...(files.length ? { files } : {}),
-    });
+    };
+    const payload = JSON.stringify(body);
+    const attempt = startedSeq === newTopicSeq && topicAttempt?.payload === payload
+      ? topicAttempt : { payload, clientMessageId: localMessageId() };
+    if (startedSeq === newTopicSeq) topicAttempt = attempt;
+    const created = await api.createAssistantTopic(aid, { ...body, clientMessageId: attempt.clientMessageId });
     if (session !== sessionGeneration) return;
+    if (attempt === topicAttempt) topicAttempt = undefined;
     const tid = created.topic.id;
     const key = assistantSessionKey(aid, tid);
     set((s) => {
@@ -2993,7 +3031,7 @@ async function sendNewAssistantTopic(aid: string, meta: { title: string; cwd: st
           : newTopicSeq === startedSeq
             ? { newTopicBusy: false, newTopicError: null }
             : {}),
-        composerDrafts: updatedDrafts(s, EMPTY_COMPOSER, draftKey),
+        composerDrafts: startedSeq === newTopicSeq ? updatedDrafts(s, EMPTY_COMPOSER, draftKey) : s.composerDrafts,
         items: { ...s.items, [key]: created.item ? mergeItems(s.items[key] ?? [], created.item) : (s.items[key] ?? []) },
         itemGen: { ...s.itemGen, [key]: (s.itemGen[key] ?? 0) + 1 },
         itemPages: { ...s.itemPages, [key]: s.itemPages[key] ?? { hasMore: false, loading: false, error: null } },
@@ -3032,7 +3070,7 @@ export async function send(standaloneText?: string) {
 async function enqueueMessage(to: string, groupId: string | null, topicId: string | null, text: string, draft: ComposerDraft, clearDraft: boolean) {
   const key = groupId ? `group:${groupId}` : assistantSessionKey(to, topicId);
   const p: PendingMessage = {
-    localId: `local-${crypto.getRandomValues(new Uint32Array(4)).join("-")}`,
+    localId: localMessageId(),
     to,
     ...(topicId ? { topicId } : {}),
     ...(groupId ? { group: true as const } : {}),
@@ -3532,10 +3570,10 @@ export async function saveGroupArtifact(groupId: string, name: string, body: Par
   return artifact;
 }
 
-export async function deleteGroupArtifact(groupId: string, name: string): Promise<void> {
+export async function deleteGroupArtifact(groupId: string, name: string, version: number, revision: string): Promise<void> {
   const page = state.panelStack.at(-1);
   const rev = state.groupArtifacts[groupId]?.rev ?? 0;
-  await api.deleteGroupArtifact(groupId, name);
+  await api.deleteGroupArtifact(groupId, name, version, revision);
   if ((state.groupArtifacts[groupId]?.rev ?? 0) === rev) refreshGroupArtifacts(groupId);
   if (page?.kind === "artifact" && page.groupId === groupId && page.name === name && state.panelStack.at(-1) === page) backPanel();
 }
@@ -4194,10 +4232,11 @@ export async function loadStars() {
   }
 }
 
-export async function toggleStar(conversation: ConversationRef, itemId: string) {
+export async function toggleStar(conversation: ConversationRef, itemId: string, message?: Pick<StarredMessage, "at" | "text">) {
   try {
-    const exists = state.stars.some((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId);
-    if (exists) await api.deleteStar({ conversation, itemId }); else await api.addStar({ conversation, itemId });
+    const snapshot = message ? { at: message.at, text: message.text } : undefined;
+    const exists = state.stars.some(star => matchesStar(star, conversation, itemId, snapshot));
+    if (exists) await api.deleteStar({ conversation, itemId, snapshot }); else await api.addStar({ conversation, itemId, snapshot });
     await loadStars();
   } catch (error) { set({ notice: t("收藏操作失败：{error}", { error: errText(error) }) }); }
 }
@@ -4210,7 +4249,7 @@ export function closeStars() {
   set({ page: "main", panelStack: [], sheet: false, viewer: null });
 }
 
-export async function jumpToHistory(conversation: ConversationRef, itemId: string) {
+export async function jumpToHistory(conversation: ConversationRef, itemId: string, snapshot?: StarredMessage) {
   const topic = conversation.kind === "topic"
     ? state.assistantTopics.find((item) => item.id === conversation.id)
     : undefined;
@@ -4222,11 +4261,13 @@ export async function jumpToHistory(conversation: ConversationRef, itemId: strin
     set({ notice: t("原消息已不在") });
     return;
   }
+  const matches = (item: Item) => item.id === itemId && (!snapshot ||
+    ((item.kind === "user" || item.kind === "assistant") && item.at === snapshot.at && item.text === snapshot.text));
   const target: JumpTargetConversation = conversation.kind === "group"
-    ? { kind: "group", groupId: conversation.id, matches: (item) => item.id === itemId }
+    ? { kind: "group", groupId: conversation.id, matches }
     : conversation.kind === "topic"
-      ? { kind: "assistant", assistantId: topic!.assistantId, topicId: topic!.id, matches: (item) => item.id === itemId }
-      : { kind: "assistant", assistantId: conversation.id, matches: (item) => item.id === itemId };
+      ? { kind: "assistant", assistantId: topic!.assistantId, topicId: topic!.id, matches }
+      : { kind: "assistant", assistantId: conversation.id, matches };
   await jumpToConversationTarget({
     conversation: target,
     itemId,

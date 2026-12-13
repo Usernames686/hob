@@ -778,7 +778,7 @@ function SaveArtifactDialog({ groupId, content, onClose }: { groupId: string; co
 
   const dialogTitle = t("存为白板文档");
   const submit = async () => {
-    if (busy || !filename.trim()) return;
+    if (busy || !filename.trim() || existsSameName) return;
     setBusy(true);
     setError(null);
     try {
@@ -802,7 +802,7 @@ function SaveArtifactDialog({ groupId, content, onClose }: { groupId: string; co
       actions={
         <>
           <button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button>
-          <button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !filename.trim()}>
+          <button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !filename.trim() || existsSameName}>
             {busy ? t("正在保存…") : t("保存并查看")}
           </button>
         </>
@@ -819,7 +819,7 @@ function SaveArtifactDialog({ groupId, content, onClose }: { groupId: string; co
       {existsSameName ? (
         <div className="gcreate-note save-doc-hint">
           <Icon name="info" size={14} />
-          <span>{t("已存在同名文档，保存将更新为新版本")}</span>
+          <span>{t("已存在同名文档，请更换文件名")}</span>
         </div>
       ) : null}
       {error ? <div className="gcreate-error" role="alert">{error}</div> : null}

@@ -2,6 +2,8 @@ import { createServer } from "node:http";
 import { expect, it, vi } from "vitest";
 import type { Job } from "../../shared/types.ts";
 import { assistantTodosPath } from "../src/config.ts";
+import { JobManager } from "../src/jobs.ts";
+import { Store } from "../src/store.ts";
 import { startHob, type HobServer } from "../src/main.ts";
 import { PluginHost } from "../src/plugin-host.ts";
 import { PluginUpdateChecker } from "../src/plugin-updates.ts";
@@ -86,5 +88,32 @@ it("startHob 等会话恢复完再执行磁盘上的队列，按名额、依赖�
     await starting?.then((server) => server.close(), () => {});
     hob.close();
     vi.restoreAllMocks();
+  }
+});
+
+it("冷启动时无需改写的排队任务也要记入活动表，依赖受阻和终态不占用", async () => {
+  const hob = makeHob({}, { memory: "off" });
+  try {
+    const seed = (id: string, groupId: string, after?: string[]) => hob.runtime.store.saveJob({
+      id, groupId, after, title: id, instruction: id, status: "queued", assistantId: "hob",
+      createdAt: "2026-01-01T00:00:00.000Z", activity: [], stats: { reads: 0, commands: 0, edits: 0 },
+    });
+    seed("parent", "g-main");
+    seed("child", "g-children", ["parent"]);
+    seed("orphan", "g-missing", ["absent"]);
+    // 用新 Store 模拟进程重启。旧实例 saveJob 的通知对新实例不可见。
+    const store = new Store(hob.home);
+    const jobs = new JobManager({ ...hob.runtime, store });
+    await jobs.recover();
+    expect(jobs.activeMembersForGroup("g-main")).toEqual(["hob"]);
+    expect(jobs.activeMembersForGroup("g-children")).toEqual(["hob"]);
+    expect(jobs.hasActiveForPlace("hob", { groupId: "g-children" })).toBe(true);
+    expect(store.job("orphan")?.status).toBe("stuck");
+    expect(jobs.activeMembersForGroup("g-missing")).toEqual([]);
+    store.saveJob({ ...store.job("parent")!, status: "done" });
+    expect(jobs.activeMembersForGroup("g-main")).toEqual([]);
+    expect(jobs.activeMembersForGroup("g-children")).toEqual(["hob"]);
+  } finally {
+    hob.close();
   }
 });

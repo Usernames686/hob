@@ -1,5 +1,7 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
 import { t } from "../../shared/i18n.ts";
+import type { WorkTab, WorkPage, WorkDetail, WorkCommand } from "../../shared/work.ts";
+import type { TemplateCommand, WorkTemplate } from "../../shared/work-templates.ts";
 import type {
   StarRequest,
   StarredMessage,
@@ -152,6 +154,11 @@ export interface HobApi {
   login(password: string): Promise<void>;
   logout(): Promise<void>;
   bootstrap(): Promise<Bootstrap>;
+  work(tab: WorkTab, page: number): Promise<WorkPage>;
+  workDetail(key: string): Promise<WorkDetail>;
+  workAction(key: string, command: WorkCommand): Promise<{ ok: true }>;
+  workTemplates(): Promise<WorkTemplate[]>;
+  changeWorkTemplate(command: TemplateCommand): Promise<WorkTemplate[]>;
   settings(): Promise<SettingsFile>;
   rules(): Promise<{ rules: Rule[] }>;
   saveRules(rules: { id?: string; text: string }[]): Promise<{ rules: Rule[] }>;
@@ -259,7 +266,7 @@ export interface HobApi {
   assistantTopics(assistantId: string): Promise<AssistantTopicSummary[]>;
   createAssistantTopic(
     assistantId: string,
-    body: { title?: string; cwd?: string; text?: string; quote?: SendMessageBody["quote"]; files?: string[] },
+    body: { title?: string; cwd?: string; text?: string; quote?: SendMessageBody["quote"]; files?: string[]; clientMessageId?: string },
   ): Promise<{ topic: AssistantTopicSummary; item?: Item }>;
   renameAssistantTopic(assistantId: string, topicId: string, title: string): Promise<AssistantTopicSummary>;
   closeAssistantTopic(assistantId: string, topicId: string, body?: { note?: string }): Promise<AssistantTopicSummary>;
@@ -311,8 +318,8 @@ export interface HobApi {
   groupProfile(groupId: string): Promise<GroupProfile>;
   groupArtifacts(groupId: string): Promise<{ artifacts: GroupArtifactMeta[] }>;
   groupArtifact(groupId: string, name: string): Promise<{ artifact: GroupArtifact }>;
-  saveGroupArtifact(groupId: string, name: string, body: { title?: string; content: string; expectedVersion?: number }): Promise<{ artifact: GroupArtifact }>;
-  deleteGroupArtifact(groupId: string, name: string): Promise<void>;
+  saveGroupArtifact(groupId: string, name: string, body: { title?: string; content: string; expectedVersion?: number; expectedRevision?: string }): Promise<{ artifact: GroupArtifact }>;
+  deleteGroupArtifact(groupId: string, name: string, version: number, revision: string): Promise<void>;
   groupSkills(groupId: string): Promise<AssistantSkill[]>;
   patchGroupSkill(groupId: string, name: string, enabled: boolean): Promise<AssistantSkill>;
   rollbackGroupSkill(groupId: string, name: string): Promise<AssistantSkill>;
@@ -377,6 +384,11 @@ export const realApi: HobApi = {
   login: (password) => req<void>("/api/login", json({ password })),
   logout: () => req<void>("/api/logout", { method: "POST" }),
   bootstrap: () => req<Bootstrap>("/api/bootstrap"),
+  work: (tab, page) => req<WorkPage>(`/api/work?tab=${tab}&page=${page}`),
+  workDetail: key => req<WorkDetail>(`/api/work/detail?key=${encodeURIComponent(key)}`),
+  workAction: (key, command) => req<{ ok: true }>("/api/work", json({ key, ...command })),
+  workTemplates: () => req<WorkTemplate[]>("/api/work/templates"),
+  changeWorkTemplate: command => req<WorkTemplate[]>("/api/work/templates", json(command)),
   settings: () => req<SettingsFile>("/api/settings"),
   rules: () => req<{ rules: Rule[] }>("/api/rules"),
   saveRules: (rules) => req<{ rules: Rule[] }>("/api/rules", json({ rules }, "PUT")),
@@ -647,8 +659,9 @@ export const realApi: HobApi = {
     req<{ artifact: GroupArtifact }>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`),
   saveGroupArtifact: (id, name, body) =>
     req<{ artifact: GroupArtifact }>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`, json(body, "PUT")),
-  deleteGroupArtifact: async (id, name) => {
-    await req<void>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`, { method: "DELETE" });
+  deleteGroupArtifact: async (id, name, version, revision) => {
+    const query = new URLSearchParams({ expectedVersion: String(version), expectedRevision: revision });
+    await req<void>(`/api/groups/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}?${query}`, { method: "DELETE" });
   },
   groupSkills: (id) => req<AssistantSkill[]>(`/api/groups/${encodeURIComponent(id)}/skills`),
   patchGroupSkill: (id, name, enabled) => req<AssistantSkill>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, json({ enabled }, "PATCH")),

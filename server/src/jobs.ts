@@ -4,6 +4,7 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { parseSessionEntries, type AgentSession, type SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { commandSummary } from "../../shared/command.ts";
+import { currentRoundUsage } from "../../shared/work.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
   ActivityLine,
@@ -40,6 +41,7 @@ import { loadedVisibleSkills, skillDirOf, visibleSkills } from "./skills.ts";
 import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assistant-skills.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
+import type { JobHeader } from "./store.ts";
 import { briefModelError, showPath } from "./text.ts";
 import { monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, JOB_REPLY_TYPE, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
@@ -286,6 +288,7 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 /** 后台任务：一个 Job = 一个隔离的 Worker 会话，结束必须 report。 */
 export class JobManager {
   private workers = new Map<string, WorkerState>();
+  private active = new Map<string, Job>();
   private queue: string[] = [];
   private replying = new Map<string, Promise<SavedSkill[] | undefined>>();
   readonly archiving = new Set<string>();
@@ -297,7 +300,35 @@ export class JobManager {
   /** 测试中将模型和工具的时限调到毫秒级。 */
   stallOverrideMs?: number;
 
-  constructor(private readonly runtime: HobRuntime) {}
+  constructor(private readonly runtime: HobRuntime) {
+    this.runtime.store.onJobChange = (job) => this.trackJob(job);
+  }
+
+  private trackJob(job: Job): void {
+    if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
+      this.active.set(job.id, job);
+    } else {
+      this.active.delete(job.id);
+    }
+  }
+
+  /** 正在跑、排队或等确认的群成员（纯内存查询，不扫磁盘）。 */
+  activeMembersForGroup(groupId: string): string[] {
+    const members = new Set<string>();
+    for (const job of this.active.values()) {
+      if (job.groupId === groupId) members.add(job.assistantId);
+    }
+    return [...members];
+  }
+
+  /** 指定会话或话题里是否有正在跑、排队或等确认的任务（纯内存查询，不扫磁盘）。 */
+  hasActiveForPlace(assistantId: string, place?: Place): boolean {
+    const normalized = placeOf(place);
+    for (const job of this.active.values()) {
+      if (samePlace(placeOf(job), normalized) && (normalized.groupId !== undefined || job.assistantId === assistantId)) return true;
+    }
+    return false;
+  }
 
   private get store() {
     return this.runtime.store;
@@ -320,17 +351,36 @@ export class JobManager {
   /** 任务记录：全部任务，新的在前，可按助手 / 状态筛选，按 before（上一次最后一页的那条）分页。 */
   page(options: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number } = {}): JobsPage {
     const limit = Math.max(1, Math.min(options.limit ?? 30, 200));
-    // 新的在前，按这一轮开始的时间：续做的任务排回上面
-    let list = this.store.jobs().sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt));
-    if (options.assistantId) list = list.filter((job) => job.assistantId === options.assistantId);
-    if (options.groupId) list = list.filter((job) => this.store.groupMatches(options.groupId!, job.groupId, options.exact));
-    if (options.topicId) list = list.filter((job) => job.topicId === options.topicId);
-    if (options.status) list = list.filter((job) => job.status === options.status);
-    if (options.before) {
-      const index = list.findIndex((job) => job.id === options.before);
-      if (index !== -1) list = list.slice(index + 1);
+    const select = <T extends Pick<JobHeader, "id" | "assistantId" | "groupId" | "topicId" | "status" | "createdAt" | "startedAt">>(rows: T[]) => {
+      const groups = new Map<string | undefined, boolean>();
+      const list = rows.filter((job) => {
+        if (options.assistantId && job.assistantId !== options.assistantId) return false;
+        if (options.topicId && job.topicId !== options.topicId) return false;
+        if (options.status && job.status !== options.status) return false;
+        if (!options.groupId) return true;
+        if (!groups.has(job.groupId)) groups.set(job.groupId, this.store.groupMatches(options.groupId, job.groupId, options.exact));
+        return groups.get(job.groupId);
+      });
+      // 续做按本轮开始时间倒排。时间完全相同时以 ID 排序，使翻页游标在索引重建后也稳定。
+      list.sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt)
+        || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      const offset = options.before ? list.findIndex((job) => job.id === options.before) + 1 : 0;
+      return { jobs: list.slice(offset, offset + limit), hasMore: list.length > offset + limit };
+    };
+    const page = select(this.store.jobListing());
+    const jobs: Job[] = [];
+    for (const row of page.jobs) {
+      let job: Job | undefined;
+      try { job = this.store.job(row.id); }
+      catch { return select(this.store.jobs()); }
+      // 文件被外部删除、修改或损坏时，全量刷新一次并按原有过滤条件补齐页面。
+      if (!job || job.id !== row.id || job.assistantId !== row.assistantId || job.groupId !== row.groupId ||
+          job.topicId !== row.topicId || job.status !== row.status || job.createdAt !== row.createdAt || job.startedAt !== row.startedAt) {
+        return select(this.store.jobs());
+      }
+      jobs.push(job);
     }
-    return { jobs: list.slice(0, limit), hasMore: list.length > limit };
+    return { jobs, hasMore: page.hasMore };
   }
 
   /** 详情页要全文时拉它：从任务会话文件重新推导，长输出落到任务目录下。 */
@@ -514,7 +564,11 @@ export class JobManager {
 
   /** 并发名额：settings 的 maxJobs（改完立即生效，排队里的会接着启动）。 */
   private runningCount(): number {
-    return this.store.jobs().filter((job) => job.status === "running" || job.status === "waiting").length;
+    let count = 0;
+    for (const job of this.active.values()) {
+      if (job.status === "running" || job.status === "waiting") count += 1;
+    }
+    return count;
   }
 
   pump(): void {
@@ -550,7 +604,7 @@ export class JobManager {
   /** 前置没做成：等它的任务结束为受阻，链上后面的一层一层跟着停，每层都按结果事件通知派它的助手。 */
   private async blockDependents(job: Job): Promise<void> {
     if (job.status === "done") return;
-    for (const dependent of this.store.jobs().filter((item) => item.status === "queued" && item.after?.includes(job.id))) {
+    for (const dependent of [...this.active.values()].filter((item) => item.status === "queued" && item.after?.includes(job.id))) {
       await this.finish(dependent.id, "stuck", undefined, `前置任务「${job.title}」未完成`);
     }
   }
@@ -1047,6 +1101,7 @@ export class JobManager {
       status,
       endedAt,
       reportPath,
+      ...(status === "done" && (cleanSummary || options.files?.length) ? { reviewRequested: true } : {}),
       ...(job.startedAt ? { durationMs: Date.parse(endedAt) - Date.parse(job.startedAt) } : {}),
       ...(options.summary !== undefined ? { summary: cleanSummary } : {}),
       ...(options.reason ? { statusReason: options.reason } : {}),
@@ -1170,10 +1225,15 @@ export class JobManager {
     return this.submitReply(jobId, text, source);
   }
 
-  private async submitReply(jobId: string, text: string, source: "user" | "router", resumeOnly = false): Promise<SavedSkill[] | undefined> {
+  /** 在原任务的串行提交队列内再次核对版本，避免两个客户端各提交一次返工。 */
+  async reviewReply(jobId: string, text: string, check: (job: Job) => void): Promise<void> {
+    await this.submitReply(jobId, text, "user", false, check);
+  }
+
+  private async submitReply(jobId: string, text: string, source: "user" | "router", resumeOnly = false, check?: (job: Job) => void): Promise<SavedSkill[] | undefined> {
     // 续做要异步把卡片写进对话。下一条等它受理完，以免卡片写入失败时回滚掉已确认的补充。
     const previous = this.replying.get(jobId);
-    const accept = () => this.acceptReply(jobId, text, source, resumeOnly);
+    const accept = () => this.acceptReply(jobId, text, source, resumeOnly, check);
     const task = previous ? previous.then(accept, accept) : accept();
     this.replying.set(jobId, task);
     try {
@@ -1187,7 +1247,7 @@ export class JobManager {
     }
   }
 
-  private async acceptReply(jobId: string, text: string, source: "user" | "router", resumeOnly: boolean): Promise<SavedSkill[] | undefined> {
+  private async acceptReply(jobId: string, text: string, source: "user" | "router", resumeOnly: boolean, check?: (job: Job) => void): Promise<SavedSkill[] | undefined> {
     await this.finishing.get(jobId);
     if (this.cleaning.has(jobId)) throw new Error("工作树正在清理，请稍后重试。");
     if (resumeOnly && !["failed", "stuck", "stopped"].includes(this.store.job(jobId)?.status ?? "")) {
@@ -1195,6 +1255,7 @@ export class JobManager {
     }
     let job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
+    check?.(job);
     if (this.archiving.has(job.assistantId)) throw new Error("助手正在归档，请稍后重试。");
     if (ENDED.includes(job.status)) {
       requireJobWorktree(job);
@@ -1202,15 +1263,15 @@ export class JobManager {
       const interrupted = this.sediments.has(jobId) ? await this.stopSediment(jobId) : undefined;
       if (interrupted) {
         job = this.store.job(jobId)!;
+        check?.(job);
         this.checkResumeDependencies(job);
       }
-      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, interruptedByRestart, ...rest } = job;
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, interruptedByRestart, reviewRequested, ...rest } = job;
       const previous = job.rounds ?? [];
       // 这一轮的报告另存一份：下一轮写报告会覆盖原文件。原文件不在了就不存，不让续做因此失败
       const savedReport = reportPath && existsSync(reportPath) ? join(dirname(reportPath), `report.round-${previous.length + 1}.md`) : undefined;
       if (reportPath && savedReport) copyFileSync(reportPath, savedReport);
-      const used = previous.reduce((sum, round) => ({ input: sum.input + (round.usage?.input ?? 0), output: sum.output + (round.usage?.output ?? 0), cost: sum.cost + (round.usage?.cost ?? 0) }), { input: 0, output: 0, cost: 0 });
-      const usage = job.usage && previous.every((round) => round.usage) ? { input: job.usage.input - used.input, output: job.usage.output - used.output, cost: Number((job.usage.cost - used.cost).toFixed(6)) } : undefined;
+      const usage = currentRoundUsage(job);
       // 沉淀结果跟着这一轮走：过去的卡片各写各的
       const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
       const rounds = [...previous, ended];
@@ -1515,7 +1576,7 @@ export class JobManager {
       approval.status === "pending" && approval.source === "router" && approval.assistantId === assistantId && samePlace(placeOf(approval), place),
     );
     if (hasUserCard) return;
-    const waiting = this.store.jobs().filter((job) => {
+    const waiting = [...this.active.values()].filter((job) => {
       if (job.status !== "waiting") return false;
       if (!samePlace(placeOf(job), place)) return false;
       return place?.groupId !== undefined ? (job.startedBy ?? job.assistantId) === assistantId : job.assistantId === assistantId;
@@ -1695,8 +1756,11 @@ export class JobManager {
       }
     }
     const enqueuedAt = (job: Job) => job.pendingReplies?.findLast(reply => reply.followUp)?.at ?? job.createdAt;
-    this.queue = queued.filter((job) => !blocked.has(job.id))
-      .sort((a, b) => enqueuedAt(a).localeCompare(enqueuedAt(b))).map((job) => job.id);
+    const ready = queued.filter((job) => !blocked.has(job.id))
+      .sort((a, b) => enqueuedAt(a).localeCompare(enqueuedAt(b)));
+    // 冷启动时，原样保留的 queued 任务没有触发 saveJob。按最终恢复结果重建活动表。
+    this.active = new Map(ready.map((job) => [job.id, job]));
+    this.queue = ready.map((job) => job.id);
     for (const approval of this.store.approvals()) {
       if (approval.status === "pending" && approval.source === "job") {
         this.store.saveApproval({ ...approval, status: "expired" });
@@ -1720,10 +1784,7 @@ export class JobManager {
   async waitIdle(timeoutMs = 15_000): Promise<void> {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
-      const active = this.store
-        .jobs()
-        .filter((job) => job.status === "running" || job.status === "queued" || job.status === "waiting");
-      if (!active.length && !this.finishing.size && !this.sediments.size) return;
+      if (!this.active.size && !this.finishing.size && !this.sediments.size) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }

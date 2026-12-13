@@ -57,7 +57,7 @@ import { openHandedOverTopics, reactionsList, type AssistantState } from "./stor
 import { TOPIC_CLOSED } from "./groups.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
-import { keepSessionEntries, readSessionFile, writeRewindFiles } from "./rewind.ts";
+import { keepSessionEntries, preserveReplySequence, readSessionFile, replySequence, writeRewindFiles } from "./rewind.ts";
 import { artifactsBlockText } from "./group-artifacts.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
@@ -147,8 +147,6 @@ export interface TurnOutcome {
   bypassBusy: boolean;
   delegation: boolean;
 }
-
-const ACTIVE_JOB_STATUSES = new Set<JobStatus>(["running", "queued", "waiting"]);
 
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
@@ -594,6 +592,7 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
   const items: Item[] = [];
   const silent = silentEventTexts(entries);
   let assistantIndex = 0;
+  let sequence = 0;
   let routine: EventDetails["routine"];
   let lead = false;
   const push = (item: Item, source: number) => {
@@ -602,13 +601,15 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
     lead = false;
   };
   for (const [source, entry] of entries.entries()) {
+    sequence = replySequence(sequence, entry);
     if (entry.type === "custom" && entry.customType === USER_TYPE) {
-      const data = (entry.data ?? {}) as { text?: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { assistantId: string; itemId?: string } };
+      const data = (entry.data ?? {}) as Partial<Extract<Item, { kind: "user" }>>;
       const item: Item = {
         kind: "user",
         id: entry.id,
         at: entry.timestamp,
         text: data.text ?? "",
+        ...(data.clientMessageId ? { clientMessageId: data.clientMessageId } : {}),
         ...(data.quote ? { quote: data.quote } : {}),
         ...(data.files?.length ? { files: data.files } : {}),
         ...(data.from ? { from: data.from } : {}),
@@ -650,7 +651,7 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
       if (!text) continue;
       push({
         kind: "assistant",
-        id: `a-${assistantIndex}`,
+        id: `a-${sequence}`,
         at: entry.timestamp,
         text,
         ...(routine ? { routine } : {}),
@@ -1317,9 +1318,7 @@ export class RouterManager {
   }
 
   private assistantCount(assistantId: string, place?: Place): number {
-    return this.entries(assistantId, place).filter(
-      (entry) => entry.type === "message" && entry.message.role === "assistant",
-    ).length;
+    return this.entries(assistantId, place).reduce(replySequence, 0);
   }
 
   private setActivity(state: RouterState, activity: RouterActivity | null): void {
@@ -1498,12 +1497,10 @@ export class RouterManager {
   }
 
   private hasIdleWork(state: RouterState): boolean {
-    const active = new Set(["running", "queued", "waiting"]);
-    const jobs = this.store.jobs().some((job) => samePlace(placeOf(job), state.place) && active.has(job.status) && (state.place.groupId !== undefined || job.assistantId === state.assistantId));
-    if (jobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(state.assistantId, state.place)) return true;
     const topicId = state.place.topicId || undefined;
     if (!state.place.groupId && this.store.delegations().some((record) => record.from === state.assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
-    return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), state.place) && (state.place.groupId !== undefined || approval.assistantId === state.assistantId));
+    return this.store.pendingApprovals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), state.place) && (state.place.groupId !== undefined || approval.assistantId === state.assistantId));
   }
 
   private alreadyCompactedAfterLastTurn(state: RouterState): boolean {
@@ -2016,10 +2013,7 @@ export class RouterManager {
   /** 当前会话/话题里是否还有未收口的后台任务、未结转交或未关闭的交群话题。 */
   hasPendingWork(assistantId: string, place?: Place): boolean {
     const normalized = placeOf(place);
-    const activeJobs = this.store
-      .jobs()
-      .some((job) => samePlace(placeOf(job), normalized) && ACTIVE_JOB_STATUSES.has(job.status) && (normalized.groupId !== undefined || job.assistantId === assistantId));
-    if (activeJobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
     if (normalized.groupId !== undefined) return false;
     const topicId = normalized.topicId || undefined;
     const openDelegations = this.store
@@ -2170,6 +2164,7 @@ export class RouterManager {
     const manager = SessionManagerImpl.open(file, dirname(file), this.store.home);
     const data = {
       text: body.text,
+      ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
     };
@@ -2194,7 +2189,7 @@ export class RouterManager {
     }
     this.clearSuggestions(assistantId, target);
     this.runtime.delegations.takeOver(assistantId, target);
-    for (const approval of this.store.approvals()) {
+    for (const approval of this.store.pendingApprovals()) {
       if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;
       if (!samePlace(placeOf(approval), target)) continue;
       const expired = { ...approval, status: "expired" as const };
@@ -2211,6 +2206,7 @@ export class RouterManager {
     }
     const data = {
       text: body.text,
+      ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
     };
@@ -2219,9 +2215,7 @@ export class RouterManager {
       kind: "user",
       id,
       at: this.entryAt(state, id),
-      text: body.text,
-      ...(body.quote ? { quote: body.quote } : {}),
-      ...(body.files?.length ? { files: body.files } : {}),
+      ...data,
     };
     this.emitItem(assistantId, item, target);
     for (const path of body.files ?? []) void this.runtime.knowledge.collect({ origin: "chat", path, assistantId, itemId: id, ...(target.topicId ? { topicId: target.topicId } : {}) }).catch((error) => console.error("知识库收集失败：", error));
@@ -2434,12 +2428,12 @@ export class RouterManager {
       const reactions = Object.fromEntries(Object.entries(saved.reactions ?? {}).filter(([id]) => keptIds.has(id)));
       this.forgetSession(assistantId, target);
       const readAt = saved.readAt && last ? (saved.readAt > last.at ? last.at : saved.readAt) : undefined;
-      writeRewindFiles([{ file, lines: [session.header, ...kept] }], () => this.saveStateOf(assistantId, {
+      writeRewindFiles([{ file, lines: [session.header, ...preserveReplySequence(session.entries, kept)] }], () => this.saveStateOf(assistantId, {
         reactions,
         ...(readAt ? { readAt } : {}),
       }, target));
       const questions = new Set(items.slice(currentItemIndex).flatMap((item) => item.kind === "question" ? [item.approvalId] : []));
-      for (const approval of this.store.approvals()) {
+      for (const approval of this.store.pendingApprovals()) {
         if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending" || !questions.has(approval.id) || !samePlace(placeOf(approval), target)) continue;
         const expired = { ...approval, status: "expired" as const };
         this.store.saveApproval(expired);
@@ -2613,7 +2607,7 @@ export class RouterManager {
     return {
       ...(!options.before ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
       items: page,
-      approvals: this.store.approvals().filter((approval) => approvalIds.has(approval.id)),
+      approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
       drafts: this.store.drafts().filter((draft) => draftIds.has(draft.id)),
       cards: this.store.cards().filter((card) => cardIds.has(card.id)),
@@ -2725,11 +2719,9 @@ export class RouterManager {
     return {
       assistants: this.store.assistants().map((assistant) => this.summary(assistant)),
       assistantTopics: this.runtime.assistantTopics.allSummaries(),
-      jobs: this.store
-        .jobs()
-        .filter((job) => job.status === "running" || job.status === "queued" || job.status === "waiting" || (job.endedAt ?? job.createdAt) > jobCutoff),
+      jobs: this.store.bootstrapJobs(jobCutoff),
       routines: this.store.routines(),
-      approvals: this.store.approvals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
+      approvals: this.store.pendingApprovals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
       ...(update ? { update } : {}),
@@ -2793,7 +2785,7 @@ export class RouterManager {
   }
 
   private hasPendingRouterApproval(assistantId: string, place: Place): boolean {
-    return this.store.approvals().some((approval) =>
+    return this.store.pendingApprovals().some((approval) =>
       approval.status === "pending" &&
       approval.source === "router" &&
       samePlace(placeOf(approval), place) &&

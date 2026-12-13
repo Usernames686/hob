@@ -36,6 +36,16 @@ export interface RoutineInput {
   once?: boolean;
 }
 
+interface OnceRun {
+  settle: boolean;
+  result: Promise<RoutineTick>;
+  reserve?: () => void;
+}
+
+function uniqueSchedules(schedules: string[]): string[] {
+  return [...new Set(schedules.map((schedule) => schedule.trim().replace(/\s+/g, " ")))];
+}
+
 interface CheckResult {
   outcome: "quiet" | "hit" | "failed";
   output?: string;
@@ -67,7 +77,7 @@ function nowStamp(timezone: string): string {
 
 export function validate(schedules: string[], timezone: string): void {
   if (!schedules.length) throw new Error("定时任务至少需要一个执行时间。");
-  for (const schedule of schedules) {
+  for (const schedule of uniqueSchedules(schedules)) {
     try {
       new Cron(schedule, { timezone }).stop();
     } catch {
@@ -81,6 +91,7 @@ export function validate(schedules: string[], timezone: string): void {
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
   private timers = new Map<string, Cron[]>();
+  private onceRuns = new Map<string, OnceRun>();
   /** 检查脚本的超时；测试里调小。 */
   checkTimeoutMs = CHECK_TIMEOUT_MS;
 
@@ -89,8 +100,11 @@ export class RoutineScheduler {
   start(): void {
     for (const routine of this.runtime.store.routines()) {
       const group = routine.groupId ? this.runtime.store.group(routine.groupId) : undefined;
-      if (group && routine.assistantId !== group.ownerId) this.transfer(routine, group.ownerId);
-      const current = this.runtime.store.routine(routine.id) ?? routine;
+      let current = routine;
+      if (group && routine.assistantId !== group.ownerId) {
+        this.transfer(routine, group.ownerId);
+        current = this.runtime.store.routine(routine.id) ?? routine;
+      }
       const assistantTopic = !group && current.topicId
         ? this.runtime.store.assistantTopic(current.assistantId, current.topicId)
         : undefined;
@@ -105,6 +119,7 @@ export class RoutineScheduler {
   stop(): void {
     for (const list of this.timers.values()) for (const cron of list) cron.stop();
     this.timers.clear();
+    this.onceRuns.clear();
   }
 
   /** 设置里的时区改了：按新时区重新排（cron 的时区是建的时候定死的）。 */
@@ -113,14 +128,32 @@ export class RoutineScheduler {
     this.start();
   }
 
+  private clearTimers(id: string): void {
+    for (const cron of this.timers.get(id) ?? []) cron.stop();
+    this.timers.delete(id);
+  }
+
   private apply(routine: Routine): void {
-    for (const cron of this.timers.get(routine.id) ?? []) cron.stop();
-    this.timers.delete(routine.id);
+    // 用户改了计划，上一版的检查即使还没返回，也不能阻塞新版的首次触发。
+    this.clearTimers(routine.id);
+    this.onceRuns.delete(routine.id);
     if (!routine.active) return;
-    const list = routine.schedules.map(
-      // cron 里的时间都按设置里的时区算（服务器系统时区可能是别的）
-      (schedule) => new Cron(schedule, { timezone: this.runtime.settings.settings.general.timezone }, () => void this.fire(routine.id)),
-    );
+    // 以计划时刻去重，避免两个不同表达式命中同一秒。重新排程会产生新的一组定时器。
+    let lastDue = -Infinity;
+    const list: Cron[] = [];
+    for (const schedule of uniqueSchedules(routine.schedules)) {
+      const cron = new Cron(schedule, { timezone: this.runtime.settings.settings.general.timezone });
+      let due = cron.nextRun();
+      cron.schedule(() => {
+        if (this.timers.get(routine.id) !== list || !due) return;
+        const at = due.getTime();
+        due = cron.nextRun();
+        if (at <= lastDue) return;
+        lastDue = at;
+        void this.fire(routine.id).catch((error) => console.error("定时任务执行失败", error));
+      });
+      list.push(cron);
+    }
     this.timers.set(routine.id, list);
   }
 
@@ -239,37 +272,37 @@ export class RoutineScheduler {
   }
 
   /** 到执行时间的那条记录先交给所属助手（主对话或话题）；助手这一轮可以直接答复，也可以用 start_job。 */
-  private async handToAssistant(routine: Routine, output?: string): Promise<RoutineTick> {
+  private async handToAssistant(routine: Routine, manual: boolean, output?: string): Promise<RoutineTick> {
     const place = this.place(routine);
     const text = this.dueText(routine, output);
     await this.runtime.router.addItem(routine.assistantId, {
       kind: "note",
       icon: "routine",
-      text: this.dueNote(routine),
+      text: this.dueNote(routine, manual),
       routineId: routine.id,
     }, ...(place.topicId ? [place] : []));
-    this.recordHanded(routine);
     const details = {
       routine: { id: routine.id, name: routine.name },
       routineTrigger: { id: routine.id, name: routine.name },
     };
-    if (place.topicId) {
-      await this.runtime.router.event(routine.assistantId, text, details, place);
-    } else {
-      await this.runtime.router.event(routine.assistantId, text, details);
-    }
+    const accepted = place.topicId
+      ? await this.runtime.router.event(routine.assistantId, text, details, place)
+      : await this.runtime.router.event(routine.assistantId, text, details);
+    if (accepted === false) throw new Error(t("助手未接收任务，请核对后重试"));
+    this.recordHanded(routine);
     return { outcome: "handed" };
   }
 
   /** 到点回调：做一次，再按 once 和剩下的执行时间决定要不要停。 */
   async fire(routineId: string): Promise<void> {
+    // 同一批回调只由第一个调用者报告投递错误。
+    if (this.onceRuns.get(routineId)?.settle) return;
     const routine = this.runtime.store.routine(routineId);
     if (!routine || !routine.active) return;
     if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) return;
     if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) return;
-    let outcome: RoutineTick["outcome"] | undefined;
     try {
-      outcome = (await this.tick(routine)).outcome;
+      await this.run(routine, false);
     } catch (error) {
       await this.runtime.router.addItem(routine.assistantId, {
         kind: "note",
@@ -277,28 +310,53 @@ export class RoutineScheduler {
         text: t("定时任务「{name}」启动失败：{error}", { name: routine.name, error: error instanceof Error ? error.message : String(error) }),
       }, this.place(routine));
     }
-    await this.settle(routineId, outcome);
   }
 
-  /** 停下来的时候到了吗：开了 once 的做得成就停；所有执行时间都跑完了也停。 */
-  private async settle(routineId: string, outcome: RoutineTick["outcome"] | undefined): Promise<void> {
+  /** 手动单聊单独运行时保留计划。和到点重叠时，共用检查、交接和收尾。 */
+  private async run(routine: Routine, manual: boolean): Promise<RoutineTick> {
+    const settle = !manual || !!routine.groupId;
+    const pending = this.onceRuns.get(routine.id);
+    if (pending) {
+      if (settle && !pending.settle) {
+        pending.settle = true;
+        pending.reserve?.();
+      }
+      return pending.result;
+    }
+    if (routine.stopReason === "unconfirmed") throw new Error(t("上次交接未确认，请核对后重新启用"));
+    // 暂停中的手动运行也要能识别检查期间发生的修改或删除。
+    if (!this.timers.has(routine.id)) this.timers.set(routine.id, []);
+    const timers = this.timers.get(routine.id)!;
+    if (!routine.once) return this.tick(routine, manual, timers);
+    const run: OnceRun = { settle, result: Promise.resolve().then(() => this.tick(routine, manual, timers, run)) };
+    this.onceRuns.set(routine.id, run);
+    try { return await run.result; }
+    finally {
+      if (this.onceRuns.get(routine.id) === run) this.onceRuns.delete(routine.id);
+    }
+  }
+
+  /** 没有后续时间点时结束计划。 */
+  private async settle(routineId: string): Promise<void> {
     const routine = this.runtime.store.routine(routineId);
     if (!routine || !routine.active) return;
     const timers = this.timers.get(routineId) ?? [];
-    // 没变化、检查失败都不算，继续等
-    if (routine.once && (outcome === "job" || outcome === "notify" || outcome === "handed")) await this.stopRoutine(routine, "hit", outcome === "handed");
-    else if (timers.length && timers.every((cron) => cron.nextRun() === null)) await this.stopRoutine(routine, "finished");
+    if (timers.length && timers.every((cron) => cron.nextRun() === null)) await this.stopRoutine(routine, "finished");
   }
 
   /** 到执行时间那一行：只运行一次的，顺带写明已经停了，不再另起一行。 */
-  private dueNote(routine: Routine): string {
+  private dueNote(routine: Routine, manual: boolean): string {
+    if (manual && routine.once) {
+      return routine.groupId && routine.active
+        ? t("定时任务「{name}」已手动运行，仅运行一次，已停用", { name: routine.name })
+        : t("定时任务「{name}」已手动运行", { name: routine.name });
+    }
     return routine.once ? t("定时任务「{name}」已到执行时间，仅运行一次，已停用", { name: routine.name }) : t("定时任务「{name}」已到执行时间", { name: routine.name });
   }
 
   /** 停掉：和别的修改一样存盘、发事件，并在对话里留一条 note（到执行时间那行已经说过停了的不再留）。 */
   private async stopRoutine(routine: Routine, reason: "hit" | "finished" | "expiredWhileClosed", noted = false): Promise<void> {
-    for (const cron of this.timers.get(routine.id) ?? []) cron.stop();
-    this.timers.delete(routine.id);
+    this.clearTimers(routine.id);
     const next: Routine = { ...routine, active: false, stoppedAt: new Date().toISOString(), stopReason: reason };
     this.runtime.store.saveRoutine(next);
     this.runtime.bus.emit({ type: "routine", routine: next });
@@ -316,18 +374,55 @@ export class RoutineScheduler {
     }, this.place(routine));
   }
 
-  /** 到点做一次：没检查脚本就直接交给助手，有就先跑脚本。 */
-  private async tick(routine: Routine): Promise<RoutineTick> {
-    if (!routine.check) return routine.groupId ? this.handOff(routine) : this.handToAssistant(routine);
-    const result = await this.check(routine);
-    if (result.outcome === "failed") return { outcome: "failed", reason: result.reason };
-    if (result.outcome === "quiet") return { outcome: "quiet" };
-    const output = result.output ?? "";
-    if (routine.check.then === "notify") {
+  private async tick(routine: Routine, manual: boolean, timers: Cron[], once?: OnceRun): Promise<RoutineTick> {
+    const { id } = routine;
+    if (this.timers.get(id) !== timers) return { outcome: "quiet" };
+    const check = routine.check ? await this.check(routine, timers) : undefined;
+    if (this.timers.get(id) !== timers) return { outcome: "quiet" };
+    const manualOnly = manual && !routine.groupId && !once?.settle;
+    if (check && check.outcome !== "hit") {
+      if (!manualOnly) await this.settle(id);
+      return check.outcome === "failed" ? { outcome: "failed", reason: check.reason } : { outcome: "quiet" };
+    }
+
+    // 只在确认需要交接后占用一次性计划。先持久化停用再调用下游，崩溃后保留待核对状态。
+    let reservedAt: string | undefined;
+    if (once && routine.active) {
+      once.reserve = () => {
+        const current = this.runtime.store.routine(id);
+        if (!current?.active || this.timers.get(id) !== timers) return;
+        reservedAt = new Date().toISOString();
+        const next: Routine = { ...current, active: false, stoppedAt: reservedAt, stopReason: "unconfirmed" };
+        this.runtime.store.saveRoutine(next);
+        // 仅撤下定时器，保留本次交接，直到投递返回。
+        this.clearTimers(id);
+        this.runtime.bus.emit({ type: "routine", routine: next });
+      };
+      if (once.settle) {
+        once.reserve();
+        if (!reservedAt) return { outcome: "quiet" };
+      }
+    }
+    // 单聊手动运行遇上计划到点时，显示计划已触发。群里的手动运行本身就消耗一次机会。
+    const showManual = routine.groupId ? manual : manualOnly;
+    const result = await this.deliver(routine, showManual, check?.output);
+    if (reservedAt) {
+      const current = this.runtime.store.routine(id);
+      if (this.onceRuns.get(id) === once && current?.stopReason === "unconfirmed" && current.stoppedAt === reservedAt) {
+        await this.stopRoutine(current, "hit", result.outcome === "handed");
+      }
+    } else if (!manualOnly && this.timers.get(id) === timers) {
+      await this.settle(id);
+    }
+    return result;
+  }
+
+  private async deliver(routine: Routine, manual: boolean, output?: string): Promise<RoutineTick> {
+    if (routine.check?.then === "notify") {
       const place = this.place(routine);
       await this.runtime.router.addItem(routine.assistantId, {
         kind: "assistant",
-        text: output,
+        text: output ?? "",
         routine: { id: routine.id, name: routine.name },
       }, place);
       pushAssistantTurnEnd(
@@ -336,10 +431,10 @@ export class RoutineScheduler {
       );
       return { outcome: "notify" };
     }
-    return routine.groupId ? this.handOff(routine, output) : this.handToAssistant(routine, output);
+    return routine.groupId ? this.handOff(routine, manual, output) : this.handToAssistant(routine, manual, output);
   }
 
-  private handOff(routine: Routine, output?: string): RoutineTick {
+  private async handOff(routine: Routine, manual: boolean, output?: string): Promise<RoutineTick> {
     const gid = this.destination(routine);
     if (!gid) throw new Error("定时任务所属的群不存在");
     const group = this.runtime.store.group(gid);
@@ -347,11 +442,9 @@ export class RoutineScheduler {
     const text = this.dueText(routine, output);
     // 到执行时间这条记录带上交给群主的全文；这一轮的来由就是它，转进话题、派任务时照原样带过去。
     // 界面上只写一行「已到执行时间」：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
-    const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine), routineId: routine.id, request: text });
+    const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine, manual), routineId: routine.id, request: text });
+    await this.runtime.groups.deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true, enqueueOnly: true });
     this.recordHanded(routine);
-    void this.runtime.groups
-      .deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true })
-      .catch((error) => console.error("定时事件没送到：", error));
     return { outcome: "handed" };
   }
 
@@ -401,10 +494,10 @@ export class RoutineScheduler {
     return this.runScript(routine, routine.check!.script);
   }
 
-  private async check(routine: Routine): Promise<CheckResult> {
+  private async check(routine: Routine, timers: Cron[]): Promise<CheckResult> {
     const result = await this.runScript(routine, routine.check!.script);
     const current = this.runtime.store.routine(routine.id);
-    if (!current) return result;
+    if (!current || this.timers.get(routine.id) !== timers) return result;
     const wasFailing = current.checks?.failing;
     const checks: RoutineChecks = {
       total: (current.checks?.total ?? 0) + 1,
@@ -448,7 +541,7 @@ export class RoutineScheduler {
       name: input.name,
       instruction: input.instruction,
       ...(input.instructionBy ? { instructionBy: input.instructionBy } : {}),
-      schedules: input.schedules,
+      schedules: uniqueSchedules(input.schedules),
       active: input.active ?? true,
       createdAt: new Date().toISOString(),
       runs: [],
@@ -480,7 +573,7 @@ export class RoutineScheduler {
     if (rest.active === true && !targetGroupId && routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) {
       throw new Error("话题已关闭");
     }
-    const next: Routine = { ...routine, ...rest };
+    const next: Routine = { ...routine, ...rest, schedules: uniqueSchedules(rest.schedules ?? routine.schedules) };
     if (instructionBy !== undefined) next.instructionBy = instructionBy;
     if (rest.active !== undefined || (patch.groupId !== undefined && patch.groupId !== routine.groupId)) {
       delete next.pausedBy;
@@ -502,8 +595,8 @@ export class RoutineScheduler {
   remove(id: string): void {
     const routine = this.runtime.store.routine(id);
     if (!routine) throw new Error(`定时任务不存在：${id}`);
-    for (const cron of this.timers.get(id) ?? []) cron.stop();
-    this.timers.delete(id);
+    this.clearTimers(id);
+    this.onceRuns.delete(id);
     this.runtime.store.deleteRoutine(id);
     this.runtime.bus.emit({ type: "routine_removed", id });
   }
@@ -513,14 +606,12 @@ export class RoutineScheduler {
     return (this.timers.get(id) ?? []).map((cron) => cron.nextRun()?.toISOString() ?? undefined);
   }
 
-  /** 立即跑一次（不影响原定时间）。带检查脚本的先跑检查，没变化就不开任务。 */
+  /** 立即跑一次。单聊保留原计划，群内命中时按正常到点处理。 */
   async runNow(id: string): Promise<RoutineTick> {
     const routine = this.runtime.store.routine(id);
     if (!routine) throw new Error(`定时任务不存在：${id}`);
     if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) throw new Error("话题已关闭");
     if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) throw new Error("话题已关闭");
-    const result = await this.tick(routine);
-    if (routine.groupId) await this.settle(id, result.outcome);
-    return result;
+    return this.run(routine, true);
   }
 }

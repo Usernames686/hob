@@ -5,6 +5,10 @@ export type TranslationEntry = string | PluralTranslation;
 
 /** Shared English translations. Feature-specific additions live in the regional catalogs. */
 export const EN: Record<string, TranslationEntry> = {
+  "{{本次资料}}": "{{New material}}",
+  "验收标准": "Acceptance criteria",
+  "本次补充": "Additional instructions for this run",
+  "请先把成果交给我检查。涉及对外发送、发布或付费时，请另行向我确认。": "Give me the result for review first. Ask for separate confirmation before sending anything externally, publishing or spending money.",
   "我是{assistant}，负责{duty}。": "I am {assistant}, responsible for {duty}.",
   "已存在名称为「{name}」的助手": "An assistant named “{name}” already exists.",
   "头像无效。": "Invalid avatar.",
@@ -27,6 +31,7 @@ export const EN: Record<string, TranslationEntry> = {
   "文档名请使用 .md 结尾（或不写后缀自动补 .md）": "Use a .md extension or leave it off to add .md automatically",
   "文档不能超过 512 KiB": "Documents must be 512 KiB or smaller",
   "白板目录无效": "The whiteboard directory is invalid",
+  "文档版本无效": "Invalid document version",
   "文档不存在": "Document not found",
   "文档已在别处更新（当前 v{version}），请刷新后再保存": "This document was updated elsewhere (now v{version}). Reload before saving.",
   "文档内容必须是字符串": "Document content must be text",
@@ -126,7 +131,6 @@ export const EN: Record<string, TranslationEntry> = {
   "中午好": "Good afternoon",
   "下午好": "Good afternoon",
   "晚上好": "Good evening",
-  "{n} 件等你确认": { one: "{n} item needs your confirmation", other: "{n} items need your confirmation" },
   "{n} 件进行中": { one: "{n} item in progress", other: "{n} items in progress" },
   "发送": "Send",
   "正在工作": "Working",

@@ -50,6 +50,7 @@ import { validateCard } from "./cards.ts";
 import { markdownToCard } from "./card-markdown.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
+import { artifactNameKey, normalizeArtifactName } from "../../shared/group-artifact.ts";
 import { listGroupArtifacts, readGroupArtifact, writeGroupArtifact } from "./group-artifacts.ts";
 
 type Tool = ToolDefinition<any, any>;
@@ -1334,6 +1335,8 @@ export function buildRouterTools(
   }
 
   if (groupId) {
+    // 每个助手会话只记录读过的文件版本和分页进度，列表中的版本号不能代替阅读正文。
+    const artifactReads = new Map<string, { version: number; revision: string; next?: number }>();
     const canUseArtifacts = () => store.group(groupId)?.members.includes(assistantId);
     const artifactLine = ({ name, title, version, updatedBy, updatedAt }: GroupArtifactMeta) => {
       const author = updatedBy === "user" ? "用户" : updatedBy ? nameOf(updatedBy) : "未知作者";
@@ -1343,16 +1346,25 @@ export function buildRouterTools(
       {
         name: "write_artifact",
         label: t("更新白板"),
-        description: "在本群或当前话题的共享白板里创建或更新一份 Markdown 文档（如 需求.md、方案.md），所有成员和用户都能在右栏「文档」中直接查看与协作编辑。",
+        description: "在当前群或话题的共享白板创建 Markdown 文档。更新已有文档前，先用 read_artifact 读完全文，合并最新修改并传入 expectedVersion。冲突时重新读取或换名另存。",
         parameters: Type.Object({
           name: Type.String({ description: "文档文件名，如 需求.md" }),
           title: Type.Optional(Type.String({ description: "文档标题" })),
           content: Type.String({ description: "Markdown 全文" }),
+          expectedVersion: Type.Optional(Type.Integer({ minimum: 1, description: "更新时填写全文读取完成时返回的版本号。新建时省略。" })),
         }),
-        execute: async (_id, params: { name: string; title?: string; content: string }) => {
+        execute: async (_id, params: { name: string; title?: string; content: string; expectedVersion?: number }) => {
           if (!canUseArtifacts()) return fail("你不在这个群或话题里。");
           try {
-            const { name, title, version } = writeGroupArtifact(runtime.home, groupId, { ...params, updatedBy: assistantId });
+            const key = artifactNameKey(normalizeArtifactName(params.name));
+            const read = artifactReads.get(key);
+            if (params.expectedVersion !== undefined && (!read || read.next !== undefined || read.version !== params.expectedVersion)) {
+              return fail("请先用 read_artifact 读完当前版本，再合并修改并填写返回的 expectedVersion。");
+            }
+            const { name, title, version } = writeGroupArtifact(runtime.home, groupId, {
+              ...params, updatedBy: assistantId, expectedRevision: params.expectedVersion === undefined ? undefined : read?.revision,
+            });
+            artifactReads.delete(key);
             bus.emit({ type: "group-artifacts", groupId });
             runtime.groups.appendItem(groupId, assistantId, {
               kind: "note",
@@ -1370,17 +1382,31 @@ export function buildRouterTools(
       {
         name: "read_artifact",
         label: t("查看白板"),
-        description: "查看本群或当前话题的共享白板文档。填 name 读取该文档全文；不填 name 列出当前所有白板文档。",
-        parameters: Type.Object({ name: Type.Optional(Type.String({ description: "要读的文档文件名" })) }),
-        execute: async (_id, params: { name?: string }) => {
+        description: "查看当前群或话题的共享白板。不填 name 列出文档，填写 name 读取正文。长文按返回的 offset 依次续读，读完后可按版本更新。",
+        parameters: Type.Object({
+          name: Type.Optional(Type.String({ description: "要读的文档文件名" })),
+          offset: Type.Optional(Type.Integer({ minimum: 0, description: "续读时使用上一页返回的 offset，首次读取省略。" })),
+        }),
+        execute: async (_id, params: { name?: string; offset?: number }) => {
           if (!canUseArtifacts()) return fail("你不在这个群或话题里。");
           const name = params.name?.trim();
           try {
             const artifact = name ? readGroupArtifact(runtime.home, groupId, name) : undefined;
             if (artifact) {
-              const { content } = artifact;
-              const preview = content.slice(0, 16_000).replace(/[\uD800-\uDBFF]$/, "");
-              const suffix = preview.length < content.length ? `\n\n（仅显示开头 ${preview.length} 字符，全文 ${content.length} 字符。）` : "";
+              const { content, revision, version } = artifact;
+              const key = artifactNameKey(artifact.name);
+              const offset = params.offset ?? 0;
+              const read = artifactReads.get(key);
+              if (offset !== 0 && (read?.next !== offset || read.version !== version || read.revision !== revision)) {
+                return fail("文档已变化或续读位置不正确，请省略 offset 从头重新读取。");
+              }
+              const preview = content.slice(offset, offset + 16_000).replace(/[\uD800-\uDBFF]$/, "");
+              const end = offset + preview.length;
+              const next = end < content.length ? end : undefined;
+              artifactReads.set(key, { version, revision, next });
+              const suffix = next === undefined
+                ? "\n\n（已读完，更新请传 expectedVersion=" + version + "。）"
+                : "\n\n（尚未读完，请用相同 name 和 offset=" + next + " 继续读取。）";
               return ok(`${artifactLine(artifact)}\n\n${preview}${suffix}`);
             }
             const items = listGroupArtifacts(runtime.home, groupId);

@@ -239,17 +239,24 @@ describe("自动选人的群聊波次", () => {
     const { runtime, group, faux, close } = setup();
     const rejections: unknown[] = [];
     const onRejection = (reason: unknown) => { rejections.push(reason); };
+    // 确认请求已经发出再触发超时，避免慢机器在模型初始化期间就直接回退。
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
     process.on("unhandledRejection", onRejection);
     try {
       let rejectLater!: (err: Error) => void;
       faux.setResponses([() => new Promise<never>((_resolve, reject) => { rejectLater = reject; })]);
       const item: GroupItem = { id: "u-timeout", kind: "user", speaker: "user", text: "超时测试", at: new Date().toISOString() };
-      const decision = await decideGroupTargets(runtime, group, item, 30);
-      expect(decision).toEqual(fallback);
+      const decision = decideGroupTargets(runtime, group, item, 30);
+      expect(timeout).toHaveBeenCalledWith(30);
+      await waitFor(() => typeof rejectLater === "function");
+      deadline.abort();
+      expect(await decision).toEqual(fallback);
       rejectLater(new Error("late abort error"));
       await new Promise((r) => setTimeout(r, 30));
       expect(rejections).toEqual([]);
     } finally {
+      timeout.mockRestore();
       process.off("unhandledRejection", onRejection);
       close();
     }

@@ -66,6 +66,8 @@ interface WavePushCandidate {
 
 /** 群事件投递的推送控制参数。 */
 export interface DeliverEventOptions {
+  /** 定时任务只等成功入队，群主实际回复可能需要很长时间。 */
+  enqueueOnly?: boolean;
   workDone?: boolean;
   userInitiated?: boolean;
   bypassBusy?: boolean;
@@ -272,13 +274,10 @@ export class GroupManager {
     return this.topicsOf(gid).filter((topic) => !topic.closedAt);
   }
 
-  /** 正在这个群里说话、或者在这个群里有任务在跑的成员。 */
+  /** 正在这个群里说话、或者在这个群里有任务在跑/排队/等确认的成员。 */
   private busyOf(gid: string): string[] {
     const busy = new Set(this.runtime.router.busyMembers(gid));
-    for (const job of this.store.jobs()) {
-      if (job.groupId !== gid) continue;
-      if (job.status === "running" || job.status === "queued" || job.status === "waiting") busy.add(job.assistantId);
-    }
+    for (const assistantId of this.runtime.jobs?.activeMembersForGroup(gid) ?? []) busy.add(assistantId);
     return [...busy];
   }
 
@@ -811,6 +810,7 @@ export class GroupManager {
       kind: "user",
       speaker: "user",
       text: body.text,
+      ...(body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}),
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
     });
@@ -868,7 +868,7 @@ export class GroupManager {
     }
     const recipients = allReply ? group.members : targets;
     for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
-    for (const approval of this.store.approvals()) {
+    for (const approval of this.store.pendingApprovals()) {
       if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !recipients.includes(approval.assistantId)) continue;
       const expired = { ...approval, status: "expired" as const };
       this.store.saveApproval(expired);
@@ -991,11 +991,12 @@ export class GroupManager {
       const kept = all.slice(0, cut);
       const keptIds = new Set(kept.map(({ id }) => id));
       const stored = this.store.groupItems(gid);
-      this.counters.set(gid, stored.reduce((max, item) => {
+      const state = this.store.groupState(gid);
+      const lastRewoundId = stored.reduce((max, item) => {
         const match = /^g-(\d+)$/.exec(item.id);
         return match ? Math.max(max, Number(match[1])) : max;
-      }, 0));
-      const state = this.store.groupState(gid);
+      }, Math.max(this.counters.get(gid) ?? 0, state.lastRewoundId ?? 0));
+      this.counters.set(gid, lastRewoundId);
       const changes: { file: string; lines: unknown[] }[] = [{ file: this.store.groupTimelineFile(gid), lines: stored.filter(({ id }) => keptIds.has(id)) }];
       const memberLastTimes = new Map<string, string | undefined>();
       for (const { assistantId, file } of this.store.groupMemberFiles(gid)) {
@@ -1018,12 +1019,13 @@ export class GroupManager {
       this.runtime.router.forgetGroup(gid);
       const readAt = state.readAt && last ? (state.readAt > last.at ? last.at : state.readAt) : undefined;
       writeRewindFiles(changes, () => this.store.saveGroupState(gid, {
+        lastRewoundId,
         seen,
         reactions,
         ...(readAt ? { readAt } : {}),
       }));
       const removedQuestions = new Set(all.slice(cut).flatMap((item) => item.kind === "question" ? [item.approvalId] : []));
-      for (const approval of this.store.approvals()) {
+      for (const approval of this.store.pendingApprovals()) {
         if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !removedQuestions.has(approval.id)) continue;
         const expired = { ...approval, status: "expired" as const };
         this.store.saveApproval(expired);
@@ -1207,8 +1209,11 @@ export class GroupManager {
     workDoneOrOptions: boolean | DeliverEventOptions = true,
   ): Promise<void> {
     const group = this.group(gid);
-    if (!group.members.includes(assistantId)) return;
     const options = typeof workDoneOrOptions === "boolean" ? { workDone: workDoneOrOptions } : workDoneOrOptions;
+    if (!group.members.includes(assistantId)) {
+      if (options.enqueueOnly) throw new Error("助手不是这个群的成员");
+      return;
+    }
     const workDone = options.workDone ?? true;
     const userInitiated = Boolean(options.userInitiated);
     const bypassBusy = Boolean(options.bypassBusy || userInitiated);
@@ -1223,7 +1228,8 @@ export class GroupManager {
       started: new Set<string>(),
     };
     this.trackWave(gid, wave);
-    await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files);
+    const completion = this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files);
+    if (!options.enqueueOnly) await completion;
   }
 
   /**
@@ -1468,7 +1474,7 @@ export class GroupManager {
     const cardIds = new Set(page.flatMap((item) => (item.kind === "card" ? [item.cardId] : [])));
     return {
       items: page,
-      approvals: this.store.approvals().filter((approval) => approvalIds.has(approval.id)),
+      approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => {
         const job = this.store.job(id);
         return job ? [job] : [];
@@ -1579,7 +1585,7 @@ export class GroupManager {
       counter = this.store.groupItems(gid).reduce((max, item) => {
         const match = /^g-(\d+)$/.exec(item.id);
         return match ? Math.max(max, Number(match[1])) : max;
-      }, 0);
+      }, this.store.groupState(gid).lastRewoundId ?? 0);
     }
     const next = counter + 1;
     this.counters.set(gid, next);

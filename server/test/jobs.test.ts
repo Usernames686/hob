@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +21,45 @@ function isRunning(pid: number): boolean {
 }
 
 describe("任务", () => {
+  it("任务分页仅加载当前页正文，保存、续做和归档后仍按最新状态排序", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const { store, jobs } = hob.runtime;
+    try {
+      store.saveAssistant({ ...store.assistant("hob")!, id: "writer", primary: false });
+      const seed = (id: string, day: string): Job => ({
+        id, assistantId: "writer", title: id, instruction: "整理", status: "done",
+        createdAt: "2026-01-" + day + "T09:00:00Z", stats: { reads: 0, commands: 0, edits: 0 }, activity: [],
+      });
+      const first = seed("first", "01");
+      const second = seed("second", "02");
+      store.saveJob(first);
+      store.saveJob(second);
+      await jobs.recover();
+      const scan = vi.spyOn(store, "jobs");
+      const read = vi.spyOn(store, "job");
+      expect(jobs.page({ limit: 1 })).toEqual({ jobs: [second], hasMore: true });
+      expect(read).toHaveBeenCalledTimes(1);
+      const resumed: Job = { ...first, status: "running", startedAt: "2026-01-04T09:00:00Z", activity: [{ at: first.createdAt, verb: "写", text: "续做" }] };
+      store.saveJob(resumed);
+      const third = seed("third", "03");
+      store.saveJob(third);
+      expect(jobs.page({ limit: 1 })).toEqual({ jobs: [resumed], hasMore: true });
+      expect(jobs.page({ before: first.id, status: "done" })).toEqual({ jobs: [third, second], hasMore: false });
+      expect(jobs.page({ before: third.id, limit: 1 })).toEqual({ jobs: [second], hasMore: false });
+      expect(scan).not.toHaveBeenCalled();
+      store.saveJob({ ...resumed, status: "done" });
+      store.archiveAssistant("writer", "writer-old");
+      expect(jobs.page({ assistantId: "writer", status: "done" }).jobs.map((job) => job.id)).toEqual(["first", "third", "second"]);
+      rmSync(join(store.jobDir("first"), "job.json"));
+      expect(jobs.page({ limit: 1 })).toEqual({ jobs: [third], hasMore: true });
+      store.saveJob({ ...third, id: "t-b", assistantId: "hob" });
+      store.saveJob({ ...third, id: "t-a", assistantId: "hob" });
+      expect(jobs.page({ limit: 1 }).jobs[0].id).toBe("t-a");
+      store.jobs();
+      expect(jobs.page({ before: "t-a", limit: 1 }).jobs[0].id).toBe("t-b");
+    } finally { hob.close(); }
+  });
+
   it("非主助手开一个不填 cwd 的任务：工作目录在它自己的任务目录下", async () => {
     const hob = makeHob();
     try {

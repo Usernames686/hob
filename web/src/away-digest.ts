@@ -5,7 +5,9 @@ import type { State } from "./store.ts";
 export const AWAY_DIGEST_KEY = "hob.away.dismissedAt";
 export const AWAY_DIGEST_LIMIT = 5;
 
-export type AwayDigestSource = Pick<State, "assistants" | "assistantTopics" | "groups" | "jobs" | "delegations">;
+export type AwayReceipt = Pick<AwayDigestItem, "id" | "at">;
+export type AwayDigestSource = Pick<State, "assistants" | "assistantTopics" | "groups" | "jobs" | "delegations"> & { awayReceipts?: AwayReceipt[] };
+const RECEIPTS = "hob.away.receipts";
 
 export interface AwayDigestItem extends Place {
   id: string;
@@ -22,14 +24,32 @@ export function loadAwayDismissedAt(): string {
   return localStorage.getItem(AWAY_DIGEST_KEY) ?? "";
 }
 
-export function saveAwayDismissedAt(at: string): void {
-  localStorage.setItem(AWAY_DIGEST_KEY, at);
+export function loadAwayReceipts(): AwayReceipt[] {
+  try {
+    const rows: unknown = JSON.parse(localStorage.getItem(RECEIPTS) ?? "[]");
+    return Array.isArray(rows) ? rows.filter(r => typeof r?.id === "string" && typeof r.at === "string" && Date.parse(r.at) > Date.now() - RECENT_MS) : [];
+  } catch { return []; }
+}
+
+/** 只记这页真实展示的条目，不写标题、正文或全局截止时间。 */
+export function saveAwayReceipts(rows: AwayReceipt[]): AwayReceipt[] {
+  const unique = new Map<string, AwayReceipt>();
+  for (const { id, at } of [...loadAwayReceipts(), ...rows]) {
+    if (Date.parse(at) > Date.now() - RECENT_MS) unique.set(id + "/" + at, { id, at });
+  }
+  const receipts = [...unique.values()];
+  try { localStorage.setItem(RECEIPTS, JSON.stringify(receipts)); } catch { /* 存储空间不足时仍在本页生效。 */ }
+  return receipts;
 }
 
 const compactLine = (text = "") => text.replace(/\s+/g, " ").trim();
 
 /** 最近一天的未读结果。助手主对话、助手话题和群话题各自计算未读。 */
 export function collectAwayDigest(s: AwayDigestSource, dismissedAt: string, now = Date.now()): AwayDigestItem[] {
+  return awayDigestItems(s, dismissedAt, now).slice(0, AWAY_DIGEST_LIMIT);
+}
+
+export function awayDigestItems(s: AwayDigestSource, dismissedAt: string, now = Date.now()): AwayDigestItem[] {
   const since = Math.max(now - RECENT_MS, Date.parse(dismissedAt) || 0);
   const assistants = new Map(s.assistants.map((a) => [a.id, a]));
   const groups = new Map(s.groups.map((g) => [g.id, g]));
@@ -62,7 +82,8 @@ export function collectAwayDigest(s: AwayDigestSource, dismissedAt: string, now 
     if (!unreadAt(chat, job.endedAt)) continue;
     const done = job.status === "done";
     items.push({
-      id: `job:${job.id}`, kind: "job", status: done ? "done" : "issue", title: job.title,
+      id: `job:${job.id}` + (job.rounds?.length ? ":round-" + job.rounds.length : ""),
+      kind: "job", status: done ? "done" : "issue", title: job.title,
       summary: compactLine(done ? job.summary || job.statusReason : job.statusReason || job.summary),
       at: job.endedAt, assistantId: job.assistantId, groupId: job.groupId, topicId: job.topicId, jobId: job.id,
     });
@@ -82,5 +103,8 @@ export function collectAwayDigest(s: AwayDigestSource, dismissedAt: string, now 
   for (const topic of s.assistantTopics) {
     addTopic(topic, assistants.get(topic.assistantId)?.name, topic.assistantId, { topicId: topic.id });
   }
-  return items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id)).slice(0, AWAY_DIGEST_LIMIT);
+  const seen = new Set(s.awayReceipts?.map(r => r.id + "/" + r.at));
+  return items.filter(i => !seen.has(i.id + "/" + i.at))
+    .sort((a, b) => Number(b.status === "issue") - Number(a.status === "issue")
+      || Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id));
 }

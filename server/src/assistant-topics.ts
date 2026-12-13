@@ -31,6 +31,7 @@ export function assertAssistantTopic(store: Store, aid: string, tid: string): As
 }
 
 export interface CreateAssistantTopicInput {
+  clientMessageId?: string;
   title?: unknown;
   cwd?: unknown;
   text?: unknown;
@@ -144,7 +145,7 @@ export class AssistantTopicManager {
     this.bus.emit({ type: "assistant_topic", topic: this.summaryOf(topic) });
   }
 
-  async create(aid: string, input: CreateAssistantTopicInput): Promise<CreateAssistantTopicResult> {
+  async create(aid: string, input: CreateAssistantTopicInput, topicId = newId("tp-")): Promise<CreateAssistantTopicResult> {
     const assistant = this.requireAssistant(aid);
     if (!assistant.topics) {
       throw new TopicError("这个助手是单会话模式，先在助手设置里改成多话题", 400);
@@ -185,7 +186,7 @@ export class AssistantTopicManager {
     }
 
     const topic: AssistantTopic = {
-      id: newId("tp-"),
+      id: topicId,
       assistantId: aid,
       name,
       ...(nameAuto ? { nameAuto } : {}),
@@ -204,6 +205,7 @@ export class AssistantTopicManager {
           aid,
           {
             text,
+            ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
             ...(quote ? { quote } : {}),
             ...(files.length ? { files } : {}),
           },

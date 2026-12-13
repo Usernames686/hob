@@ -15,6 +15,13 @@ export const jobActionsEn: Record<string, TranslationEntry> = {
 
 /** English translations for server text shown to users. */
 export const userFacingEn: Record<string, TranslationEntry> = {
+  "收藏对应的原文已变化，请刷新重试。": "The original message has changed. Refresh and try again.",
+  "话题参数无效": "Invalid topic options.",
+  "原消息已回退或受理结果不明，请核对对话后重新发送。": "The message was rewound or its status is unknown. Check the conversation before sending again.",
+  "事项操作无效。": "Invalid work item action.",
+  "这件事已更新，请刷新后重新查看。": "This item has changed. Refresh to review it again.",
+  "请只按以下意见修改上一轮成果，保留未涉及的部分，复核受影响的内容并用 report 汇报。不要对外发送或发布。\n{note}": "Revise only the requested parts of the last result. Preserve the rest, check affected content and use report. Do not send or publish externally.\n{note}",
+  "先核对已完成的工作和外部操作的结果，只继续以下未完成的部分。结果不明的外部操作请先询问，避免重复执行。\n{note}": "Check completed work and the outcome of external actions first. Continue only the following unfinished work. Ask about uncertain outcomes before repeating any external action.\n{note}",
   ...jobActionsEn,
   "Hob 重启，任务中断": "Hob restarted and interrupted this job.",
   "无法读取改动数量": "Change count unavailable",
@@ -182,6 +189,10 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "生成失败：接口返回了空图片。": "Image generation failed: the API returned an empty image.",
   "尚未填写 API Key：请在「设置 → 图像生成」中填写后重试。": "No API key configured. Enter one under Settings → Image generation and try again.",
   "{label} 请求超时：{seconds} 秒内未响应。": "{label} timed out: no response within {seconds} seconds.",
+  "定时任务「{name}」已手动运行": "Schedule “{name}” was run manually",
+  "定时任务「{name}」已手动运行，仅运行一次，已停用": "Schedule “{name}” was run manually and is now off",
+  "助手未接收任务，请核对后重试": "The assistant did not accept the task. Check before retrying.",
+  "上次交接未确认，请核对后重新启用": "The last handoff is unconfirmed. Check before enabling this schedule again.",
   "定时任务「{name}」已到执行时间": "Schedule “{name}” is due",
   "定时任务「{name}」已到执行时间，仅运行一次，已停用": "Schedule “{name}” is due; it runs only once and is now off",
   "定时任务「{name}」已到执行时间，任务内容：{instruction}": "Schedule “{name}” is due. Task: {instruction}",

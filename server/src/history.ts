@@ -4,6 +4,8 @@ import type { ConversationRef, GroupItem, HistoryMatch, HistorySearchResult } fr
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { textOfContent } from "./transcript.ts";
 import type { Store } from "./store.ts";
+import { replySequence } from "./rewind.ts";
+import { matchesStar } from "../../shared/stars.ts";
 
 const key = (ref: ConversationRef, id: string) => JSON.stringify([ref.kind, ref.id, id]);
 
@@ -30,8 +32,16 @@ async function* lines(file: string): AsyncGenerator<any> {
 export async function searchHistory(store: Store, options: { query?: string; starred?: boolean; limit?: number; context?: number } = {}): Promise<HistorySearchResult> {
   const words = (options.query ?? "").trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   const stars = store.stars();
-  const marked = new Set(stars.map((star) => key(star.conversation, star.itemId)));
+  const marked = new Map<string, typeof stars>();
+  for (const star of stars) {
+    const id = key(star.conversation, star.itemId);
+    const list = marked.get(id);
+    if (list) list.push(star);
+    else marked.set(id, [star]);
+  }
   const found: HistoryMatch[] = [];
+  let total = 0;
+  const limit = Math.max(0, Math.min(Math.floor(options.limit ?? 50), 50));
   const names = new Map(store.assistants().map((assistant) => [assistant.id, assistant.name]));
   const groups = store.groups();
   const groupNames = new Map(groups.map((group) => [group.id, group.name]));
@@ -48,10 +58,20 @@ export async function searchHistory(store: Store, options: { query?: string; sta
         ? groupNames.get(ref.id) ?? ref.id
         : topicNames.get(ref.id) ?? ref.id;
   const add = (ref: ConversationRef, item: { id: string; speaker: string; at: string; text: string }) => {
-    if (!item.text.trim() || !words.every((word) => item.text.toLocaleLowerCase().includes(word))) return;
-    const starred = marked.has(key(ref, item.id));
-    if (options.starred && !starred) return;
-    found.push({ conversation: ref, conversationName: conversationName(ref), itemId: item.id, speaker: item.speaker, speakerName: item.speaker === "user" ? "用户" : names.get(item.speaker) ?? item.speaker, at: item.at, snippet: historySnippet(item.text, words, options.context ?? 60), starred });
+    const lower = item.text.toLocaleLowerCase();
+    if (!lower.trim() || !words.every((word) => lower.includes(word))) return;
+    total++;
+    // 只保留最近的 limit 条，时间相同的按扫描顺序排列。
+    if (!limit || (found.length === limit && found[limit - 1].at.localeCompare(item.at) >= 0)) return;
+    let lo = 0, hi = found.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (found[mid].at.localeCompare(item.at) >= 0) lo = mid + 1;
+      else hi = mid;
+    }
+    const starred = options.starred || Boolean(marked.get(key(ref, item.id))?.some(star => matchesStar(star, ref, item.id, item)));
+    found.splice(lo, 0, { conversation: ref, conversationName: conversationName(ref), itemId: item.id, speaker: item.speaker, speakerName: item.speaker === "user" ? "用户" : names.get(item.speaker) ?? item.speaker, at: item.at, snippet: historySnippet(item.text, words, options.context ?? 60), starred });
+    if (found.length > limit) found.pop();
   };
   const scanRouterFile = async (file: string, ref: ConversationRef, assistantId: string) => {
     let assistantIndex = 0;
@@ -59,6 +79,7 @@ export async function searchHistory(store: Store, options: { query?: string; sta
     let held: { id: string; speaker: string; at: string; text: string }[] = [];
     const flush = () => { if (held.length && !saysNoReply(held.at(-1)!.text)) held.forEach((item) => add(ref, { ...item, text: stripNoReply(item.text) })); held = []; };
     for await (const entry of lines(file)) {
+      assistantIndex = replySequence(assistantIndex, entry);
       if (entry.type === "custom" && entry.customType === "hob.user") {
         if (typeof entry.data?.text === "string") add(ref, { id: entry.id, speaker: "user", at: entry.timestamp, text: entry.data.text });
       } else if (entry.type === "custom_message" && entry.customType === "hob.event") {
@@ -66,7 +87,6 @@ export async function searchHistory(store: Store, options: { query?: string; sta
       } else if (entry.type === "message" && entry.message?.role === "user") {
         flush(); event = false;
       } else if (entry.type === "message" && entry.message?.role === "assistant") {
-        assistantIndex++;
         const text = textOfContent(entry.message.content).trim();
         const error = entry.message.errorMessage?.trim();
         if ((entry.message.stopReason === "error" || entry.message.stopReason === "aborted") && error && text.includes(error)) continue;
@@ -93,6 +113,5 @@ export async function searchHistory(store: Store, options: { query?: string; sta
       for (const item of latest.values()) if (item.kind === "user" || (item.kind === "assistant" && !item.streaming)) add(ref, item);
     }
   }
-  found.sort((a, b) => b.at.localeCompare(a.at));
-  return { results: found.slice(0, Math.max(0, Math.min(options.limit ?? 50, 50))), total: found.length };
+  return { results: found, total };
 }

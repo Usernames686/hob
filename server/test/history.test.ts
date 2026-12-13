@@ -1,5 +1,5 @@
 import { writeFileSync, rmSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Store } from "../src/store.ts";
 import { searchHistory } from "../src/history.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -7,6 +7,40 @@ import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 
 describe("收藏和历史搜索", () => {
+  it("旧版同号收藏仍按原文分别保留，跨页定位群消息只读一次时间线", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const { groups, store } = hob.runtime;
+      const group = groups.create({ name: "历史", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const ref = { kind: "group" as const, id: group.id };
+      const at = "2026-01-01T00:00:00.000Z";
+      const old = { conversation: ref, itemId: "g-1", speaker: "hob", at, starredAt: at, text: "旧回复" };
+      store.saveStar(old);
+      for (let i = 1; i <= 450; i++) store.appendGroupItem(group.id, { kind: "assistant", id: "g-" + i, speaker: "hob", at, text: "新回复 " + i });
+      const matched = await searchHistory(store, { query: "新回复", limit: 2 });
+      expect(matched.total).toBe(450);
+      expect(matched.results.map(r => r.itemId)).toEqual(["g-1", "g-2"]);
+      expect(matched.results[0].starred).toBe(false);
+      expect(await searchHistory(store, { query: "新回复", limit: 0 })).toEqual({ results: [], total: 450 });
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      const request = (method: string, text?: string) => app.request("/api/stars", { method,
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ conversation: ref, itemId: "g-1", snapshot: text ? { at, text } : undefined }) });
+      expect((await request("POST", old.text)).status).toBe(409);
+      const read = vi.spyOn(store, "groupItems");
+      expect((await request("POST", "新回复 1")).status).toBe(200);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect((await request("POST", "新回复 1")).status).toBe(200);
+      expect((await searchHistory(store, { starred: true })).total).toBe(2);
+      expect((await searchHistory(store, { query: "新回复", limit: 1 })).results[0].starred).toBe(true);
+      expect((await request("DELETE")).status).toBe(409);
+      expect((await request("DELETE", "新回复 1")).status).toBe(200);
+      expect(store.stars()).toEqual([old]);
+    } finally { hob.close(); }
+  });
+
   it("持久化收藏并搜索已关闭话题，多词、大小写、排序和上限", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

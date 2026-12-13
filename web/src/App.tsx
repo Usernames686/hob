@@ -15,7 +15,6 @@ import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
 import { MobileList, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
-import { PushPrompt } from "./components/PushPrompt.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
@@ -463,7 +462,6 @@ export function App() {
     <div className={`toast toast-offline${toast ? " stacked" : ""}`} role="status">{s.offline}</div>
   ) : null;
 
-  const pushPrompt = desktopBridge() ? null : <PushPrompt />;
   const dialogs = <>
     <CommandPalette />
     {s.sharedInbox && <ShareInboxDialog />}
@@ -485,15 +483,14 @@ export function App() {
         {drop}
         {offline}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {dialogs}
       </>
     );
   }
 
-  if (stars.mounted) return <><LazyPageBoundary key="Stars"><Stars narrow={narrow} leaving={stars.leaving} /></LazyPageBoundary>{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
-  if (plugins.mounted) return <><LazyPageBoundary key="Plugins"><Plugins narrow={narrow} leaving={plugins.leaving} /></LazyPageBoundary>{offline}{toast}{pushPrompt}{loginOverlay}{dialogs}</>;
+  if (stars.mounted) return <><LazyPageBoundary key="Stars"><Stars narrow={narrow} leaving={stars.leaving} /></LazyPageBoundary>{offline}{toast}{loginOverlay}{dialogs}</>;
+  if (plugins.mounted) return <><LazyPageBoundary key="Plugins"><Plugins narrow={narrow} leaving={plugins.leaving} /></LazyPageBoundary>{offline}{toast}{loginOverlay}{dialogs}</>;
 
   if (knowledge.mounted) {
     return (
@@ -503,7 +500,6 @@ export function App() {
         {narrow ? mobileLayers : null}
         {offline}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {dialogs}
       </>
@@ -570,7 +566,6 @@ export function App() {
         {drop}
         {offline}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {dialogs}
       </>
@@ -658,7 +653,6 @@ export function App() {
       {offline}
       {drop}
       {toast}
-      {pushPrompt}
       {loginOverlay}
       {dialogs}
     </div>
