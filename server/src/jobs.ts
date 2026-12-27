@@ -155,6 +155,8 @@ interface WorkerState {
   stopped?: boolean;
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
   steps: Map<string, JobStep>;
+  /** 上一轮开始或上一个工具结束的时间，用于把模型等待也计入下一步。 */
+  stepCursorAt?: string;
   readPaths: Map<string, string>;
   /** 你补的话已交给任务、还没被读到（任务做完当前这一步才读）；读到时换成正式的一行 */
   queued: JobStep[];
@@ -765,6 +767,7 @@ export class JobManager {
       waits: 0,
       nextReminder: 1,
       steps: new Map(),
+      stepCursorAt: running.startedAt,
       readPaths: new Map(),
       queued: [],
       mcpServers: {},
@@ -791,6 +794,9 @@ export class JobManager {
 
     session.subscribe((event) => {
       if (worker.stopped) return;
+      if (event.type === "message_start" && event.message.role === "user") {
+        worker.stepCursorAt = new Date(event.message.timestamp).toISOString();
+      }
       if (event.type === "tool_execution_start") {
         if (event.toolName === "read" && typeof event.args?.path === "string") worker.readPaths.set(event.toolCallId, event.args.path);
         this.recordActivity(worker, event.toolName, event.args ?? {});
@@ -827,11 +833,15 @@ export class JobManager {
           worker.steps.get(event.toolCallId) ??
           toolStep({ id: event.toolCallId, name: event.toolName, args: {}, cwd: worker.job.cwd ?? "", mcpServers: worker.mcpServers });
         worker.steps.delete(event.toolCallId);
+        const completedAt = new Date().toISOString();
+        const cursor = worker.stepCursorAt ? Date.parse(worker.stepCursorAt) : Date.parse(step.at);
+        const elapsed = Number.isFinite(cursor) ? Math.max(0, Date.parse(completedAt) - cursor) : undefined;
+        worker.stepCursorAt = completedAt;
         this.emitStep(
           running.id,
           this.withStepOutput(running.id, step, textOfContent(event.result?.content), {
             isError: event.isError,
-            durationMs: event.durationMs,
+            durationMs: elapsed ?? event.durationMs,
           }),
         );
         return;
@@ -1426,6 +1436,7 @@ export class JobManager {
       return;
     }
     const steps = new Map<string, JobStep>();
+    let stepCursorAt = new Date().toISOString();
     opened.session.subscribe((event) => {
       if (state.cancelled) return;
       if (event.type === "tool_execution_start") {
@@ -1439,9 +1450,13 @@ export class JobManager {
         const step = steps.get(event.toolCallId);
         if (!step) return;
         const text = textOfContent(event.type === "tool_execution_update" ? event.partialResult?.content : event.result?.content);
+        const completedAt = new Date().toISOString();
+        const cursor = Date.parse(stepCursorAt || step.at);
+        const elapsed = Number.isFinite(cursor) ? Math.max(0, Date.parse(completedAt) - cursor) : undefined;
+        if (event.type === "tool_execution_end") stepCursorAt = completedAt;
         const next = withOutput(step, text, {
           limit: STEP_EVENT_LIMIT,
-          ...(event.type === "tool_execution_end" ? { isError: event.isError, durationMs: event.durationMs } : {}),
+          ...(event.type === "tool_execution_end" ? { isError: event.isError, durationMs: elapsed ?? event.durationMs } : {}),
           save: (id, value) => this.store.writeStepOutput(job.id, id, value),
         });
         this.emitStep(job.id, next);
@@ -1452,6 +1467,7 @@ export class JobManager {
         // 沉淀消息显示成「沉淀技能」；中途那句「还没有交结果」的提醒不显示
         const text = textOfContent(event.message.content).trim();
         if (!text.startsWith(SEDIMENT_PROMPT_HEAD)) return;
+        stepCursorAt = new Date(event.message.timestamp).toISOString();
         this.emitStep(job.id, { id: `u${event.message.timestamp}`, kind: "text", at: new Date(event.message.timestamp).toISOString(), from: "user", text: "沉淀技能" });
         return;
       }

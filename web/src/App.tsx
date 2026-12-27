@@ -10,6 +10,7 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DropFiles } from "./components/DropFiles.tsx";
 import { FilePreviewOverlay } from "./components/FilePreview.tsx";
 import { JobOverlay } from "./components/JobDetail.tsx";
+import { TurnDetail } from "./components/TurnDetail.tsx";
 import { LazyPageBoundary } from "./components/LazyPageBoundary.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
@@ -194,6 +195,7 @@ export function App() {
     <div key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`}>
       {page.kind === "file" ? <FilePreviewOverlay page={page} />
         : page.kind === "job" || page.kind === "jobs" ? <JobOverlay page={page} />
+        : page.kind === "turn" ? <TurnDetail page={page} />
         : <Sheet page={page} leaving={false} />}
     </div>
   ));
@@ -508,7 +510,7 @@ export function App() {
 
   const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
   // 任务、文件、白板文档这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
-  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs" || top?.kind === "artifact";
+  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs" || top?.kind === "artifact" || top?.kind === "turn";
   // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
   const home = !s.sel && !s.gsel;
   const sideHidden = s.sideCollapsed && !home;
@@ -642,9 +644,10 @@ export function App() {
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
         {layers.map(({ page, leaving }) => (
-          <div key={pageKey(page)} className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" || page.kind === "artifact" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}>
+          <div key={pageKey(page)} className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" || page.kind === "artifact" || page.kind === "turn" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}>
             {page.kind === "file" ? <FilePreviewOverlay embedded page={page} />
               : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} />
+              : page.kind === "turn" ? <TurnDetail page={page} />
               : <Panel page={page} />}
           </div>
         ))}

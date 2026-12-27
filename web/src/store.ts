@@ -46,6 +46,7 @@ import type {
   MemoryProvider,
   ModelPick,
   PageLive,
+  Place,
   PluginInstallProgress,
   PluginSignInSessionView,
   PluginUpdate,
@@ -3944,6 +3945,21 @@ export async function loadTranscript(jobId: string) {
 export function openJob(id: string, round?: number, instant = false, jumpApprovalId?: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "job", id, round, ...(instant ? { instant } : {}), ...(jumpApprovalId ? { jumpApprovalId } : {}) }) }));
   void loadTranscript(id);
+}
+
+export function openTurnProcess(assistantId: string, place: Place = {}, messageId?: string, title?: string) {
+  set((s) => ({ panelStack: pushPage(s.panelStack, {
+    kind: "turn",
+    assistantId,
+    ...(place.groupId ? { groupId: place.groupId } : {}),
+    ...(place.topicId ? { topicId: place.topicId } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(title ? { title } : {}),
+  }) }));
+}
+
+export function loadTurnProcess(query: { assistantId: string; groupId?: string; topicId?: string; messageId?: string }) {
+  return api.getTurnProcess(query);
 }
 
 /** 任务记录：从右栏进来时只看这个助手的，从首页「全部」进来看所有助手的。 */

@@ -34,6 +34,7 @@ import { Markdown } from "./Markdown.tsx";
 import { PanelHead } from "./PanelHead.tsx";
 import { Brief } from "./Brief.tsx";
 import { Disclosure } from "./Disclosure.tsx";
+import { StepBars } from "./RunMetrics.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
@@ -355,6 +356,11 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       <div className="lbl">{t("执行过程")}</div>
       <div className="jd-timeline">
         {timeline === undefined ? <Empty><DelayedText text={t("正在读取执行过程…")} /></Empty> : timeline.rows.length || timeline.thinking ? <>
+          <StepBars steps={timeline.rows} onSelectStep={(id) => {
+            const scroll = () => document.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (document.querySelector(`[data-step-id="${CSS.escape(id)}"]`)) scroll();
+            else { setExpanded(true); window.setTimeout(scroll, 0); }
+          }} />
           {collapsed!.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
           {collapsed!.remaining ? (
             <Disclosure
@@ -469,7 +475,7 @@ function Step({ step, cwd }: { step: StepRow; cwd?: string }) {
     </>
   );
   return (
-    <div data-job-approval={step.name === "ask_user" ? "true" : undefined}>
+    <div data-job-approval={step.name === "ask_user" ? "true" : undefined} data-step-id={step.id}>
       <Disclosure
         className={`jd-tool${step.isError ? " bad" : ""}`}
         label={head}

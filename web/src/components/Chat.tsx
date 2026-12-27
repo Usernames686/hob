@@ -60,6 +60,7 @@ import {
   composerDraft,
   loadOlderItems,
   openFilePreview,
+  openTurnProcess,
   photoUrl,
   shallow,
   useAppSelect,
@@ -104,15 +105,31 @@ export function conversationState(s: Pick<State, "sel" | "gsel" | "tsel" | "newT
 }
 
 /** 忙、但字还没出来时显示当前活动。 */
+function liveSeconds(startedAt?: string): number {
+  return startedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000)) : 0;
+}
+
+function clockText(seconds: number): string {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
 function Thinking({ leaving, gap, a, activity }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null }) {
   const act = activity === undefined ? a.activity : activity;
+  const [, setNow] = useState(Date.now);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
+  const seconds = act?.startedAt ? liveSeconds(act.startedAt) : 0;
+  const fallback = act?.label?.trim() || t("正在思考…");
+  const label = act?.state === "thinking" && (fallback === t("正在思考…") || !act?.label?.trim())
+    ? seconds >= 60 ? t("想得比较久…") : seconds >= 20 ? t("还在想…") : fallback
+    : fallback;
+  const topicId = getState().tsel ?? undefined;
   return (
     <>
       {gap ? <div className="g" /> : null}
       <div className={`hov think${leaving ? " leaving" : ""}`}>
-        <div className="activity-line" role="status">
+        <div className="activity-line" role="button" tabIndex={0} onClick={() => openTurnProcess(a.id, topicId ? { topicId } : {}, undefined, t("回合过程"))} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") openTurnProcess(a.id, topicId ? { topicId } : {}, undefined, t("回合过程")); }}>
           <Avatar sprite={a.sprite} size={46} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
-          <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
+          <span className="activity-shimmer">{label} · {clockText(seconds)}</span>
         </div>
       </div>
     </>
@@ -623,6 +640,8 @@ function GroupThinking({ g }: { g: GroupSummary }) {
   const s = useAppSelect(s => ({ ...pickMembers(s), groupActivity: s.groupActivity }), shallow);
   const speaking = groupSpeaking(s, g);
   const hasQueue = Boolean(g.queue && !g.queue.paused && g.queue.pending.length > 0);
+  const [, setNow] = useState(Date.now);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   if (!speaking.length && !hasQueue) return null;
   return (
     <>
@@ -632,14 +651,17 @@ function GroupThinking({ g }: { g: GroupSummary }) {
         if (!m) return null;
         const act = s.groupActivity[g.id]?.[id];
         const label = act?.label?.trim();
-        const text = label && label !== t("正在思考…", {}, "zh-CN") && label !== t("正在思考…")
-          ? t("{name}：{label}", { name: m.name, label })
-          : t("{name} 正在思考…", { name: sendName(m.name) });
+        const seconds = act?.startedAt ? liveSeconds(act.startedAt) : 0;
+        const defaultLabel = !label || label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…");
+        const escalated = defaultLabel ? (seconds >= 60 ? t("想得比较久…") : seconds >= 20 ? t("还在想…") : t("正在思考…")) : label;
+        const text = defaultLabel && seconds < 20
+          ? t("{name} 正在思考…", { name: sendName(m.name) })
+          : t("{name}：{label}", { name: defaultLabel ? sendName(m.name) : m.name, label: escalated });
         return (
           <div className="hov think" key={id}>
-            <div className="activity-line" role="status">
+            <div className="activity-line" role="button" tabIndex={0} onClick={() => openTurnProcess(id, { groupId: g.id }, undefined, m.name)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") openTurnProcess(id, { groupId: g.id }, undefined, m.name); }}>
               <Avatar sprite={m.sprite} size={40} free live interactive={false} glow motion={act?.state === "tool" ? "work" : "think"} />
-              <span className="activity-shimmer">{text}</span>
+              <span className="activity-shimmer">{text} · {clockText(seconds)}</span>
             </div>
           </div>
         );

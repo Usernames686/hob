@@ -1311,6 +1311,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ job, steps: jobs.transcript(job.id) });
   });
 
+  app.get("/api/turns/process", (c) => {
+    const assistantId = c.req.query("assistantId")?.trim();
+    if (!assistantId || !store.assistant(assistantId)) return c.json({ error: "助手不存在" }, 404);
+    const groupId = c.req.query("groupId")?.trim();
+    const topicId = c.req.query("topicId")?.trim();
+    if (groupId && !store.group(groupId)) return c.json({ error: "群不存在" }, 404);
+    if (topicId && !store.assistantTopic(assistantId, topicId)) return c.json({ error: "话题不存在" }, 404);
+    return c.json(router.turnProcess(assistantId, { ...(groupId ? { groupId } : {}), ...(topicId ? { topicId } : {}) }, c.req.query("messageId") || undefined));
+  });
+
   app.get("/api/assistants/:id/skills", (c) => {
     const id = c.req.param("id");
     if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);

@@ -5744,6 +5744,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!job) throw new Error(`没有这个任务：${jobId}`);
       return { job: clone(job), steps: stepsOf(job) };
     },
+    getTurnProcess: async ({ assistantId, groupId, topicId, messageId }) => ({
+      assistantId,
+      ...(groupId ? { place: { groupId } } : topicId ? { place: { topicId } } : {}),
+      ...(messageId ? { messageId } : {}),
+      running: false,
+      steps: [],
+    }),
     jobs: async (query = {}) => {
       let list = Object.values(db.jobs).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       if (query.assistantId) list = list.filter((job) => job.assistantId === query.assistantId);

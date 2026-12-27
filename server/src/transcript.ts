@@ -4,6 +4,8 @@ import { isAbsolute } from "node:path";
 import { t } from "../../shared/i18n.ts";
 import { commandSummary } from "../../shared/command.ts";
 import type { JobStep } from "../../shared/types.ts";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { replySequence } from "./rewind.ts";
 import { showPath } from "./text.ts";
 
 /** 沉淀技能那一轮发给任务的话的开头：任务详情里这句显示成「沉淀技能」。 */
@@ -279,7 +281,7 @@ export function withOutput(
   full: string,
   options: { limit: number; isError?: boolean; durationMs?: number; save?: (stepId: string, text: string) => string },
 ): JobStep {
-  const next: JobStep = { ...step, ...(options.isError ? { isError: true } : {}), ...(options.durationMs ? { durationMs: options.durationMs } : {}) };
+  const next: JobStep = { ...step, ...(options.isError ? { isError: true } : {}), ...(options.durationMs !== undefined ? { durationMs: options.durationMs } : {}) };
   delete next.running;
   if (!full) return next;
   if (full.length <= options.limit) return { ...next, output: full };
@@ -313,6 +315,7 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
   const limit = options.limit ?? STEP_OUTPUT_LIMIT;
   const steps: JobStep[] = [];
   const toolIndex = new Map<string, number>();
+  let turnCursorMs: number | undefined;
   let seenUser = false;
 
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -329,12 +332,15 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
       continue;
     }
     if (entry?.type === "custom_message" && entry.customType === JOB_REPLY_TYPE && typeof entry.details === "string") {
+      turnCursorMs = Date.parse(stamp(entry.timestamp, entry.timestamp));
       steps.push({ id: entry.details, kind: "text", at: entry.timestamp, from: "user", text: textOfContent(entry.content) });
       continue;
     }
     if (entry?.type !== "message" || !entry.message) continue;
     const message = entry.message;
     const at = stamp(message.timestamp, entry.timestamp);
+    const atMs = Date.parse(at);
+    if (message.role === "assistant" && turnCursorMs === undefined && Number.isFinite(atMs)) turnCursorMs = atMs;
 
     if (message.role === "assistant") {
       const blocks: any[] = Array.isArray(message.content) ? message.content : [];
@@ -372,12 +378,14 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
     if (message.role === "toolResult") {
       const index = toolIndex.get(String(message.toolCallId ?? ""));
       if (index === undefined) continue;
+      const durationMs = Number.isFinite(atMs) && turnCursorMs !== undefined ? Math.max(0, atMs - turnCursorMs) : undefined;
       steps[index] = withOutput(steps[index], textOfContent(message.content), {
         limit,
         isError: Boolean(message.isError),
-        durationMs: typeof message.durationMs === "number" ? message.durationMs : undefined,
+        durationMs: typeof message.durationMs === "number" ? message.durationMs : durationMs,
         ...(options.save ? { save: options.save } : {}),
       });
+      if (Number.isFinite(atMs)) turnCursorMs = atMs;
       continue;
     }
 
@@ -390,10 +398,110 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
       }
       if (!seenUser) {
         seenUser = true; // 第一句是任务说明，详情头部已经有
+        turnCursorMs = atMs;
         continue;
       }
+      turnCursorMs = atMs;
       steps.push({ id: `u${message.timestamp ?? at}`, kind: "text", at, from: "user", text: isSedimentPrompt(text) ? "沉淀技能" : text });
     }
   }
   return steps;
+}
+
+type TurnProcessSlice = { steps: JobStep[]; startedAt?: string; running: boolean; durationMs?: number };
+
+function isTurnBoundary(entry: SessionEntry): boolean {
+  return entry.type === "message" && entry.message.role === "user" || entry.type === "custom_message" || entry.type === "custom" && entry.customType === "hob.user";
+}
+
+function processSlice(entries: readonly SessionEntry[], targetMessageId?: string): TurnProcessSlice {
+  let sequence = 0;
+  let turnStart = 0;
+  let target = -1;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (isTurnBoundary(entry)) turnStart = index;
+    sequence = replySequence(sequence, entry);
+    if (entry.type === "message" && entry.message.role === "assistant") {
+      if (targetMessageId === `a-${sequence}` || targetMessageId === entry.id) target = index;
+    }
+  }
+  if (target >= 0) {
+    turnStart = 0;
+    for (let index = 0; index <= target; index += 1) {
+      const entry = entries[index]!;
+      if (isTurnBoundary(entry)) {
+        turnStart = index;
+      }
+    }
+  }
+  if (targetMessageId && target < 0) return { steps: [], running: false };
+  let end = entries.length - 1;
+  if (target >= 0) {
+    for (let index = target + 1; index < entries.length; index += 1) {
+      const entry = entries[index]!;
+      if (isTurnBoundary(entry)) {
+        end = index - 1;
+        break;
+      }
+    }
+  }
+  if (end < turnStart) return { steps: [], running: false };
+  const startEntry = entries[turnStart];
+  const startedAt = startEntry ? stamp((startEntry as any).message?.timestamp, (startEntry as any).timestamp) : undefined;
+  let cursorMs = startedAt ? Date.parse(startedAt) : undefined;
+  const steps: JobStep[] = [];
+  const tools = new Map<string, number>();
+  for (let index = turnStart; index <= end; index += 1) {
+    const entry = entries[index]!;
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    const at = stamp((message as any).timestamp, entry.timestamp);
+    const atMs = Date.parse(at);
+    if (message.role === "assistant") {
+      const blocks: any[] = Array.isArray(message.content) ? message.content : [];
+      blocks.forEach((block, blockIndex) => {
+        if (block?.type === "thinking") {
+          const text = String(block.thinking ?? "").trim();
+          if (text && !block.redacted) steps.push({ id: `k${(message as any).timestamp}-${blockIndex}`, kind: "thinking", at, text });
+        } else if (block?.type === "toolCall") {
+          const step = toolStep({ id: String(block.id ?? `x${(message as any).timestamp}-${blockIndex}`), name: String(block.name ?? ""), args: block.arguments ?? {}, at, running: true });
+          tools.set(step.id, steps.length);
+          steps.push(step);
+        }
+      });
+      continue;
+    }
+    if (message.role === "toolResult") {
+      const stepIndex = tools.get(String(message.toolCallId ?? ""));
+      if (stepIndex === undefined) continue;
+      const durationMs = Number.isFinite(atMs) && cursorMs !== undefined ? Math.max(0, atMs - cursorMs) : undefined;
+      steps[stepIndex] = withOutput(steps[stepIndex]!, textOfContent(message.content), {
+        limit: STEP_OUTPUT_LIMIT,
+        isError: Boolean(message.isError),
+        durationMs: typeof (message as any).durationMs === "number" ? (message as any).durationMs : durationMs,
+      });
+      if (Number.isFinite(atMs)) cursorMs = atMs;
+      continue;
+    }
+    if (message.role === "user" && Number.isFinite(atMs)) cursorMs = atMs;
+  }
+  const finishAt = end >= 0 ? stamp((entries[end] as any)?.message?.timestamp, (entries[end] as any)?.timestamp) : undefined;
+  const finishMs = finishAt ? Date.parse(finishAt) : undefined;
+  return {
+    steps,
+    ...(startedAt ? { startedAt } : {}),
+    running: steps.some((step) => step.running),
+    ...(Number.isFinite(finishMs) && cursorMs !== undefined ? { durationMs: Math.max(0, finishMs! - Date.parse(startedAt ?? finishAt!)) } : {}),
+  };
+}
+
+/** Extract the tool/thinking steps belonging to one assistant turn. */
+export function extractTurnProcess(entries: readonly SessionEntry[], targetMessageId?: string): JobStep[] {
+  return processSlice(entries, targetMessageId).steps;
+}
+
+/** Internal metadata used by the live turn endpoint. */
+export function turnProcessSlice(entries: readonly SessionEntry[], targetMessageId?: string): TurnProcessSlice {
+  return processSlice(entries, targetMessageId);
 }

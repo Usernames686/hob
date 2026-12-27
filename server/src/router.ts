@@ -30,6 +30,7 @@ import type {
   RewindResult,
   SendMessageBody,
   RouterActivity,
+  TurnProcess,
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
@@ -50,7 +51,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle } from "./cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
-import { textOfContent } from "./transcript.ts";
+import { textOfContent, turnProcessSlice } from "./transcript.ts";
 import { briefModelError } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
@@ -215,6 +216,7 @@ interface RouterState {
   /** 还有几轮在跑（事件那一轮也要算），用来判断忙闲和等空闲 */
   running: number;
   activity?: RouterActivity | null;
+  turnStartedAt?: Iso;
   activityJson?: string;
   activityLast?: number;
   /** 这次思考到目前为止的原文：只用来取最后一段给状态行 */
@@ -607,6 +609,8 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
   let sequence = 0;
   let routine: EventDetails["routine"];
   let lead = false;
+  let turnHasProcess = false;
+  let turnAssistantIndexes: number[] = [];
   const push = (item: Item, source: number) => {
     items.push(lead ? { ...item, lead: true } : item);
     sources?.set(item.id, source);
@@ -615,6 +619,8 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
   for (const [source, entry] of entries.entries()) {
     sequence = replySequence(sequence, entry);
     if (entry.type === "custom" && entry.customType === USER_TYPE) {
+      turnHasProcess = false;
+      turnAssistantIndexes = [];
       const data = (entry.data ?? {}) as Partial<Extract<Item, { kind: "user" }>>;
       const item: Item = {
         kind: "user",
@@ -645,6 +651,8 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
       continue;
     }
     if (entry.type === "custom_message" && entry.customType === EVENT_TYPE) {
+      turnHasProcess = false;
+      turnAssistantIndexes = [];
       const details = entry.details as EventDetails | undefined;
       routine = details?.routine;
       lead = !details?.cont;
@@ -652,11 +660,21 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
     }
     // 定时任务那一轮一个字没出（只调工具或者回了 NO_REPLY）：「⏱ 名字」不能挂到用户下一轮的回复上
     if (entry.type === "message" && entry.message.role === "user") {
+      turnHasProcess = false;
+      turnAssistantIndexes = [];
       routine = undefined;
       continue;
     }
     if (entry.type === "message" && entry.message.role === "assistant") {
       assistantIndex += 1;
+      const hasTool = Array.isArray(entry.message.content) && entry.message.content.some((block: any) => block?.type === "toolCall");
+      if (hasTool && !turnHasProcess) {
+        turnHasProcess = true;
+        for (const itemIndex of turnAssistantIndexes) {
+          const previous = items[itemIndex];
+          if (previous?.kind === "assistant") items[itemIndex] = { ...previous, hasProcess: true };
+        }
+      }
       if (silent.has(assistantIndex)) continue;
       if (errorEcho(entry.message)) continue;
       const text = stripNoReply(messageText(entry.message.content));
@@ -666,8 +684,10 @@ function walk(entries: SessionEntry[], sources?: Map<string, number>): { items: 
         id: `a-${sequence}`,
         at: entry.timestamp,
         text,
+        ...(turnHasProcess ? { hasProcess: true } : {}),
         ...(routine ? { routine } : {}),
       }, source);
+      turnAssistantIndexes.push(items.length - 1);
       routine = undefined;
     }
   }
@@ -776,6 +796,55 @@ export class RouterManager {
     const state = this.routers.get(sessionKey(assistantId, place));
     if (state?.manager) return state.manager.getEntries();
     return readEntries(this.sessionFile(assistantId, place));
+  }
+
+  private processMessageId(assistantId: string, place: Place, messageId: string | undefined, entries: SessionEntry[]): string | undefined {
+    if (!messageId || !place.groupId || !messageId.startsWith("g-")) return messageId;
+    const item = this.store.groupItems(place.groupId).find((candidate) => candidate.id === messageId && candidate.speaker === assistantId);
+    if (!item || item.kind !== "assistant") return messageId;
+    const itemAt = Date.parse(item.at);
+    let sequence = 0;
+    let best: { id: string; distance: number } | undefined;
+    for (const entry of entries) {
+      sequence = replySequence(sequence, entry);
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      if (stripNoReply(messageText(entry.message.content)) !== item.text) continue;
+      const entryAt = Date.parse(entry.timestamp);
+      const distance = Number.isFinite(itemAt) && Number.isFinite(entryAt) ? Math.abs(itemAt - entryAt) : 0;
+      if (!best || distance < best.distance) best = { id: `a-${sequence}`, distance };
+    }
+    return best?.id ?? messageId;
+  }
+
+  turnProcess(assistantId: string, place?: Place, messageId?: string): TurnProcess {
+    const normalized = placeOf(place);
+    const state = this.routers.get(sessionKey(assistantId, normalized));
+    const entries = state?.manager?.getEntries() ?? readEntries(this.sessionFile(assistantId, normalized));
+    const processMessageId = this.processMessageId(assistantId, normalized, messageId, entries);
+    const slice = turnProcessSlice(entries, processMessageId);
+    const live = messageId === undefined && Boolean(state?.running || state?.session?.isStreaming);
+    const running = live || slice.running;
+    const startedAt = messageId === undefined ? state?.turnStartedAt ?? slice.startedAt : slice.startedAt;
+    const now = Date.now();
+    const durationMs = startedAt
+      ? (running ? Math.max(0, now - Date.parse(startedAt)) : slice.durationMs ?? Math.max(0, now - Date.parse(startedAt)))
+      : slice.durationMs;
+    const model = (state?.session?.model as { provider?: string; id?: string } | undefined);
+    const usage = state?.session?.getContextUsage?.() as { tokens?: number; contextWindow?: number } | undefined;
+    const context = usage && Number.isFinite(usage.tokens) && Number.isFinite(usage.contextWindow)
+      ? { tokens: Number(usage.tokens), contextWindow: Number(usage.contextWindow) }
+      : undefined;
+    return {
+      assistantId,
+      ...(normalized.groupId || normalized.topicId ? { place: normalized } : {}),
+      ...(messageId ? { messageId } : {}),
+      running,
+      ...(startedAt ? { startedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(model?.provider && model.id ? { model: `${model.provider}/${model.id}` } : {}),
+      ...(context ? { context } : {}),
+      steps: slice.steps,
+    };
   }
 
   /** 读取某个助手（或助手话题）的完整派生日记条目，不分页。 */
@@ -1130,6 +1199,7 @@ export class RouterManager {
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
     if (event.type === "agent_settled") {
       state.lastTurnEndedAt = Date.now();
+      state.turnStartedAt = undefined;
       const failed = Boolean(state.turnError);
       if (state.turnError) state.turnFailure = state.turnError;
       void this.reportTurnFailure(state).catch((error) => console.error("写失败说明失败：", error));
@@ -1142,6 +1212,7 @@ export class RouterManager {
     this.progress(state);
     if (event.type === "agent_start" || (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_start")) {
       state.thinkingText = "";
+      if (event.type === "agent_start") state.turnStartedAt ??= new Date().toISOString();
       this.setActivity(state, { state: "thinking", label: t("正在思考…") });
       if (event.type === "agent_start") state.turnCalls = undefined;
       if (event.type === "agent_start") {
@@ -1291,7 +1362,8 @@ export class RouterManager {
         if (shown && !state.turnSilent) state.turnLastText = shown;
       }
       if (state.place.groupId) {
-        this.runtime.groups?.settle(state.place.groupId, state.assistantId, text);
+        const hasProcess = turnProcessSlice(state.manager?.getEntries() ?? [], undefined).steps.some((step) => step.kind === "tool");
+        this.runtime.groups?.settle(state.place.groupId, state.assistantId, text, hasProcess);
         return;
       }
       const streaming = state.streaming;
@@ -1340,17 +1412,21 @@ export class RouterManager {
   }
 
   private setActivity(state: RouterState, activity: RouterActivity | null): void {
-    if (state.activity?.state === activity?.state && state.activity?.label === activity?.label) return;
-    state.activity = activity;
-    if (state.place.groupId) this.bus.emit({ type: "group-activity", groupId: state.place.groupId, speaker: state.assistantId, activity });
-    else this.bus.emit({ type: "router-activity", assistantId: state.assistantId, ...(state.place.topicId ? { topicId: state.place.topicId } : {}), activity });
+    const next = activity && state.turnStartedAt ? { ...activity, startedAt: state.turnStartedAt } : activity;
+    if (state.activity?.state === next?.state && state.activity?.label === next?.label && state.activity?.startedAt === next?.startedAt) return;
+    state.activity = next;
+    if (state.place.groupId) this.bus.emit({ type: "group-activity", groupId: state.place.groupId, speaker: state.assistantId, activity: next });
+    else this.bus.emit({ type: "router-activity", assistantId: state.assistantId, ...(state.place.topicId ? { topicId: state.place.topicId } : {}), activity: next });
   }
 
   /** 一轮开始了：清掉上一轮的“已停”标记和没报完的失败，起看门狗。 */
   private armStall(state: RouterState): void {
     state.stalled = false;
     state.turnError = undefined;
-    if (state.running === 1 && !state.session?.isStreaming) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
+    if (state.running === 1 && !state.session?.isStreaming) {
+      state.turnStartedAt ??= new Date().toISOString();
+      this.setActivity(state, { state: "thinking", label: t("正在思考…") });
+    }
     this.progress(state);
   }
 
@@ -1970,7 +2046,10 @@ export class RouterManager {
     } finally {
       state.eventTurn = undefined;
       state.running = Math.max(0, state.running - 1);
-      if (!state.running) this.setActivity(state, null);
+      if (!state.running) {
+        this.setActivity(state, null);
+        state.turnStartedAt = undefined;
+      }
       this.clearStall(state);
       this.publishBusy(state);
       this.maybeRelease(state);
@@ -2406,7 +2485,10 @@ export class RouterManager {
       releaseDelivery();
       if (state.pendingDelivery === delivery) state.pendingDelivery = undefined;
       state.running = Math.max(0, state.running - 1);
-      if (!state.running) this.setActivity(state, null);
+      if (!state.running) {
+        this.setActivity(state, null);
+        state.turnStartedAt = undefined;
+      }
       this.clearStall(state);
       this.publishBusy(state);
       this.maybeRelease(state);

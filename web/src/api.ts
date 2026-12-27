@@ -43,6 +43,7 @@ import type {
   JobsPage,
   JobStatus,
   JobTranscript,
+  TurnProcess,
   FileMeta,
   ModelsView,
   LoreImportView,
@@ -313,6 +314,7 @@ export interface HobApi {
   cleanupJobWorktree(jobId: string, force?: boolean): Promise<{ job: Job }>;
   stopJob(jobId: string): Promise<void>;
   transcript(jobId: string): Promise<JobTranscript>;
+  getTurnProcess(query: { assistantId: string; groupId?: string; topicId?: string; messageId?: string }): Promise<TurnProcess>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
@@ -633,6 +635,13 @@ export const realApi: HobApi = {
   cleanupJobWorktree: (jobId, force = false) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/worktree/cleanup`, json({ force })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`/api/jobs/${encodeURIComponent(jobId)}/transcript`),
+  getTurnProcess: (query) => {
+    const params = new URLSearchParams({ assistantId: query.assistantId });
+    if (query.groupId) params.set("groupId", query.groupId);
+    if (query.topicId) params.set("topicId", query.topicId);
+    if (query.messageId) params.set("messageId", query.messageId);
+    return req<TurnProcess>(`/api/turns/process?${params}`);
+  },
   jobs: (query = {}) => {
     const params = new URLSearchParams();
     if (query.assistantId) params.set("assistantId", query.assistantId);

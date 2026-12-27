@@ -1502,7 +1502,7 @@ export class GroupManager {
   }
 
   /** 说完一条：完整正文按同一个 id 再写一行（后者覆盖前面的）；下一段文字是另一条。 */
-  settle(gid: string, assistantId: string, text: string): void {
+  settle(gid: string, assistantId: string, text: string, hasProcess = false): void {
     const turn = this.turns.get(`${gid}@${assistantId}`);
     if (!turn) return;
     const id = turn.itemId;
@@ -1517,7 +1517,7 @@ export class GroupManager {
       return;
     }
     turn.text += visible;
-    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible }, id ?? this.nextId(gid));
+    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(hasProcess ? { hasProcess: true } : {}) }, id ?? this.nextId(gid));
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);

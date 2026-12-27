@@ -40,6 +40,7 @@ import {
   openFilePreview,
   openLoginDesktop,
   openLivePreview,
+  openTurnProcess,
   openNoteGroup,
   openJob,
   replyJob,
@@ -155,12 +156,20 @@ function Tools({
   at,
   itemId,
   openDialog,
+  hasProcess,
+  assistantId,
+  groupId,
+  topicId,
 }: {
   kind: "user" | "assistant";
   text: string;
   at: string;
   itemId: string;
   openDialog?: ItemDialog;
+  hasProcess?: boolean;
+  assistantId?: string;
+  groupId?: string;
+  topicId?: string;
 }) {
   const s = useAppSelect(pickStars, shallow);
   const conversation = starConversation(s);
@@ -194,6 +203,7 @@ function Tools({
       >
         <Icon name="reply" size={16} />
       </button>
+      {kind === "assistant" && hasProcess && assistantId ? <button title={t("查看过程")} aria-label={t("查看过程")} onClick={() => openTurnProcess(assistantId, { ...(groupId ? { groupId } : {}), ...(topicId ? { topicId } : {}) }, itemId)}><Icon name="tasks" size={16} /></button> : null}
       <button title={starred ? t("取消收藏") : t("收藏")} aria-label={starred ? t("取消收藏") : t("收藏")} onClick={() => void toggleStar(conversation, itemId, { at, text })}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
       <button
         className={copied ? "copied" : ""}
@@ -931,7 +941,7 @@ type ItemProps = {
 
 function ItemContent({ item, historical, inlineDraft, fresh, tools, mentions, quoteWho, forwarded, groupPos = "solo" }: ItemProps & { tools: ToolsState }) {
   const s = useAppSelect(useCallback((state: State) => ({
-    sel: state.sel, gsel: state.gsel, locale: state.locale,
+    sel: state.sel, gsel: state.gsel, tsel: state.tsel, locale: state.locale,
     assistants: item.kind === "user" && (item.from || (forwarded && "assistantId" in forwarded)) ? state.assistants : undefined,
     pending: item.kind === "user" ? pendingOf(state, pendingKeyOf(state), item.id) : undefined,
     approval: item.kind === "question" ? state.approvals[item.approvalId] : undefined,
@@ -1061,7 +1071,7 @@ function ItemContent({ item, historical, inlineDraft, fresh, tools, mentions, qu
               </div>
             ),
           )}
-          <Tools kind="assistant" text={item.text} at={item.at} itemId={item.id} openDialog={tools.openDialog} />
+          <Tools kind="assistant" text={item.text} at={item.at} itemId={item.id} openDialog={tools.openDialog} hasProcess={item.hasProcess} assistantId={"speaker" in item ? String(item.speaker) : s.sel ?? undefined} groupId={s.gsel ?? undefined} topicId={!s.gsel ? s.tsel ?? undefined : undefined} />
           </div>
         </div>
       </>
