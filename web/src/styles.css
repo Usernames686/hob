@@ -2419,6 +2419,30 @@ svg.i {
 .code-block:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
 @media (hover: none) { .code-copy { opacity: 1; } }
 
+.markdown-segment { display: contents; }
+.mermaid-card {
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 88%, var(--field));
+  box-shadow: inset 0 0 0 0.5px var(--surface-hairline);
+}
+.mermaid-head { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 5px 8px 5px 12px; border-bottom: 1px solid var(--line); color: var(--text2); font-size: 12px; }
+.mermaid-label { margin-right: auto; font-weight: 600; color: var(--text); }
+.mermaid-head button,
+.mermaid-modal-actions button { border: 0; border-radius: 8px; padding: 5px 8px; background: var(--field); color: inherit; font: inherit; cursor: pointer; }
+.mermaid-head button:hover,
+.mermaid-modal-actions button:hover { background: var(--hover); color: var(--text); }
+.mermaid-source { max-height: 300px; margin: 0; padding: 11px 13px; overflow: auto; font: 12.5px/1.6 "JetBrains Mono", "Noto Sans Mono CJK SC", monospace; white-space: pre-wrap; }
+.mermaid-svg { display: block; width: 100%; min-height: 80px; padding: 12px; border: 0; background: none; color: var(--text); cursor: zoom-in; }
+.mermaid-svg svg { display: block; max-width: 100%; height: auto; margin: auto; }
+.mermaid-hint { padding: 0 13px 10px; color: var(--text3); font-size: 11px; }
+.mermaid-modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; overflow: auto; padding: 24px; background: color-mix(in srgb, #000 78%, transparent); }
+.mermaid-modal-body { position: relative; max-width: 100%; max-height: 100%; padding: 48px 20px 20px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-lg); overflow: auto; }
+.mermaid-modal-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 5px; }
+.mermaid-modal-svg { transform-origin: center; transition: transform var(--t-fast) var(--ease-soft); }
+.mermaid-modal-svg svg { display: block; max-width: min(86vw, 1200px); max-height: 78vh; height: auto; }
+
 /* 代码块语法高亮：浅色与深色各一套，从设计稿色板与 Hob 界面变量衍生 */
 .hljs { color: var(--text); }
 .hljs-comment,

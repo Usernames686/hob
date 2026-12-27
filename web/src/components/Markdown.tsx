@@ -1,5 +1,5 @@
 import { t } from "../../../shared/i18n.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { copyText } from "../clipboard.ts";
 import { iconSvg } from "../icons.tsx";
 import { hasCode, hasMath, isHighlightLoaded, isMathLoaded, loadHighlight, loadMath, renderInlineMarkdown, renderMarkdown } from "../markdown.ts";
@@ -7,6 +7,9 @@ import { getKnowledgeEntry, openFilePreview, setNotice } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { parseKnowledgeLink } from "../../../shared/knowledge.ts";
 import { knowledgeFind } from "../knowledge-highlight.ts";
+import { MermaidBlock } from "./MermaidBlock.tsx";
+export { splitMermaidBlocks, type MarkdownPart } from "../mermaid-markdown.ts";
+import { splitMermaidBlocks } from "../mermaid-markdown.ts";
 
 export async function openKnowledgeCitation(entryId: string, chunk?: number) {
   try {
@@ -20,22 +23,27 @@ export async function openKnowledgeCitation(entryId: string, chunk?: number) {
 export function Markdown({ text, className, inline, streaming, mentions, onMathRendered, onCodeHighlighted }: { text: string; className?: string; inline?: boolean; streaming?: boolean; mentions?: string[]; onMathRendered?: () => void; onCodeHighlighted?: () => void }) {
   const [mathVersion, refresh] = useState(0);
   const [codeVersion, refreshCode] = useState(0);
+  const parts = useMemo(() => inline ? [{ kind: "markdown" as const, text }] : splitMermaidBlocks(text, streaming), [text, inline, streaming]);
+  const normalText = useMemo(() => parts.filter((part) => part.kind === "markdown").map((part) => part.text).join("\n"), [parts]);
   const mathLoaded = isMathLoaded();
   const highlightLoaded = isHighlightLoaded();
   useEffect(() => {
     let active = true;
-    if (!mathLoaded && hasMath(text)) void loadMath().then(() => { if (active) refresh((n) => n + 1); }).catch(() => {});
-    if (!inline && !highlightLoaded && hasCode(text)) {
+    if (!mathLoaded && hasMath(normalText)) void loadMath().then(() => { if (active) refresh((n) => n + 1); }).catch(() => {});
+    if (!inline && !highlightLoaded && hasCode(normalText)) {
       void loadHighlight().then(() => { if (active) refreshCode((n) => n + 1); }).catch(() => {});
     }
     return () => { active = false; };
-  }, [text, inline, mathLoaded, highlightLoaded]);
+  }, [normalText, inline, mathLoaded, highlightLoaded]);
   useEffect(() => { if (mathVersion) onMathRendered?.(); }, [mathVersion, onMathRendered]);
   useEffect(() => { if (codeVersion) onCodeHighlighted?.(); }, [codeVersion, onCodeHighlighted]);
   // 整个界面跟着一份状态重画（回首页、任务进度推送），正文没变就不再解析一遍，长任务、长对话才不卡
   const mentionKey = mentions?.join("\n");
-  const html = useMemo(() => (inline ? renderInlineMarkdown(text) : renderMarkdown(text, mentions)), [text, inline, mentionKey, mathLoaded, highlightLoaded, mathVersion, codeVersion]);
-  return <div className={className} onClick={(event) => {
+  const rendered = useMemo(() => parts.map((part) => part.kind === "mermaid" ? part : { ...part, html: inline ? renderInlineMarkdown(part.text) : renderMarkdown(part.text, mentions) }), [parts, inline, mentionKey, mathLoaded, highlightLoaded, mathVersion, codeVersion]);
+  const singleHtml = rendered.length === 1 && rendered[0]!.kind === "markdown"
+    ? rendered[0]!.html + (streaming ? '<span class="cur"></span>' : "")
+    : undefined;
+  const onClick = (event: MouseEvent<HTMLDivElement>) => {
     const link = (event.target as Element).closest<HTMLAnchorElement>("a.knowledge-citation");
     const citation = link && parseKnowledgeLink(link.getAttribute("href") ?? "");
     if (citation) {
@@ -63,5 +71,11 @@ export function Markdown({ text, className, inline, streaming, mentions, onMathR
       button.setAttribute("aria-label", t("已复制"));
       window.setTimeout(() => { button.classList.remove("copied"); button.innerHTML = iconSvg("copy", 15); button.setAttribute("aria-label", t("复制代码")); }, 1500);
     });
-  }} dangerouslySetInnerHTML={{ __html: html + (streaming ? '<span class="cur"></span>' : "") }} />;
+  };
+  if (singleHtml !== undefined) return <div className={className} onClick={onClick} dangerouslySetInnerHTML={{ __html: singleHtml }} />;
+  return <div className={className} onClick={onClick}>
+    {rendered.map((part, index) => part.kind === "mermaid"
+      ? <MermaidBlock key={`mermaid-${index}`} source={part.source} closed={part.closed} />
+      : <div key={`markdown-${index}`} className="markdown-segment" dangerouslySetInnerHTML={{ __html: part.html + (streaming && index === rendered.length - 1 ? '<span class="cur"></span>' : "") }} />)}
+  </div>;
 }

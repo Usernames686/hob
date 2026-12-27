@@ -88,6 +88,7 @@ import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
 import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type PanelPage } from "./panel-stack.ts";
+import { preloadMermaid } from "./mermaid.ts";
 export type { FilePreviewState, PanelPage } from "./panel-stack.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -1320,6 +1321,16 @@ let sessionGeneration = 0;
 let bootstrapGeneration = 0;
 let bootstrapRetry: ReturnType<typeof setTimeout> | null = null;
 let groupRetry: ReturnType<typeof setTimeout> | null = null;
+let mermaidPreloadScheduled = false;
+
+function scheduleMermaidPreload() {
+  if (mermaidPreloadScheduled || MOCK || import.meta.env.MODE === "test" || typeof window === "undefined") return;
+  mermaidPreloadScheduled = true;
+  const load = () => preloadMermaid();
+  const idle = (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+  if (idle) idle(load, { timeout: 2000 });
+  else window.setTimeout(load, 1000);
+}
 
 function cancelBootstrapRetries() {
   if (bootstrapRetry !== null) clearTimeout(bootstrapRetry);
@@ -1557,6 +1568,7 @@ async function loadBootstrap(reconnect = false) {
       void saveSettings({ general: { locale: state.locale } }).then((saved) => { if (saved && generation === bootstrapGeneration) void loadBootstrap(true); });
     }
     applyLook(boot.settings.settings.general.theme, state.palette);
+    scheduleMermaidPreload();
     localStorage.setItem(THEME_KEY, boot.settings.settings.general.theme);
     if (!stopEvents) connectEvents(false);
     void loadStars();
