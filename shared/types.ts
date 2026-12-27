@@ -381,6 +381,9 @@ export interface ModelPick {
   thinking: ThinkingLevel;
 }
 
+export type CompactionMode = "smart" | "basic";
+export type BackgroundModelCategory = "assist" | "upkeep";
+
 export interface ModelScores { smart: number; cost: number; speed: number }
 
 /** 设置 → 模型：名单里的一项。 */
@@ -399,10 +402,18 @@ export interface ModelSettings {
   work: ModelPick; // 任务执行（分派任务不指定就用它）
   /** 推荐提问模型：undefined 跟随对话模型，null 关闭 */
   suggest?: ModelPick | null;
+  /** 上下文整理方式，缺省为智能整理。 */
+  compactionMode?: CompactionMode;
+  /** 后台辅助模型，未设置的类别跟随默认模型。 */
+  background?: Partial<Record<BackgroundModelCategory, ModelPick>>;
   thinkingChoice?: "auto" | "fixed"; // 缺省 auto：助手按任务选择；fixed：使用模型默认档
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */
   thinking?: Record<string, ThinkingLevelMapSetting>;
 }
+
+export type ModelSettingsPatch = Omit<Partial<ModelSettings>, "background"> & {
+  background?: Partial<Record<BackgroundModelCategory, ModelPick | null>> | null;
+};
 
 /** 设置 → 生图：关闭 / OpenAI 兼容接口。 */
 export type ImageSettings = { source: "off" } | { source: "openai"; baseUrl: string; model: string; size?: string };
@@ -1447,7 +1458,7 @@ export interface SettingsFile {
 /** PUT /api/settings：按节合并，没给的项保持原样。 */
 export interface SettingsPatch {
   general?: Omit<Partial<GeneralSettings>, "aboutYou"> & { aboutYou?: Partial<GeneralSettings["aboutYou"]> };
-  models?: Partial<ModelSettings>;
+  models?: ModelSettingsPatch;
   skills?: { disabled: string[] };
   work?: Partial<WorkSettings>;
   push?: Partial<PushSettings>;

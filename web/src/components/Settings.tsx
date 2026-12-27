@@ -15,6 +15,7 @@ import type {
   MemoryProvider,
   ModelInfo,
   ModelsView,
+  ModelSettingsPatch,
   ProviderSettings,
   ProviderView,
   ProvidersView,
@@ -458,7 +459,7 @@ function useModelSettings() {
   const s = useApp();
   const models = s.settings.settings.models;
   const feedback = useSaveFeedback();
-  const save = (patch: Partial<typeof models>) => void feedback.save({ models: patch });
+  const save = (patch: ModelSettingsPatch) => void feedback.save({ models: patch });
   const setRoster = (roster: RosterEntry[]) => save({ roster });
   const update = (ref: string, patch: Partial<RosterEntry>) =>
     void feedback.save((current) => ({ models: { roster: current.models.roster.map((entry) => entry.ref === ref ? { ...entry, ...patch } : entry) } }));
@@ -540,6 +541,24 @@ function DefaultModelsTab({
     { value: suggestOff, text: currentLocale() === "en" ? t("推荐提问关闭") : t("关闭") },
     ...pickOptions(models.suggest?.ref ?? ""),
   ];
+  const backgroundRow = (category: "assist" | "upkeep", label: string, pickLabel: string, followLabel: string) => {
+    const current = models.background?.[category];
+    const ref = current?.ref ?? "";
+    return (
+      <div className="mline">
+        <span className="k">{label}</span>
+        <span className="vals">
+          <ValuePick
+            value={ref}
+            label={pickLabel}
+            options={[{ value: "", text: followLabel }, ...pickOptions(ref)]}
+            onChange={(nextRef) => save({ background: { ...(models.background ?? {}), [category]: nextRef ? { ref: nextRef, thinking: fitThinking(byRef.get(nextRef), current?.thinking ?? "off") } : null } })}
+          />
+          {current ? <ThinkingPicker value={fitThinking(byRef.get(ref), current.thinking)} model={byRef.get(ref)} onChange={(thinking) => save({ background: { ...(models.background ?? {}), [category]: { ...current, thinking } } })} /> : null}
+        </span>
+      </div>
+    );
+  };
 
   const unavailableEntries = models.roster.filter((entry) => !byRef.has(entry.ref) && roles(entry.ref).length === 0);
   const q = query.trim().toLowerCase();
@@ -590,6 +609,17 @@ function DefaultModelsTab({
           </div>
         </div>
         <div className="note">{t("未指定模型的任务会使用默认任务模型。推荐提问会显示在输入框上方。")}</div>
+        <div className="lbl">{t("后台模型")}</div>
+        <div className="group-card settings-card">
+          {backgroundRow("assist", t("辅助模型"), t("辅助模型"), t("跟随对话模型"))}
+          {backgroundRow("upkeep", t("整理模型"), t("整理模型"), t("跟随当前模型"))}
+        </div>
+        <div className="note">{t("辅助模型用于推荐提问与起名，整理模型用于对话压缩与技能沉淀。")}</div>
+        <div className="mline">
+          <span className="k">{t("上下文整理")}</span>
+          <span className="vals"><Seg items={[{ key: "smart", label: t("智能（推荐）") }, { key: "basic", label: t("基础") }]} value={models.compactionMode ?? "smart"} disabled={feedback.busy} onChange={(compactionMode) => save({ compactionMode })} /></span>
+        </div>
+        <div className="note">{t("智能模式会优先精简较早的长工具输出，保留原始记录。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
         <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} disabled={feedback.busy} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("助手可根据任务难度调整思考强度，也可始终使用默认档。")}</div>

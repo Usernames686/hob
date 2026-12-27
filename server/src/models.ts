@@ -4,6 +4,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import type {
   Assistant,
   AssistantTopic,
+  BackgroundModelCategory,
   Group,
   GroupMemberModel,
   InheritedGroupModel,
@@ -66,6 +67,18 @@ export function thinkingLevelsOf(model: ModelInfo | undefined): ThinkingLevel[] 
 export function fitThinking(levels: ThinkingLevel[], wants: ThinkingLevel): ThinkingLevel {
   const rank = THINKING_LEVELS.indexOf(wants);
   return [...levels].reverse().find((level) => THINKING_LEVELS.indexOf(level) <= rank) ?? "off";
+}
+
+/** Resolve a model used by a background task, falling back when it is unset or unavailable. */
+export function resolveBackgroundModel(
+  category: BackgroundModelCategory,
+  settings: ModelSettings,
+  catalog: ModelCatalog,
+  fallback: ModelPick,
+): ModelPick {
+  const configured = settings.background?.[category] ?? (category === "assist" && settings.suggest && settings.suggest !== null ? settings.suggest : undefined);
+  const info = configured ? catalog.find(configured.ref) : undefined;
+  return info ? { ref: configured!.ref, thinking: fitThinking(info.thinkingLevels, configured!.thinking) } : fallback;
 }
 
 /** 这一轮（对话或任务）的思考档：设置里的档这个模型没有，就往下取最近的一档。 */
@@ -378,14 +391,15 @@ export function followUpPick(settings: ModelSettings, assistant: Assistant, cata
 
 /** 推荐提问和群选人共用轻量模型，未指定时使用该会话的模型。 */
 export function lightweightPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
-  let pick: ModelPick;
+  let fallback: ModelPick;
   try {
-    pick = settings.suggest ?? conversationPick(settings, assistant);
+    fallback = conversationPick(settings, assistant);
   } catch (error) {
     if (error instanceof NoModelError) return undefined;
     throw error;
   }
-  return pick.ref && catalog.find(pick.ref) ? { ref: pick.ref, thinking: "off" } : undefined;
+  const pick = resolveBackgroundModel("assist", settings, catalog, { ref: fallback.ref, thinking: "off" });
+  return pick.ref && catalog.find(pick.ref) ? pick : undefined;
 }
 
 export interface JobModelInput {
@@ -493,6 +507,7 @@ export async function checkModelsPatch(
   const next = patch.models;
   if (!next) return;
   await catalog.get();
+  if (next.compactionMode !== undefined && next.compactionMode !== "smart" && next.compactionMode !== "basic") throw new Error("上下文整理模式无效：可选值为 smart 或 basic。");
   const currentRefs = new Set(current.roster.map((entry) => entry.ref));
   if (next.roster) {
     const seen = new Set<string>();
@@ -529,6 +544,15 @@ export async function checkModelsPatch(
       if (!catalog.find(next.suggest.ref)) throw new Error(`推荐提问模型 ${next.suggest.ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
     }
     checkThinking(next.suggest.thinking);
+  }
+  const background = next.background as Partial<Record<BackgroundModelCategory, ModelPick | null>> | null | undefined;
+  if (background === null) return;
+  for (const [category, pick] of Object.entries(background ?? {}) as Array<[BackgroundModelCategory, ModelPick | null]>) {
+    if (pick === null) continue;
+    if (!pick || typeof pick.ref !== "string" || !pick.ref.trim()) throw new Error(`${category === "assist" ? "辅助" : "整理"}模型无效。`);
+    if (!rosterRefs.has(pick.ref)) throw new Error(`${category === "assist" ? "辅助" : "整理"}模型 ${pick.ref} 不在模型列表中。`);
+    if (!catalog.find(pick.ref)) throw new Error(`${pick.ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+    checkThinking(pick.thinking);
   }
 }
 

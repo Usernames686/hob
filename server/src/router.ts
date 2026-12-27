@@ -33,7 +33,7 @@ import type {
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
-import { conversationPick, assistantForPlace, defaultWorkRef, followUpPick, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
+import { conversationPick, assistantForPlace, defaultWorkRef, followUpPick, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, resolveBackgroundModel, NO_MODEL_NOTE, NoModelError } from "./models.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -64,6 +64,7 @@ import { readSessionTail } from "./session-tail.ts";
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
+const IDLE_COMPACTION_FAILURE_COOLDOWN_MS = 30 * 60 * 1000;
 /**
  * 重启后自动接着做的用户消息时间窗（1 小时）：
  * 足够覆盖升级/部署/崩溃重启期间用户刚交代的长活，又避免把几小时或几天前已搁置的会话意外拉起。
@@ -230,6 +231,8 @@ interface RouterState {
   compactionPromise?: Promise<void>;
   /** 最近一次成功整理对应的回合结束时间；真实会话重启后由 compaction 条目判断 */
   compactedTurnAt?: number;
+  /** 闲置整理失败后的短暂冷却，避免定时器反复调用同一模型。 */
+  compactionCooldownUntil?: number;
   stallTimer?: NodeJS.Timeout;
   /** 这一轮已经被叫停（没响应，或用户按了停止）：之后的报错不再写「没能回复」 */
   stalled: boolean;
@@ -686,6 +689,7 @@ export class RouterManager {
   private suggestionEpoch = new Map<string, number>();
   /** 不在内存里的会话：上次查过的会话文件修改时间，文件没变就不再打开 */
   private idleChecked = new Map<string, number>();
+  private idleCompactionCooldown = new Map<string, number>();
   private disposed = false;
   /** 启动后正在排队的自动续跑会话（键 → 任务令牌，供 isBusy / waitIdle / cancelPendingResume 使用）。 */
   private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean }>();
@@ -895,6 +899,8 @@ export class RouterManager {
     const place = state.place;
     const effectiveAssistant = assistantForPlace(this.store, assistant, place, this.runtime.models, this.runtime.settings.settings.models);
     const pick = conversationPick(this.runtime.settings.settings.models, effectiveAssistant);
+    const modelSettings = this.runtime.settings.settings.models;
+    const upkeepModel = resolveBackgroundModel("upkeep", modelSettings, this.runtime.models, pick);
     state.knowledgeNames = (await boundKnowledge(this.runtime, assistant.id)).map((collection) => collection.name);
     const desktop = this.runtime.desktop.view();
     const desktopEnabled = desktop.enabled && !!desktop.url && desktop.tokenConfigured;
@@ -965,6 +971,8 @@ export class RouterManager {
       },
       model: pick.ref,
       thinking: thinkingForPick(pick, this.runtime.models),
+      compactionMode: modelSettings.compactionMode ?? "smart",
+      upkeepModel,
       memory: this.runtime.settings.memory().provider,
       systemPrompt: () => {
         const { timezone, aboutYou, locale } = this.runtime.settings.settings.general;
@@ -1523,6 +1531,7 @@ export class RouterManager {
   }
 
   private canCompactIdle(state: RouterState, now: number): boolean {
+    if (now < (state.compactionCooldownUntil ?? this.idleCompactionCooldown.get(state.key) ?? 0)) return false;
     if (!state.session || state.running > 0 || state.session.isStreaming || state.session.isCompacting || state.compactionPromise) return false;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
     if (endedAt === undefined || now - endedAt < IDLE_COMPACTION_IDLE_MS || state.compactedTurnAt === endedAt || this.hasIdleWork(state) || this.alreadyCompactedAfterLastTurn(state)) return false;
@@ -1538,7 +1547,11 @@ export class RouterManager {
       try {
         await session.compact();
         if (endedAt !== undefined) state.compactedTurnAt = endedAt;
+        this.idleCompactionCooldown.delete(state.key);
       } catch (error) {
+        const until = now + IDLE_COMPACTION_FAILURE_COOLDOWN_MS;
+        state.compactionCooldownUntil = until;
+        this.idleCompactionCooldown.set(state.key, until);
         console.error(`闲置会话整理失败：${state.key}`, error);
       }
     })();
@@ -1567,6 +1580,7 @@ export class RouterManager {
     ];
     for (const { assistantId, place } of sessions) {
       const key = sessionKey(assistantId, place);
+      if (now < (this.idleCompactionCooldown.get(key) ?? 0)) continue;
       const state = this.routers.get(key);
       if (state?.session) {
         await this.compactIfIdle(state, now);
@@ -1585,6 +1599,7 @@ export class RouterManager {
       }
       this.idleChecked.set(key, changedAt);
       await this.ensure(assistantId, place).catch((error) => console.error(`闲置会话检查失败：${key}`, error));
+      if (this.idleCompactionCooldown.has(key)) this.idleChecked.delete(key);
     }
   }
 
@@ -2695,7 +2710,7 @@ export class RouterManager {
       const turns = place?.groupId
         ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker)
         : routerHistory(this.entries(assistantId, place));
-      const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns);
+      const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns, pick.thinking);
       if ((this.suggestionEpoch.get(key) ?? 0) !== epoch || !suggestions.length) return;
       const state = this.routers.get(sessionKey(assistantId, place));
       if (state && (state.running > 0 || state.session?.isStreaming || this.hasIdleWork(state))) return;

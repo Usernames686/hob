@@ -61,7 +61,7 @@ function searchSettings(query: string, info: ReturnType<typeof sectionInfo>): En
   add("work", "stall", t("无响应判定时间"), t("超时"), "timeout");
   add("work", "history", t("任务记录"), t("查看全部任务"), "history");
   entries.push({ section: "models", label: t("默认模型与分派"), hint: info.providers.label, icon: "layers",
-    aliases: [t("对话模型"), t("任务模型"), t("思考强度"), "models", "defaults", "thinking"] });
+    aliases: [t("对话模型"), t("任务模型"), t("思考强度"), t("后台模型"), t("辅助模型"), t("整理模型"), t("上下文整理"), "models", "defaults", "thinking", "compaction"] });
 
   const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, "");
   const key = normalize(query);

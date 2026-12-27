@@ -2,6 +2,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
+  BackgroundModelCategory,
+  CompactionMode,
   MemoryConfig,
   MemoryProvider,
   ModelPick,
@@ -81,6 +83,7 @@ export function seedModels(legacy?: LegacyModels): ModelSettings {
       ref: work,
       thinking: isThinkingLevel(legacy?.workThinking) ? legacy!.workThinking! : DEFAULT_WORK_THINKING,
     },
+    compactionMode: "smart",
   };
 }
 
@@ -92,7 +95,7 @@ export function defaultSettings(timezone = systemTimezone(), models: ModelSettin
   return {
     general: { theme: "system", timezone, showPage: true, avatarBackground: true, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" } },
     providers: [],
-    models,
+    models: { ...models, compactionMode: models.compactionMode ?? "smart" },
     image: { source: "off" },
     search: defaultSearch(),
     desktop: { url: "", enabled: false },
@@ -171,12 +174,27 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
   const suggest = rawSuggest === null
     ? null
     : suggestRef ? pick(rawSuggest, base.conversation) : rawSuggest === undefined ? base.suggest : undefined;
+  const rawBackground = input.background as Partial<Record<BackgroundModelCategory, unknown>> | null | undefined;
+  const background: Partial<Record<BackgroundModelCategory, ModelPick>> = rawBackground === null ? {} : { ...(base.background ?? {}) };
+  if (rawBackground && typeof rawBackground === "object" && !Array.isArray(rawBackground)) {
+    for (const category of ["assist", "upkeep"] as const) {
+      const value = rawBackground[category];
+      if (value === null) delete background[category];
+      else if (value && typeof value === "object") {
+        const ref = typeof (value as Partial<ModelPick>).ref === "string" ? (value as Partial<ModelPick>).ref!.trim() : "";
+        if (ref) background[category] = pick(value, base.conversation);
+      }
+    }
+  }
+  const compactionMode: CompactionMode = input.compactionMode === "basic" ? "basic" : input.compactionMode === "smart" ? "smart" : base.compactionMode ?? "smart";
   const thinking = input.thinking === undefined ? undefined : normalizeThinking(input.thinking);
   return {
     roster,
     conversation: pick(input.conversation, base.conversation),
     work: pick(input.work, base.work),
     ...(suggest !== undefined ? { suggest } : {}),
+    compactionMode,
+    ...(Object.keys(background).length ? { background } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
     ...(thinking ? { thinking } : {}),
   };
@@ -406,6 +424,10 @@ export class SettingsStore {
           conversation: models.conversation ?? current.models.conversation,
           work: models.work ?? current.models.work,
           ...(models.suggest !== undefined ? { suggest: models.suggest } : current.models.suggest !== undefined ? { suggest: current.models.suggest } : {}),
+          compactionMode: models.compactionMode ?? current.models.compactionMode,
+          ...(models.background !== undefined
+            ? { background: models.background === null ? null : { ...(current.models.background ?? {}), ...(models.background as Record<string, unknown>) } }
+            : current.models.background !== undefined ? { background: current.models.background } : {}),
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
         },

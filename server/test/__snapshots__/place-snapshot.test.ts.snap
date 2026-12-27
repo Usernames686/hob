@@ -107,6 +107,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "read_artifact",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "groupOwner": {
@@ -232,6 +233,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "open_topic",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "singleHob": {
@@ -363,6 +365,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "message_group",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "singleOps": {
@@ -497,6 +500,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "report_back",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "topicMember": {
@@ -608,6 +612,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "read_artifact",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "topicOwner": {
@@ -733,6 +738,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       "report_back",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
 }

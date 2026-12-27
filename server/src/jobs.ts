@@ -33,7 +33,7 @@ import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { archiveAssistantsDir, assistantJobsDir, engineDir } from "./config.ts";
-import { jobModel, assistantForPlace } from "./models.ts";
+import { jobModel, assistantForPlace, resolveBackgroundModel } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
@@ -635,6 +635,9 @@ export class JobManager {
     const knowledge = await boundKnowledge(this.runtime, job.assistantId);
     const ownDir = this.store.workDir(job.id, job.assistantId);
     const workerCwd = job.cwd ?? ownDir;
+    const settingsModels = this.runtime.settings.settings.models;
+    const sessionPick = { ref: job.model ?? settingsModels.work.ref, thinking: job.thinking ?? settingsModels.work.thinking };
+    const upkeepModel = resolveBackgroundModel("upkeep", settingsModels, this.runtime.models, sessionPick);
     const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
     const customTools = [
       registerReportTool(this.runtime, job.id, sediment),
@@ -693,6 +696,8 @@ export class JobManager {
       writeGuard: { home: this.runtime.home, roots: () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])] },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
       thinking: job.thinking ?? this.runtime.settings.settings.models.work.thinking,
+      compactionMode: settingsModels.compactionMode ?? "smart",
+      upkeepModel,
       memory: this.runtime.settings.memory().provider,
       skills: loadedVisibleSkills(taskSkillInfo),
       disabledSkills: this.runtime.settings.settings.skills?.disabled,

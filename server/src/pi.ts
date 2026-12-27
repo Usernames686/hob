@@ -17,7 +17,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { t } from "../../shared/i18n.ts";
-import type { MemoryProvider } from "../../shared/types.ts";
+import type { CompactionMode, MemoryProvider, ModelPick } from "../../shared/types.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { MEMORY_TOOL_PATTERNS } from "./memory.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
@@ -26,6 +26,7 @@ import { protectedFileTools } from "./write-protection.ts";
 import { checkDangerousBashCommand } from "./bash-guard.ts";
 import { prepareToolArguments, createRepeatFailureBreaker } from "./tool-args.ts";
 import { reasoningFallback } from "./reasoning-fallback.ts";
+import { compactionSettingsForWindow, createCompactionExtension } from "./compaction.ts";
 
 export interface PiHostOptions {
   /** Hob 自己的引擎目录（凭据、资源、记忆），通常在 HOB_HOME/engine */
@@ -45,6 +46,8 @@ export interface OpenSessionOptions {
   cwd: string;
   model: string;
   thinking: ThinkingLevel;
+  compactionMode?: CompactionMode;
+  upkeepModel?: ModelPick;
   systemPrompt: () => string;
   tools: string[];
   customTools: ToolDefinition<any, any>[];
@@ -455,6 +458,7 @@ export class PiHost {
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact)] : []),
+        createCompactionExtension({ mode: options.compactionMode ?? "smart", ...(options.upkeepModel ? { upkeepModel: options.upkeepModel } : {}) }),
         repeatFailureExtension(),
       ],
       extensionsOverride: (result) => filterMemoryExtensions(result, provider),
@@ -491,7 +495,7 @@ export class PiHost {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
     const manager = SessionManager.open(options.file, dirname(options.file), options.cwd);
-    const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
+    const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: compactionSettingsForWindow(model.contextWindow), retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
     const memoryTools = MEMORY_TOOL_PATTERNS[options.memory ?? "off"];
     const customTools = toolFailureText([
@@ -529,7 +533,7 @@ export class PiHost {
       resourceLoader,
       sessionManager: manager,
       settingsManager,
-      tools: [...options.tools, ...memoryTools],
+      tools: [...options.tools, ...memoryTools, ...(options.tools.length && options.compactionMode !== "basic" ? ["read_tool_output"] : [])],
       customTools,
     });
     const agentState = session.agent.state;

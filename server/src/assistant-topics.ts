@@ -244,7 +244,7 @@ export class AssistantTopicManager {
         messages: [{ role: "user", content: text.slice(0, 1000), timestamp: Date.now() }],
       },
       {
-        reasoning: "off",
+        reasoning: pick.thinking,
         maxTokens: 64,
         signal: AbortSignal.timeout(15_000),
         disableContinuation: true,
