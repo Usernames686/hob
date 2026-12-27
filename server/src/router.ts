@@ -59,6 +59,7 @@ import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
 import { keepSessionEntries, preserveReplySequence, readSessionFile, replySequence, writeRewindFiles } from "./rewind.ts";
 import { artifactsBlockText } from "./group-artifacts.ts";
+import { readSessionTail } from "./session-tail.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
@@ -529,6 +530,14 @@ function errorEcho(message: { stopReason?: string; errorMessage?: string; conten
 
 function messageText(content: unknown): string {
   return textOfContent(content).trim();
+}
+
+export function emptyLengthReplyError(message: { stopReason?: string; content: unknown }): string | undefined {
+  if (message.stopReason !== "length" || messageText(message.content)) return undefined;
+  if (Array.isArray(message.content) && message.content.some((block) => block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall")) {
+    return undefined;
+  }
+  return t("回复达到长度上限，未输出正文");
 }
 
 /**
@@ -1104,9 +1113,10 @@ export class RouterManager {
         const assistant = this.store.assistant(state.assistantId);
         void this.note(state, "info", t("{assistant} 无响应，已停止，可重新发送", { assistant: assistant?.name ?? state.assistantId }));
       }
-      state.turnError = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage)
+      const emptyLength = emptyLengthReplyError(message);
+      state.turnError = emptyLength ?? (message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage)
         ? message.errorMessage ?? "模型服务出错"
-        : undefined;
+        : undefined);
     }
     // 整轮结束（包括重试）：模型一直没答成就明说一句，用户和下一轮都看得到；
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
@@ -1565,6 +1575,14 @@ export class RouterManager {
       const file = this.sessionFile(assistantId, place);
       const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
       if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
+      const tail = readSessionTail(file);
+      if (tail.lastAssistantAt !== undefined && (
+        now - tail.lastAssistantAt < IDLE_COMPACTION_IDLE_MS
+        || (tail.lastCompactionAt !== undefined && tail.lastCompactionAt >= tail.lastAssistantAt)
+      )) {
+        this.idleChecked.set(key, changedAt);
+        continue;
+      }
       this.idleChecked.set(key, changedAt);
       await this.ensure(assistantId, place).catch((error) => console.error(`闲置会话检查失败：${key}`, error));
     }

@@ -9,6 +9,8 @@ const ATTACHMENT_COUNT = 20;
 const SKILL_TEXT_LIMIT = 20000;
 const DESCRIPTION_LIMIT = 120;
 const TOP_LEVEL = new Set(["SKILL.md", "scripts", "references", ".history"]);
+const OS_JUNK = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+const isJunk = (name: string) => OS_JUNK.has(name) || name.startsWith("._");
 
 function links(dir: string, prefix = ""): string[] {
   const found: string[] = [];
@@ -23,6 +25,7 @@ function links(dir: string, prefix = ""): string[] {
 function attachments(dir: string, prefix: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (isJunk(entry.name)) return [];
     const rel = `${prefix}/${entry.name}`;
     return entry.isDirectory() ? attachments(join(dir, entry.name), rel) : entry.isFile() ? [rel] : [];
   });
@@ -49,7 +52,7 @@ export function inspectSkill(skillsDir: string, name: string, options: { existin
   const length = [...(head.description ?? "")].length;
   if (!options.existing && head.description && length > DESCRIPTION_LIMIT) reasons.push(`「${name}」的 description 超过 ${DESCRIPTION_LIMIT} 字（现在 ${length} 字）`);
   if ([...text].length > SKILL_TEXT_LIMIT) reasons.push(`「${name}」的 SKILL.md 超过 ${SKILL_TEXT_LIMIT} 字`);
-  if (!options.existing) for (const entry of readdirSync(root)) if (!TOP_LEVEL.has(entry)) reasons.push(`「${name}」里的 ${entry} 放错了地方：脚本放 scripts/，参考资料放 references/`);
+  if (!options.existing) for (const entry of readdirSync(root)) if (!TOP_LEVEL.has(entry) && !isJunk(entry)) reasons.push(`「${name}」里的 ${entry} 放错了地方：脚本放 scripts/，参考资料放 references/`);
   const files = [...attachments(join(root, "scripts"), "scripts"), ...attachments(join(root, "references"), "references")];
   if (!options.existing && files.length > ATTACHMENT_COUNT) reasons.push(`「${name}」的附件超过 ${ATTACHMENT_COUNT} 个`);
   for (const path of files) if (statSync(join(root, path)).size > ATTACHMENT_LIMIT) reasons.push(`「${name}」的 ${path} 超过 200 KB`);

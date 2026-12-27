@@ -9,6 +9,7 @@ import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportV
 import { assistantSkillsDir, groupSkillsDir, isSkillName, skillHead, skillIndex, listSkills, saveAssistantSkillsIndex } from "./assistant-skills.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Group } from "../../shared/types.ts";
+import { listSubdirNames } from "./fs-scan.ts";
 
 /** 通用技能目录：所有助手都能用，Hob 管得着的那一档（能改、能删、有版本）。 */
 export function generalSkillsDir(home: string): string {
@@ -26,25 +27,25 @@ export function syncGeneralIndex(dir: string): void {
   if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return;
   const index = skillIndex(root);
   let changed = false;
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    if (index[entry.name]) continue;
-    let file = join(root, entry.name, "SKILL.md");
+  for (const name of listSubdirNames(root)) {
+    if (name.startsWith(".")) continue;
+    if (index[name]) continue;
+    let file = join(root, name, "SKILL.md");
     if (!existsSync(file)) continue;
     let head;
     try { head = skillHead(readFileSync(file, "utf8")); }
-    catch (error) { console.error(`跳过读不了的技能「${entry.name}」：`, error); continue; }
+    catch (error) { console.error(`跳过读不了的技能「${name}」：`, error); continue; }
     if (!head.description) continue;
-    const name = head.name ?? entry.name;
-    if (!isSkillName(name)) { console.error(`技能名不能当目录名，跳过：${entry.name}（name: ${name}）`); continue; }
-    if (name !== entry.name) {
-      const target = join(root, name);
-      if (existsSync(target)) { console.error(`技能「${entry.name}」的 name 是 ${name}，但已经有同名目录了，跳过`); continue; }
-      renameSync(join(root, entry.name), target);
+    const skillName = head.name ?? name;
+    if (!isSkillName(skillName)) { console.error(`技能名不能当目录名，跳过：${name}（name: ${skillName}）`); continue; }
+    if (skillName !== name) {
+      const target = join(root, skillName);
+      if (existsSync(target)) { console.error(`技能「${name}」的 name 是 ${skillName}，但已经有同名目录了，跳过`); continue; }
+      renameSync(join(root, name), target);
       file = join(target, "SKILL.md");
     }
     const at = statSync(file).mtime.toISOString();
-    index[name] = { title: head.title ?? name, version: 1, createdAt: at, updatedAt: at, uses: 0, enabled: true };
+    index[skillName] = { title: head.title ?? skillName, version: 1, createdAt: at, updatedAt: at, uses: 0, enabled: true };
     changed = true;
   }
   if (changed) saveAssistantSkillsIndex(root, index);
@@ -89,11 +90,11 @@ function builtinSkills(): VisibleSkill[] {
 function readOnly(root: string, source: "lore" | "local"): VisibleSkill[] {
   if (!existsSync(root)) return [];
   const skills: VisibleSkill[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!isSkillName(entry.name)) continue;
-    const file = join(root, entry.name, "SKILL.md");
+  for (const name of listSubdirNames(root)) {
+    if (!isSkillName(name)) continue;
+    const file = join(root, name, "SKILL.md");
     if (!existsSync(file)) continue;
-    for (const skill of loadSkillsFromDir({ dir: join(root, entry.name), source }).skills) {
+    for (const skill of loadSkillsFromDir({ dir: join(root, name), source }).skills) {
       if (skill.filePath !== file) continue;
       let title: string | undefined;
       try { title = skillHead(readFileSync(file, "utf8")).title; } catch { title = undefined; }
@@ -180,9 +181,9 @@ function validId(id: string): boolean {
 function directSkills(root: string, source: string, confined = false): Skill[] {
   if (!existsSync(root)) return [];
   const result: Skill[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!validId(entry.name) || entry.name.startsWith(".")) continue;
-    const dir = join(root, entry.name);
+  for (const name of listSubdirNames(root)) {
+    if (!validId(name) || name.startsWith(".")) continue;
+    const dir = join(root, name);
     const file = join(dir, "SKILL.md");
     if (!existsSync(file)) continue;
     if (confined && (!contained(realpathSync(root), realpathSync(dir)) || !contained(realpathSync(dir), realpathSync(file)))) continue;
@@ -198,7 +199,7 @@ export function skillViews(home: string, disabled: string[], lorePaths: string[]
     id: skill.name, name: skill.name, title: skill.title, description: skill.description, source: "hob",
     content: readFileSync(skill.path, "utf8"), enabled: !disabled.includes(`hob:${skill.name}`), overridden: false,
     version: skill.version, updatedAt: skill.updatedAt, ...(skill.origin ? { origin: skill.origin } : {}), ...(skill.fromJobId ? { fromJobId: skill.fromJobId } : {}),
-    rollbackable: existsSync(join(dirname(skill.path), ".history")) && readdirSync(join(dirname(skill.path), ".history")).some((entry) => /^\d+$/.test(entry)),
+    rollbackable: listSubdirNames(join(dirname(skill.path), ".history")).some((entry) => /^\d+$/.test(entry)),
   }));
   const groups: [SkillSource, Skill[]][] = [
     ["lore", lorePaths.flatMap((root) => directSkills(root, "lore"))],
@@ -291,7 +292,7 @@ export function importSkills(home: string, source: SkillImportSource, ids: strin
           mkdirSync(snapshot, { recursive: true });
           for (const entry of readdirSync(target)) if (entry !== ".history") cpSync(join(target, entry), join(snapshot, entry), { recursive: true });
         }
-        const versions = readdirSync(history).filter((entry) => /^\d+$/.test(entry)).map(Number).sort((a, b) => b - a);
+        const versions = listSubdirNames(history).filter((entry) => /^\d+$/.test(entry)).map(Number).sort((a, b) => b - a);
         for (const old of versions.slice(5)) rmSync(join(history, String(old)), { recursive: true, force: true });
         // 先换到旁边的备份名下，再把新的换进去：换不进去就把旧的放回原样
         backup = join(destination, `.backup-${basename(stage)}`);

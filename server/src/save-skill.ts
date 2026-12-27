@@ -10,6 +10,7 @@ import { generalSkillsDir, skillDirOf, visibleSkills } from "./skills.ts";
 import { inspectSkill } from "./sediment.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { userReadsEnglish } from "./prompt.ts";
+import { listSubdirNames } from "./fs-scan.ts";
 
 interface SaveInput { name: string; from?: string; edits?: { file?: string; old: string; new: string }[]; general?: boolean; assistantId?: string }
 const inside = (root: string, path: string) => { const rel = relative(root, path); return !rel || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
@@ -83,7 +84,7 @@ export function saveSkillDirectory(runtime: HobRuntime, assistantId: string, gro
       mkdirSync(history, { recursive: true });
       const snapshot = join(history, String(old.version));
       if (!existsSync(snapshot)) cpSync(previous, snapshot, { recursive: true, filter: (path) => path !== oldHistory });
-      const versions = readdirSync(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
+      const versions = listSubdirNames(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
       for (const version of versions.slice(5)) rmSync(join(history, String(version)), { recursive: true, force: true });
       renameSync(previous, backup);
     }

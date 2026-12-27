@@ -131,6 +131,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "「{tool}」执行失败": "“{tool}” failed",
   "{assistant} 无响应，已停止，可重新发送": "{assistant} did not respond and was stopped. Send another message to retry.",
   "未能回复：模型调用失败（{error}）。可重新发送。": "No reply: the model call failed ({error}). Send again to retry.",
+  "回复达到长度上限，未输出正文": "the response hit the length limit with no visible text",
   "执行失败：{reason}": "Failed: {reason}",
   "调用模型失败（{error}）": "Model call failed ({error})",
   "发生错误：{error}": "Error: {error}",

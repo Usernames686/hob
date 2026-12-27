@@ -24,6 +24,8 @@ import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { protectedFileTools } from "./write-protection.ts";
 import { checkDangerousBashCommand } from "./bash-guard.ts";
+import { prepareToolArguments, createRepeatFailureBreaker } from "./tool-args.ts";
+import { reasoningFallback } from "./reasoning-fallback.ts";
 
 export interface PiHostOptions {
   /** Hob 自己的引擎目录（凭据、资源、记忆），通常在 HOB_HOME/engine */
@@ -268,6 +270,22 @@ function isTurnMetaTool(name: string): boolean {
   return TURN_META_TOOLS.has(name) || name.startsWith("memory_") || name.startsWith("lore_");
 }
 
+function repeatFailureExtension(): ExtensionFactory {
+  return (pi) => {
+    const breaker = createRepeatFailureBreaker();
+    pi.on("agent_start", async () => breaker.reset());
+    pi.on("tool_call", async (event) => {
+      const reason = breaker.before(event.toolName, event.input);
+      return reason ? { block: true, reason } : undefined;
+    });
+    pi.on("tool_result", async (event) => {
+      const reason = breaker.after(event.toolName, event.input, event.isError);
+      if (!reason) return undefined;
+      return { content: [...event.content, { type: "text" as const, text: `\n\n${reason}` }] };
+    });
+  };
+}
+
 function turnProgressFactExtension(
   config: NonNullable<OpenSessionOptions["turnProgressFact"]>,
 ): ExtensionFactory {
@@ -437,6 +455,7 @@ export class PiHost {
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact)] : []),
+        repeatFailureExtension(),
       ],
       extensionsOverride: (result) => filterMemoryExtensions(result, provider),
     });
@@ -479,7 +498,7 @@ export class PiHost {
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
       ...strictTools(options.customTools ?? []),
-    ]);
+    ]).map(prepareToolArguments);
     const engineParent = this.engineDir && dirname(this.engineDir);
     const home = options.writeGuard?.home ?? (basename(engineParent) === "system" ? dirname(engineParent) : engineParent);
     // The SDK applies the session's tool allowlist (including wildcard entries) after registration.
@@ -513,29 +532,36 @@ export class PiHost {
       tools: [...options.tools, ...memoryTools],
       customTools,
     });
-    if (options.stall) {
-      const stall = options.stall;
-      const agentState = session.agent.state;
-      const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools")!;
+    const agentState = session.agent.state;
+    const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools");
+    if (descriptor?.set) {
       Object.defineProperty(agentState, "tools", {
         ...descriptor,
         set(tools) {
-          descriptor.set!.call(agentState, limitToolCalls(tools, stall.milliseconds, stall.bashMaxMs ? { bashMaxMs: stall.bashMaxMs } : undefined));
+          const limited = options.stall
+            ? limitToolCalls(tools, options.stall.milliseconds, options.stall.bashMaxMs ? { bashMaxMs: options.stall.bashMaxMs } : undefined)
+            : tools;
+          descriptor.set!.call(agentState, limited.map(prepareToolArguments));
         },
       });
       agentState.tools = agentState.tools;
-      const originalStream = session.agent.streamFunction;
+    }
+    const originalStream = session.agent.streamFunction;
+    let stream = originalStream;
+    if (options.stall) {
+      const stall = options.stall;
       const retryStream = retryStalledModel(originalStream, stall.milliseconds, stall.onRetry);
-      session.agent.streamFunction = (model, context, request) => request?.sessionId === session.agent.sessionId
+      stream = (model, context, request) => request?.sessionId === session.agent.sessionId
         ? retryStream(model, context, request)
         : originalStream(model, context, request);
-      // 保留 SDK 对运行时鉴权的标记：压缩摘要不应预解析凭据再传回同一运行时。
-      // 1.5.2 的公开入口没有导出这个标记函数，只能使用固定版本的内部文件。
-      const sdkPackage = requireFromHere.resolve.paths("@earendil-works/pi-coding-agent")?.map(path => join(path, "@earendil-works/pi-coding-agent/package.json")).find(existsSync);
-      if (!sdkPackage) throw new Error("找不到引擎包。");
-      const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);
-      markRuntimeStreamFunction(session.agent.streamFunction, await this.runtime());
     }
+    session.agent.streamFunction = reasoningFallback(stream);
+    // 保留 SDK 对运行时鉴权的标记：压缩摘要不应预解析凭据再传回同一运行时。
+    // 1.5.2 的公开入口没有导出这个标记函数，只能使用固定版本的内部文件。
+    const sdkPackage = requireFromHere.resolve.paths("@earendil-works/pi-coding-agent")?.map(path => join(path, "@earendil-works/pi-coding-agent/package.json")).find(existsSync);
+    if (!sdkPackage) throw new Error("找不到引擎包。");
+    const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);
+    markRuntimeStreamFunction(session.agent.streamFunction, await this.runtime());
     // resources_discover 由 bindExtensions 触发；Lore 注册技能目录，MCP 连服务（都在后台）
     if (options.memory === "lore") {
       this.loreSkillPaths = [];

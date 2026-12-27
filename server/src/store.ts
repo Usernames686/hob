@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { createHash } from "node:crypto";
+import { listSubdirNames } from "./fs-scan.ts";
 import {
   archiveAssistantsDir,
   archiveGroupsDir,
@@ -99,16 +100,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
 
 /** 实体根目录里也会出现 Finder 等写入的普通文件。保留现有的目录链接语义。 */
 function entityDirs(root: string): string[] {
-  return readdirSync(root, { withFileTypes: true }).filter((entry) => {
-    if (!entry.isSymbolicLink()) return entry.isDirectory();
-    try {
-      return statSync(join(root, entry.name)).isDirectory();
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return false;
-      throw error;
-    }
-  }).map((entry) => entry.name);
+  return listSubdirNames(root);
 }
 
 function readJson<T>(path: string, fallback: T): T {
@@ -248,9 +240,8 @@ export class Store {
           readJson(join(root, id, name), null);
         }
         const topics = join(root, id, "topics");
-        if (existsSync(topics)) for (const topic of readdirSync(topics, { withFileTypes: true })) {
-          if (!topic.isDirectory()) continue;
-          for (const name of ["topic.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic.name, name), null);
+        for (const topic of listSubdirNames(topics)) {
+          for (const name of ["topic.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic, name), null);
         }
       }
     }
@@ -397,13 +388,12 @@ export class Store {
     const root = assistantTopicsDir(this.home, aid);
     if (!existsSync(root)) return [];
     const out: AssistantTopic[] = [];
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+    for (const name of listSubdirNames(root)) {
       try {
-        const topic = this.assistantTopic(aid, entry.name);
+        const topic = this.assistantTopic(aid, name);
         if (topic) out.push(topic);
       } catch (error) {
-        console.error(`跳过损坏的话题目录 ${aid}/${entry.name}：`, error);
+        console.error(`跳过损坏的话题目录 ${aid}/${name}：`, error);
       }
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));

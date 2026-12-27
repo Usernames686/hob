@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { listSubdirNames } from "./fs-scan.ts";
 import {
   LAYOUT_VERSION,
   archiveAssistantsDir,
@@ -309,7 +310,7 @@ function assistantDirs(home: string): Map<string, string> {
   const root = join(home, "assistants");
   const out = new Map<string, string>();
   if (!existsSync(root)) return out;
-  for (const id of readdirSync(root)) {
+  for (const id of listSubdirNames(root)) {
     const dir = join(root, id);
     if (existsSync(join(dir, "profile.json"))) out.set(id, dir);
   }
@@ -320,7 +321,7 @@ function archivedDirs(home: string): Map<string, string> {
   const root = archiveAssistantsDir(home);
   const out = new Map<string, string>();
   if (!existsSync(root)) return out;
-  for (const folder of readdirSync(root)) {
+  for (const folder of listSubdirNames(root)) {
     const dir = join(root, folder);
     if (!isDir(dir)) continue;
     const profile = readJsonFile<{ id?: unknown }>(join(dir, "profile.json"));
@@ -340,7 +341,7 @@ function jobDirs(home: string): JobDir[] {
   const root = join(home, "jobs");
   if (!existsSync(root)) return [];
   const out: JobDir[] = [];
-  for (const id of readdirSync(root)) {
+  for (const id of listSubdirNames(root)) {
     const dir = join(root, id);
     let stored: { assistantId?: unknown } | undefined;
     try { stored = readJsonFile<{ assistantId?: unknown }>(join(dir, "job.json")); }
@@ -441,7 +442,7 @@ export function buildMigrationPlan(home: string): MigrationPlan {
   const routineRoot = join(home, "routines");
   if (isDir(routineRoot)) {
     const defined = readJsonFile<{ id?: unknown; assistantId?: unknown }[]>(join(home, "routines.json")) ?? [];
-    for (const rid of readdirSync(routineRoot)) {
+    for (const rid of listSubdirNames(routineRoot)) {
       const from = join(routineRoot, rid);
       if (!isDir(from)) continue;
       const routine = defined.find((item) => item.id === rid);
@@ -559,10 +560,10 @@ function jobJsonFiles(home: string): string[] {
   const out: string[] = [];
   for (const root of [join(home, "assistants"), archiveAssistantsDir(home)]) {
     if (!existsSync(root)) continue;
-    for (const folder of readdirSync(root)) {
+    for (const folder of listSubdirNames(root)) {
       const jobs = join(root, folder, "jobs");
       if (!isDir(jobs)) continue;
-      for (const jobId of readdirSync(jobs)) {
+      for (const jobId of listSubdirNames(jobs)) {
         const file = join(jobs, jobId, "job.json");
         if (existsSync(file)) out.push(file);
       }

@@ -2,6 +2,7 @@
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { TokenPrice, UsageAssistant, UsageModelPrice, UsagePrices, UsageRow, UsageSource, UsageView } from "../../shared/types.ts";
+import { listSubdirNames } from "./fs-scan.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
 import type { UsagePrices as PriceTable } from "./usage-prices.ts";
@@ -114,17 +115,17 @@ function readDir(path: string): string[] {
 }
 
 function withTopics(root: string): string[] {
-  return [root, ...readDir(join(root, "topics")).map(id => join(root, "topics", id))];
+  return [root, ...listSubdirNames(join(root, "topics")).map(id => join(root, "topics", id))];
 }
 
 /** 所有任务的会话目录：在的助手和归档的助手都算。 */
 function jobSessionDirs(home: string): string[] {
   const out: string[] = [];
   const roots = [
-    ...readDir(join(home, "assistants")).map((id) => join(home, "assistants", id, "jobs")),
-    ...readDir(join(home, "archive", "assistants")).map((folder) => join(home, "archive", "assistants", folder, "jobs")),
+    ...listSubdirNames(join(home, "assistants")).map((id) => join(home, "assistants", id, "jobs")),
+    ...listSubdirNames(join(home, "archive", "assistants")).map((folder) => join(home, "archive", "assistants", folder, "jobs")),
   ];
-  for (const root of roots) for (const id of readDir(root)) out.push(join(root, id));
+  for (const root of roots) for (const id of listSubdirNames(root)) out.push(join(root, id));
   return out;
 }
 
@@ -242,7 +243,7 @@ export class UsageService {
     const assistants = new Map<string, UsageAssistant>();
     for (const archived of [false, true]) {
       const root = join(home, archived ? "archive/assistants" : "assistants");
-      for (const folder of readDir(root)) {
+      for (const folder of listSubdirNames(root)) {
         const dir = join(root, folder);
         const files = withTopics(dir).map(d => join(d, "router.jsonl")).filter(file => existsSync(file));
         if (!files.length) continue;
@@ -257,8 +258,8 @@ export class UsageService {
     // 群会话（groups/<gid>/members/<aid>.jsonl，归档群也算）：记在成员助手名下，算对话
     // 活跃群的话题和群平级。归档时才移动到父群的 topics 下。
     const groupRoots = [
-      ...readDir(join(home, "groups")).map(gid => join(home, "groups", gid)),
-      ...readDir(join(home, "archive", "groups")).flatMap(folder => withTopics(join(home, "archive", "groups", folder))),
+      ...listSubdirNames(join(home, "groups")).map(gid => join(home, "groups", gid)),
+      ...listSubdirNames(join(home, "archive", "groups")).flatMap(folder => withTopics(join(home, "archive", "groups", folder))),
     ];
     for (const dir of groupRoots) {
       for (const file of readDir(join(dir, "members"))) {
